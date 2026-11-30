@@ -54,6 +54,11 @@ class Prefs(private val store: KeyValueStore) {
     get() = store.getString("warmMode") == "1"
     set(v) = store.putString("warmMode", if (v) "1" else null)
 
+  /** Capture source for the mic experiment (spec C2): "voice" = VOICE_COMMUNICATION (AEC/NS), "mic" = MIC. */
+  var micSource: String
+    get() = store.getString("micSource") ?: "voice"
+    set(v) = store.putString("micSource", if (v == "voice") null else v)
+
   companion object {
     fun of(ctx: Context) = Prefs(SharedPrefsStore(ctx.applicationContext))
   }
