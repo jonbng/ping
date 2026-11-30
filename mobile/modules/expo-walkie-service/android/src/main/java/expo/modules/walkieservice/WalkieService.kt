@@ -116,6 +116,7 @@ class WalkieService : Service() {
     WalkieLog.i("rx", "incoming $msgId from $from ($senderName)")
     WalkieBus.emit("onIncomingTransmission", mapOf("msgId" to msgId, "from" to from, "senderName" to senderName))
     updateForeground()
+    s.marks.mark("rxOpening")
     s.handle = s.client.openRx(msgId, object : RxListener {
       override fun onOpen() = s.marks.mark("rxConnected")
       override fun onFrame(frame: AudioFrame) = s.buffer.push(frame)

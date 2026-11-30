@@ -6,6 +6,8 @@ export * from "./types";
 declare class ExpoWalkieServiceModule extends NativeModule<WalkieEvents> {
   /** Persists config natively (used on cold wake without JS), fetches the FCM token and registers with the relay. */
   configure(cfg: WalkieConfig): Promise<void>;
+  /** The config saved natively by configure(), plus the warm-mode flag; null if never configured. */
+  getConfig(): Promise<(WalkieConfig & { warmMode: boolean }) | null>;
   /** Rejects with code E_NO_MIC_PERMISSION if RECORD_AUDIO is not granted. */
   startTransmitting(to: string): Promise<{ msgId: string }>;
   stopTransmitting(): Promise<void>;
@@ -18,6 +20,7 @@ const Walkie = requireNativeModule<ExpoWalkieServiceModule>("ExpoWalkieService")
 export default Walkie;
 
 export const configure = (cfg: WalkieConfig) => Walkie.configure(cfg);
+export const getConfig = () => Walkie.getConfig();
 export const startTransmitting = (to: string) => Walkie.startTransmitting(to);
 export const stopTransmitting = () => Walkie.stopTransmitting();
 export const setWarmMode = (on: boolean) => Walkie.setWarmMode(on);
