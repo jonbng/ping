@@ -21,6 +21,7 @@ let fcm: FcmSender | undefined;
 if (existsSync(saPath)) {
   try {
     fcm = new FcmSender({ serviceAccount: parseServiceAccount(readFileSync(saPath, "utf8")) });
+    fcm.startKeepWarm();
     console.log(`[fcm] enabled (${saPath})`);
   } catch (e) {
     console.error(`[fcm] DISABLED: ${saPath}: ${(e as Error).message}`);

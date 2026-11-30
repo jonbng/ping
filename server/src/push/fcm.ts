@@ -42,11 +42,35 @@ const SCOPE = "https://www.googleapis.com/auth/firebase.messaging";
 export class FcmSender {
   private readonly fetch: typeof fetch;
   private readonly now: () => number;
+  private readonly log: (line: string) => void;
   private token?: { value: string; expiresAt: number };
 
-  constructor(private readonly opts: { serviceAccount: ServiceAccount; fetch?: typeof fetch; now?: () => number }) {
+  constructor(
+    private readonly opts: { serviceAccount: ServiceAccount; fetch?: typeof fetch; now?: () => number; log?: (line: string) => void },
+  ) {
     this.fetch = opts.fetch ?? fetch;
     this.now = opts.now ?? Date.now;
+    this.log = opts.log ?? console.log;
+  }
+
+  /**
+   * Keeps setup off the wake path: refreshes the OAuth token well before it expires (otherwise the exchange
+   * runs inline once an hour) and touches the FCM origin so a pooled TLS connection is ready. Never throws.
+   */
+  async warm(): Promise<void> {
+    try {
+      await this.accessToken(10 * 60_000);
+      await this.fetch("https://fcm.googleapis.com/", { method: "HEAD" });
+    } catch (e) {
+      this.log(`[fcm] keep-warm failed: ${(e as Error).message}`);
+    }
+  }
+
+  /** Calls warm() now and every intervalMs. Returns a stop function. */
+  startKeepWarm(intervalMs = 45_000): () => void {
+    void this.warm();
+    const t = setInterval(() => void this.warm(), intervalMs);
+    return () => clearInterval(t);
   }
 
   async send(token: string, p: WakePayload): Promise<{ ok: boolean; status: number; error?: string }> {
@@ -71,8 +95,8 @@ export class FcmSender {
     return { ok: false, status: res.status, error: await res.text() };
   }
 
-  private async accessToken(): Promise<string> {
-    if (this.token && this.now() < this.token.expiresAt - 60_000) return this.token.value;
+  private async accessToken(marginMs = 60_000): Promise<string> {
+    if (this.token && this.now() < this.token.expiresAt - marginMs) return this.token.value;
     const sa = this.opts.serviceAccount;
     const key = await importPKCS8(sa.private_key, "RS256");
     const iat = Math.floor(this.now() / 1000);
