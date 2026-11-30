@@ -20,6 +20,14 @@ class WalkieFcmService : FirebaseMessagingService() {
     if (message.priority != RemoteMessage.PRIORITY_HIGH) {
       WalkieLog.i("fcm", "WARNING: delivered at normal priority; foreground start may be refused")
     }
+    // Start connecting to the relay now, in parallel with the foreground service starting up (spec A2).
+    Prefs.of(this).config?.let { cfg ->
+      try {
+        EarlyRx.begin(cfg, msgId, at)
+      } catch (e: Exception) {
+        WalkieLog.i("fcm", "early rx failed (service will connect): ${e.message}")
+      }
+    }
     try {
       WalkieService.start(
         this,
@@ -31,6 +39,7 @@ class WalkieFcmService : FirebaseMessagingService() {
       )
     } catch (e: Exception) {
       WalkieLog.i("fcm", "could not start service: ${e.javaClass.simpleName}: ${e.message}")
+      EarlyRx.discard(msgId)
     }
   }
 

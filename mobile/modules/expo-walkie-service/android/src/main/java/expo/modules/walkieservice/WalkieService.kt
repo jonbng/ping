@@ -94,13 +94,12 @@ class WalkieService : Service() {
 
   private data class RxRequest(val cfg: WalkieConfig, val msgId: String, val from: String, val senderName: String, val wokenAt: Long)
 
-  private inner class RxSession(val cfg: WalkieConfig, val msgId: String, val from: String, val senderName: String, wokenAt: Long) {
-    val marks = Marks(msgId, "receiver").apply { markAt("woken", wokenAt) }
-    val buffer = JitterBuffer()
-    var truncated = false
-    var handle: RelayClient.RxHandle? = null
-    val phases = PhaseTimes()
-    val client = RelayClient(cfg)
+  private inner class RxSession(val cfg: WalkieConfig, val pipe: RxPipe, val from: String, val senderName: String) {
+    val msgId get() = pipe.msgId
+    val marks get() = pipe.marks
+    val buffer get() = pipe.buffer
+    val truncated get() = pipe.truncated
+    val client get() = pipe.client
     val player = Player(
       buffer,
       onStarted = { marks.mark("audioActive") },
@@ -119,6 +118,8 @@ class WalkieService : Service() {
     val now = rxScheduler.offer(msgId, req)
     if (now == null) {
       WalkieLog.i("rx", "wake for $msgId queued or duplicate (active=${rxScheduler.active})")
+      // A duplicate wake may have opened a second early socket: close it. A queued one keeps its socket.
+      if (!rxScheduler.isQueued(msgId)) EarlyRx.discard(msgId)
       return
     }
     beginRx(now)
@@ -126,33 +127,22 @@ class WalkieService : Service() {
 
   private fun beginRx(req: RxRequest) {
     val (cfg, msgId, from, senderName, wokenAt) = req
-    val s = RxSession(cfg, msgId, from, senderName, wokenAt)
+    // Normally the FCM handler already started connecting (EarlyRx); warm-mode wakes connect here.
+    val early = EarlyRx.take(msgId)
+    val pipe = early ?: RxPipe(RelayClient(cfg), msgId, Marks(msgId, "receiver").apply { markAt("woken", wokenAt) })
+    val s = RxSession(cfg, pipe, from, senderName)
     rx = s
     acquireWakeLock()
     WalkieLog.i("rx", "incoming $msgId from $from ($senderName)")
     WalkieBus.emit("onIncomingTransmission", mapOf("msgId" to msgId, "from" to from, "senderName" to senderName))
     updateForeground()
-    s.marks.mark("rxOpening")
-    s.handle = s.client.openRx(msgId, object : RxListener {
-      override fun onOpen() = s.marks.mark("rxConnected")
-      override fun onFrame(frame: AudioFrame) = s.buffer.push(frame)
-      override fun onEnd(truncated: Boolean) {
-        s.truncated = truncated
-        s.buffer.markEnded()
-      }
-      override fun onError(code: String, message: String) {
-        WalkieLog.i("rx", "$msgId error $code $message")
-        WalkieBus.emit("onError", mapOf("code" to code, "message" to message))
-        s.truncated = true
-        s.buffer.markEnded()
-      }
-    }, s.phases)
+    if (early == null) pipe.open()
     s.player.start()
   }
 
   private fun finishRx(s: RxSession) {
     if (rx !== s) return
-    s.phases.durations().forEach { (k, v) -> s.marks.set(k, v) }
+    s.pipe.phases.durations().forEach { (k, v) -> s.marks.set(k, v) }
     s.marks.set("underruns", s.buffer.underruns.toLong())
     s.marks.set("catchUpMs", s.player.catchUpMs)
     val marks = s.marks.toMap()
@@ -169,7 +159,7 @@ class WalkieService : Service() {
 
   private fun teardownRx(s: RxSession) {
     s.player.stop()
-    s.handle?.close()
+    s.pipe.close()
     if (rx === s) rx = null
     releaseWakeLockIfIdle()
   }

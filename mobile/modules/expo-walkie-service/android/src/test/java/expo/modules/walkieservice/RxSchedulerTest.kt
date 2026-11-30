@@ -1,7 +1,9 @@
 package expo.modules.walkieservice
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class RxSchedulerTest {
@@ -52,5 +54,16 @@ class RxSchedulerTest {
     s.offer("m2", "m2")
     assertNull(s.finish("zzz"))
     assertEquals("m1", s.active)
+  }
+
+  @Test fun isQueuedOnlyForWaitingItems() {
+    val s = RxScheduler<String>()
+    s.offer("a", "a")
+    s.offer("b", "b")
+    assertFalse(s.isQueued("a")) // active, not queued
+    assertTrue(s.isQueued("b"))
+    assertFalse(s.isQueued("zzz"))
+    s.finish("a")
+    assertFalse(s.isQueued("b")) // now active
   }
 }
