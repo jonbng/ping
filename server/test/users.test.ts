@@ -75,3 +75,18 @@ test("update changes only the given fields", () => {
   expect(() => users.update("missing", { name: "x" })).toThrow();
   expect(users.toPublic(next)).toEqual({ id: user.id, name: "Mia", color: "#4aa8ff", eyes: "tilted", shape: "bean" });
 });
+
+test("friendsOf unheard ignores unfinished, heard and outgoing messages", () => {
+  const db = openDb(":memory:");
+  const users = new UserStore(db);
+  const a = users.create(mia).user;
+  const b = users.create(theo).user;
+  users.addFriendship(a.id, b.id);
+  const ins = db.query("insert into messages (id, from_id, to_id, codec, started_at, ended_at, heard_at) values (?, ?, ?, 'pcm16', 100, ?, ?)");
+  ins.run("counts", b.id, a.id, 200, null);
+  ins.run("live", b.id, a.id, null, null);
+  ins.run("heard", b.id, a.id, 200, 300);
+  ins.run("outgoing", a.id, b.id, 200, null);
+  expect(users.friendsOf(a.id)[0].unheard).toBe(1);
+  expect(users.friendsOf(b.id)[0].unheard).toBe(1); // only "outgoing" (a → b)
+});
