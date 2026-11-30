@@ -154,6 +154,7 @@ class WalkieService : Service() {
     if (rx !== s) return
     s.phases.durations().forEach { (k, v) -> s.marks.set(k, v) }
     s.marks.set("underruns", s.buffer.underruns.toLong())
+    s.marks.set("catchUpMs", s.player.catchUpMs)
     val marks = s.marks.toMap()
     WalkieLog.i("rx", "done ${s.msgId} truncated=${s.truncated} skipped=${s.buffer.skippedFrames} marks=$marks")
     s.client.post("/played", JSONObject().put("deviceId", s.cfg.deviceId).put("msgId", s.msgId))

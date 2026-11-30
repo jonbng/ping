@@ -3,6 +3,8 @@ package expo.modules.walkieservice
 import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioTrack
+import android.media.PlaybackParams
+import android.os.SystemClock
 
 /**
  * Plays frames from a JitterBuffer through AudioTrack (16 kHz mono PCM16).
@@ -16,6 +18,9 @@ class Player(
   private val onError: (String) -> Unit = {},
 ) {
   @Volatile private var running = false
+  /** Total time played faster than 1.0x (receiver mark catchUpMs). */
+  @Volatile var catchUpMs = 0L
+    private set
   private var thread: Thread? = null
 
   fun start() {
@@ -83,6 +88,10 @@ class Player(
     track.play()
     onStarted()
     var first = true
+    val catchUp = CatchUp()
+    var speed = 1.0f
+    var catchUpEnabled = true
+    var fastSince = 0L
     while (running) {
       val f = buffer.pop()
       if (f == null) {
@@ -93,6 +102,22 @@ class Player(
       if (first) { first = false; onFirstAudio(f.seq) }
       track.write(f.payload, 0, f.payload.size)
       onWritten(f.payload.size)
+      if (catchUpEnabled) {
+        val want = catchUp.speedFor(buffer.queuedMs())
+        if (want != speed) {
+          try {
+            track.playbackParams = PlaybackParams().setSpeed(want).setPitch(1.0f)
+            val now = SystemClock.elapsedRealtime()
+            if (want > 1.0f) fastSince = now else catchUpMs += now - fastSince
+            speed = want
+          } catch (e: Exception) {
+            // Some tracks (e.g. a low-latency fast track) refuse time stretching: stay at 1.0x.
+            WalkieLog.i("player", "catch-up disabled: ${e.javaClass.simpleName}: ${e.message}")
+            catchUpEnabled = false
+          }
+        }
+      }
     }
+    if (speed > 1.0f) catchUpMs += SystemClock.elapsedRealtime() - fastSince
   }
 }
