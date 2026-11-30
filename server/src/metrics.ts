@@ -25,6 +25,8 @@ export interface Breakdown {
   total: number;
   senderMicWait: number;
   seq0Played: boolean;
+  rttTx: number;
+  rttRx: number;
 }
 
 export function computeBreakdown(s: ServerMarks, sender: DeviceReport, receiver: DeviceReport): Breakdown {
@@ -44,6 +46,8 @@ export function computeBreakdown(s: ServerMarks, sender: DeviceReport, receiver:
     total: t6 - t0,
     senderMicWait: (sm.mic ?? 0) - (sm.press ?? 0),
     seq0Played: rm.firstWordSeq0Played === 1,
+    rttTx: sender.rttMs,
+    rttRx: receiver.rttMs,
   };
 }
 
@@ -53,7 +57,10 @@ export function formatLine(msgId: string, b: Breakdown, via: string): string {
   return (
     `[latency] ${msgId} via=${via} total=${r(b.total)}ms | press→relay ${r(b.pressToRelay)} · relay→push ${r(b.relayToPush)}` +
     ` · push→woken ${r(b.pushToWoken)} · woken→rx ${r(b.wokenToRx)} · rx→audio ${r(b.rxToAudioActive)}` +
-    ` · audio→firstOut ${r(b.audioActiveToFirstOut)} | senderMicWait ${r(b.senderMicWait)} | seq0 ${b.seq0Played ? "played" : "MISSED"}`
+    ` · audio→firstOut ${r(b.audioActiveToFirstOut)} | senderMicWait ${r(b.senderMicWait)} | seq0 ${b.seq0Played ? "played" : "MISSED"}` +
+    ` | rtt tx=${r(b.rttTx)} rx=${r(b.rttRx)}` +
+    // A zero RTT means the probe failed, so the device marks are anchored with no network delay at all.
+    (b.rttTx <= 0 || b.rttRx <= 0 ? " RTT-MISSING (anchoring unreliable)" : "")
   );
 }
 

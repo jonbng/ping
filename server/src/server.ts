@@ -19,6 +19,8 @@ export interface RelayOptions {
   registry?: Registry;
   metricsFile?: string;
   waitForStartMs?: number;
+  /** End a message as truncated when its sender sends nothing for this long (half-open socket). Default 5000. */
+  txIdleMs?: number;
   log?: (line: string) => void;
 }
 
@@ -30,7 +32,7 @@ export interface Relay {
 }
 
 type WsData =
-  | { kind: "tx"; deviceId: string; msgId?: string; ended?: boolean }
+  | { kind: "tx"; deviceId: string; msgId?: string; ended?: boolean; idle?: ReturnType<typeof setTimeout> }
   | { kind: "rx"; deviceId: string; msgId: string; unsubscribe?: () => void }
   | { kind: "ctl"; deviceId: string; detach?: () => void };
 
@@ -58,13 +60,26 @@ export function startRelay(opts: RelayOptions): Relay {
     },
   });
 
+  const txIdleMs = opts.txIdleMs ?? 5_000;
+
   const endTx = (data: Extract<WsData, { kind: "tx" }>, truncated: boolean) => {
+    clearTimeout(data.idle);
     if (!data.msgId || data.ended) return;
     data.ended = true;
     store.end(data.msgId, truncated);
     queue.onMessageEnded(data.msgId);
     queue.setTransmitting(data.deviceId, false);
     log(`[tx] ${data.msgId} end${truncated ? " (truncated)" : ""} frames=${store.get(data.msgId)?.frames.length}`);
+  };
+
+  // The sender's mic produces a frame every 20 ms, so silence on the socket means the network is gone.
+  // Without this, a half-open TCP connection would hold the receiver's queue until Bun's 120 s idle timeout.
+  const armTxIdle = (data: Extract<WsData, { kind: "tx" }>) => {
+    clearTimeout(data.idle);
+    data.idle = setTimeout(() => {
+      log(`[tx] ${data.msgId} no frames for ${txIdleMs} ms`);
+      endTx(data, true);
+    }, txIdleMs);
   };
 
   const authed = (req: Request, url: URL) =>
@@ -150,6 +165,7 @@ export function startRelay(opts: RelayOptions): Relay {
           if (d.kind !== "tx" || !d.msgId || d.ended) return;
           const bytes = new Uint8Array(raw);
           if (bytes.length >= FRAME_HEADER_BYTES) store.append(d.msgId, bytes);
+          armTxIdle(d);
           return;
         }
         let c;
@@ -178,6 +194,7 @@ export function startRelay(opts: RelayOptions): Relay {
             return sendJson(ws, { type: "error", code: "bad_request", message: String(e) });
           }
           d.msgId = c.msgId;
+          armTxIdle(d);
           metrics.server(c.msgId, { relayStart: Date.now() });
           log(`[tx] ${c.msgId} start ${c.from} → ${c.to}`);
           queue.setTransmitting(c.from, true);

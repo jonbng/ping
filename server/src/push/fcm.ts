@@ -1,4 +1,5 @@
 // FCM HTTP v1 sender: high-priority, data-only wake message (spec §6.3).
+// ttl 30 s = the delivery queue's connect timeout: a push must not arrive after the queue gave up on it.
 // Auth: service-account JWT (RS256) exchanged for an OAuth2 access token, cached until shortly before expiry.
 import { importPKCS8, SignJWT } from "jose";
 
@@ -37,7 +38,7 @@ export class FcmSender {
       {
         method: "POST",
         headers: { authorization: `Bearer ${access}`, "content-type": "application/json" },
-        body: JSON.stringify({ message: { token, data, android: { priority: "HIGH", ttl: "60s" } } }),
+        body: JSON.stringify({ message: { token, data, android: { priority: "HIGH", ttl: "30s" } } }),
       },
     );
     if (res.ok) return { ok: true, status: res.status };

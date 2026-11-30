@@ -87,6 +87,20 @@ describe("relay server", () => {
     expect(c.texts.at(-1)).toEqual({ type: "end", truncated: true });
   });
 
+  test("a sender that stops sending frames (half-open socket) is ended as truncated", async () => {
+    const { base } = boot({ txIdleMs: 150 });
+    const tx = await open(`${base}/tx?deviceId=A&secret=${SECRET}`);
+    tx.send(start("m3"));
+    tx.send(frame(0));
+    await Bun.sleep(20);
+    const rx = await open(`${base}/rx/m3?deviceId=B&secret=${SECRET}`);
+    const c = collect(rx);
+    const code = await Promise.race([c.closed, Bun.sleep(1000).then(() => -1)]);
+    expect(code).toBe(1000);
+    expect(c.texts.at(-1)).toEqual({ type: "end", truncated: true });
+    tx.close();
+  });
+
   test("rx for an unknown message gets unknown_msg after the wait", async () => {
     const { base } = boot();
     const rx = await open(`${base}/rx/nope?deviceId=B&secret=${SECRET}`);
