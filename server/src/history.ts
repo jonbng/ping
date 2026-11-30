@@ -74,6 +74,10 @@ export class MessageLog {
       this.db.query("DELETE FROM messages WHERE id = ?").run(m.msgId);
       return { kept: false, durationMs: 0 };
     }
+    const done = this.db.query("SELECT ended_at, duration_ms FROM messages WHERE id = ?").get(m.msgId) as
+      | { ended_at: number | null; duration_ms: number | null }
+      | null;
+    if (done?.ended_at != null) return { kept: true, durationMs: done.duration_ms ?? 0 };
     this.started(m); // no-op when started() already recorded it
     const endedAt = m.endedAt ?? this.now();
     const truncated = m.truncated ? 1 : 0;

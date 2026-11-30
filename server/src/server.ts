@@ -3,6 +3,10 @@ import type { ServerWebSocket } from "bun";
 import { timingSafeEqual } from "node:crypto";
 import { createApi } from "./api";
 import { openDb } from "./db";
+import { MessageLog } from "./history";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { EventHub, type ServerEvent } from "./events";
 import { UserStore, type User } from "./users";
 import { DeliveryQueue } from "./deliveryQueue";
@@ -40,6 +44,7 @@ export interface Relay {
   queue: DeliveryQueue;
   users: UserStore;
   hub: EventHub;
+  messages: MessageLog;
   stop(): void;
 }
 
@@ -61,7 +66,8 @@ export function startRelay(opts: RelayOptions): Relay {
   const db = openDb(opts.dbPath ?? ":memory:");
   const users = new UserStore(db);
   const hub = new EventHub();
-  const api = createApi({ users, hub });
+  const messages = new MessageLog(db, opts.audioDir ?? mkdtempSync(join(tmpdir(), "talkie-audio-")));
+  const api = createApi({ users, hub, messages });
   const registry = opts.registry ?? new Registry();
   const metrics = new MetricsBook(opts.metricsFile, log);
 
@@ -90,10 +96,24 @@ export function startRelay(opts: RelayOptions): Relay {
     clearTimeout(data.idle);
     if (!data.msgId || data.ended) return;
     data.ended = true;
-    store.end(data.msgId, truncated);
-    queue.onMessageEnded(data.msgId);
+    const msgId = data.msgId;
+    store.end(msgId, truncated);
+    queue.onMessageEnded(msgId);
     queue.setTransmitting(data.deviceId, false);
-    log(`[tx] ${data.msgId} end${truncated ? " (truncated)" : ""} frames=${store.get(data.msgId)?.frames.length}`);
+    const m = store.get(msgId);
+    log(`[tx] ${msgId} end${truncated ? " (truncated)" : ""} frames=${m?.frames.length}`);
+    if (!m) return;
+    // Persisting is async; the delivery queue above must not wait for it.
+    messages
+      .ended(m)
+      .then(({ kept, durationMs }) => {
+        const e: ServerEvent = kept
+          ? { type: "message", phase: "ended", msgId, from: m.from, to: m.to, at: Date.now(), durationMs }
+          : { type: "message", phase: "discarded", msgId, from: m.from, to: m.to, at: Date.now() };
+        hub.emit(m.from, e);
+        hub.emit(m.to, e);
+      })
+      .catch((err) => log(`[history] ${msgId} FAILED ${err}`));
   };
 
   // The sender's mic produces a frame every 20 ms, so silence on the socket means the network is gone.
@@ -177,6 +197,10 @@ export function startRelay(opts: RelayOptions): Relay {
           if (!str(b.deviceId) || !str(b.msgId)) return jerr(400, "bad_request");
           if (b.deviceId !== me.id) return jerr(403, "forbidden");
           queue.onPlayed(b.deviceId, b.msgId);
+          if (messages.markHeard(b.msgId, b.deviceId)) {
+            const row = messages.get(b.msgId);
+            if (row) hub.emit(b.deviceId, { type: "heard", msgId: row.id, from: row.from });
+          }
           return new Response(null, { status: 204 });
         case "/metrics":
           if (!str(b.msgId) || (b.role !== "sender" && b.role !== "receiver") || typeof b.marks !== "object")
@@ -276,6 +300,7 @@ export function startRelay(opts: RelayOptions): Relay {
           armTxIdle(d);
           metrics.server(c.msgId, { relayStart: Date.now() });
           log(`[tx] ${c.msgId} start ${c.from} → ${c.to}`);
+          messages.started({ msgId: c.msgId, from: c.from, to: c.to, codec: c.codec, startedAt: Date.now() });
           queue.setTransmitting(c.from, true);
           queue.enqueue(c.to, c.msgId);
           const started: ServerEvent = { type: "message", phase: "started", msgId: c.msgId, from: c.from, to: c.to, at: Date.now() };
@@ -311,6 +336,7 @@ export function startRelay(opts: RelayOptions): Relay {
     queue,
     users,
     hub,
+    messages,
     stop() {
       clearInterval(sweeper);
       server.stop(true);

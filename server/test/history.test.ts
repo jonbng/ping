@@ -151,3 +151,19 @@ test("UserStore.friendsOf unheard agrees with the same rule", async () => {
   expect(log.unheardFrom(a.id, b.id)).toBe(1);
   expect(users.friendsOf(b.id)[0].unheard).toBe(1);
 });
+
+test("ended is idempotent: second call keeps the row and does not reset transcript status", async () => {
+  const dir = mkdtempSync(`${tmpdir()}/talkie-idem-`);
+  const db = openDb(":memory:");
+  const log = new MessageLog(db, dir);
+  const m = {
+    msgId: "i1", from: "a", to: "b", senderName: "a", codec: "pcm16/16000", startedAt: 1, endedAt: 2, truncated: false,
+    frames: [encodeFrame({ seq: 0, captureOffsetMs: 0, payload: new Uint8Array(640) })],
+  } as any;
+  log.started(m);
+  const first = await log.ended(m);
+  log.setTranscript("i1", "done", "hi");
+  const second = await log.ended(m);
+  expect(second).toEqual({ kept: true, durationMs: first.durationMs });
+  expect(log.get("i1")!.transcriptStatus).toBe("done");
+});

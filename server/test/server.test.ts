@@ -268,3 +268,116 @@ describe("relay server", () => {
     tx.close();
   });
 });
+
+describe("message history", () => {
+  const { mkdtempSync } = require("node:fs") as typeof import("node:fs");
+  const { tmpdir } = require("node:os") as typeof import("node:os");
+  const H = (s: string, t: string) => ({ "x-talkie-secret": s, authorization: `Bearer ${t}` });
+  const bootH = () => boot({ audioDir: mkdtempSync(`${tmpdir()}/talkie-hist-`), log: () => {} });
+  const evs = async (base: string, token: string) => {
+    const got: any[] = [];
+    const ws = new WebSocket(`${base}/events?token=${token}&secret=${SECRET}`);
+    ws.onmessage = (e) => got.push(JSON.parse(String(e.data)));
+    await new Promise((r) => (ws.onopen = r));
+    return { got, ws };
+  };
+  const send = async (base: string, A: string, B: string, tA: string, msgId: string, frames: number) => {
+    const tx = await open(`${base}/tx?deviceId=${A}&token=${tA}&secret=${SECRET}`);
+    tx.send(start(msgId, A, B));
+    for (let i = 0; i < frames; i++) tx.send(frame(i));
+    tx.send(JSON.stringify({ type: "end" }));
+    await Bun.sleep(150);
+    return tx;
+  };
+
+  test("a real message lands in history for both sides with audio", async () => {
+    const { base, http, A, B, tA, tB } = bootH();
+    const ea = await evs(base, tA);
+    const eb = await evs(base, tB);
+    const tx = await send(base, A, B, tA, "h1", 5);
+    for (const [me, other, t] of [[A, B, tA], [B, A, tB]] as const) {
+      const r = await fetch(`${http}/messages?with=${other}`, { headers: H(SECRET, t) });
+      expect(r.status).toBe(200);
+      const rows = (await r.json()) as any[];
+      expect(rows.length).toBe(1);
+      expect(rows[0]).toMatchObject({ id: "h1", from: A, to: B, heard: false, truncated: false });
+      expect(rows[0].durationMs).toBe(100);
+      const au = await fetch(`${http}/messages/h1/audio`, { headers: H(SECRET, t) });
+      expect(au.status).toBe(200);
+      expect(au.headers.get("content-type")).toContain("audio/wav");
+      expect(new TextDecoder().decode((await au.arrayBuffer()).slice(0, 4))).toBe("RIFF");
+    }
+    for (const e of [ea, eb]) {
+      expect(e.got.map((x) => x.phase)).toEqual(["started", "ended"]);
+      expect(e.got[1].durationMs).toBe(100);
+      e.ws.close();
+    }
+    tx.close();
+  });
+
+  test("a hold released before any frames is discarded: no row, discarded event, nothing in /messages", async () => {
+    const { base, http, A, B, tA, tB } = bootH();
+    const ea = await evs(base, tA);
+    const eb = await evs(base, tB);
+    const tx = await send(base, A, B, tA, "h2", 0);
+    expect(ea.got.map((x) => x.phase)).toEqual(["started", "discarded"]);
+    expect(eb.got.map((x) => x.phase)).toEqual(["started", "discarded"]);
+    expect(relay!.messages.get("h2")).toBeUndefined();
+    const r = await fetch(`${http}/messages?with=${A}`, { headers: H(SECRET, tB) });
+    expect(await r.json()).toEqual([]);
+    ea.ws.close();
+    eb.ws.close();
+    tx.close();
+  });
+
+  test("audio is 404 for a third user", async () => {
+    const { base, http, A, B, tA } = bootH();
+    const c = relay!.users.create({ name: "C", color: "#4aa8ff", eyes: "wide", shape: "bean" });
+    const tx = await send(base, A, B, tA, "h3", 3);
+    for (const id of ["h3", "nope"]) {
+      const r = await fetch(`${http}/messages/${id}/audio`, { headers: H(SECRET, c.token) });
+      expect(r.status).toBe(404);
+      expect(await r.json()).toEqual({ error: "not_found" });
+    }
+    tx.close();
+  });
+
+  test("/played marks heard; GET /friends unheard drops to 0; receiver gets a heard event", async () => {
+    const { base, http, A, B, tA, tB } = bootH();
+    const eb = await evs(base, tB);
+    const tx = await send(base, A, B, tA, "h4", 3);
+    const unheard = async () => ((await (await fetch(`${http}/friends`, { headers: H(SECRET, tB) })).json()) as any[])[0].unheard;
+    expect(await unheard()).toBe(1);
+    const r = await fetch(`${http}/played`, {
+      method: "POST",
+      headers: { ...H(SECRET, tB), "content-type": "application/json" },
+      body: JSON.stringify({ deviceId: B, msgId: "h4" }),
+    });
+    expect(r.status).toBe(204);
+    expect(await unheard()).toBe(0);
+    expect(eb.got.filter((e) => e.type === "heard")).toEqual([{ type: "heard", msgId: "h4", from: A }]);
+    eb.ws.close();
+    tx.close();
+  });
+
+  test("POST /messages/:id/heard: receiver only; idempotent; GET /messages validates params", async () => {
+    const { base, http, A, B, tA, tB } = bootH();
+    const tx = await send(base, A, B, tA, "h5", 3);
+    const heard = (t: string, id = "h5") => fetch(`${http}/messages/${id}/heard`, { method: "POST", headers: H(SECRET, t) });
+    expect((await heard(tA)).status).toBe(404); // sender cannot mark
+    expect((await heard(tB, "nope")).status).toBe(404);
+    expect((await heard(tB)).status).toBe(204);
+    expect((await heard(tB)).status).toBe(204);
+    expect(relay!.messages.get("h5")!.heard).toBe(true);
+    const g = (q: string) => fetch(`${http}/messages${q}`, { headers: H(SECRET, tA) });
+    const r1 = await g("");
+    expect(r1.status).toBe(400);
+    expect(await r1.json()).toEqual({ error: "bad_request" });
+    const x = relay!.users.create({ name: "X", color: "#4aa8ff", eyes: "wide", shape: "bean" });
+    const r2 = await g(`?with=${x.user.id}`);
+    expect(r2.status).toBe(403);
+    expect(await r2.json()).toEqual({ error: "not_friends" });
+    expect(((await (await g(`?with=${B}&limit=abc&before=NaN`)).json()) as any[]).length).toBe(1);
+    tx.close();
+  });
+});
