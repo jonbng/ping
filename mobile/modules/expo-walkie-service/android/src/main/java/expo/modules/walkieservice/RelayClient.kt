@@ -144,7 +144,7 @@ class RelayClient(private val cfg: WalkieConfig, private val http: OkHttpClient 
 
     fun connect() {
       if (closed) return
-      ws = http.newWebSocket(Request.Builder().url(wsUrl("/ctl")).build(), object : WebSocketListener() {
+      val socket = http.newWebSocket(Request.Builder().url(wsUrl("/ctl")).build(), object : WebSocketListener() {
         override fun onOpen(webSocket: WebSocket, response: Response) {
           backoffMs = 1_000L
           WalkieLog.i("ctl", "connected")
@@ -153,6 +153,9 @@ class RelayClient(private val cfg: WalkieConfig, private val http: OkHttpClient 
         override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) = reconnect("failure: ${t.message}")
         override fun onClosed(webSocket: WebSocket, code: Int, reason: String) = reconnect("closed $code")
       })
+      ws = socket
+      // close() may have run while we were creating the socket; it couldn't see this one, so cancel it here.
+      if (closed) socket.cancel()
     }
 
     private fun reconnect(why: String) {

@@ -74,7 +74,10 @@ export default function Spike() {
         setLastMarks(`${e.role}: ${s}`);
         add(`marks ${e.role}: ${s}`);
       }),
-      Walkie.addListener("onError", (e) => add(`${e.code}: ${e.message}`, "error")),
+      Walkie.addListener("onError", (e) => {
+        if (e.code === "E_WARM_STOPPED") setWarm(false);
+        add(`${e.code}: ${e.message}`, "error");
+      }),
     ];
     return () => subs.forEach((s) => s.remove());
   }, [add]);
@@ -116,8 +119,13 @@ export default function Spike() {
 
   const toggleWarm = async (on: boolean) => {
     setWarm(on);
-    await Walkie.setWarmMode(on).catch((e) => add(`warm mode failed: ${e.message}`, "error"));
-    add(`warm mode ${on ? "on" : "off"}`);
+    try {
+      await Walkie.setWarmMode(on);
+      add(`warm mode ${on ? "on" : "off"}`);
+    } catch (e: any) {
+      setWarm(!on); // e.g. E_NOT_CONFIGURED: register first
+      add(`warm mode failed: ${e.code ?? ""} ${e.message}`, "error");
+    }
   };
 
   return (

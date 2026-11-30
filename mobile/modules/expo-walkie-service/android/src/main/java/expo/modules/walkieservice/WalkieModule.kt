@@ -108,6 +108,8 @@ class WalkieModule : Module() {
     }
 
     AsyncFunction("setWarmMode") { on: Boolean ->
+      // Without a config there's nothing to connect to; don't leave an idle foreground service up.
+      if (on && Prefs.of(ctx).config == null) throw CodedException("E_NOT_CONFIGURED", "register first", null)
       Prefs.of(ctx).warmMode = on
       WalkieService.start(ctx, Intent(WalkieService.ACTION_WARM).putExtra(WalkieService.EXTRA_ON, on), foreground = on)
     }

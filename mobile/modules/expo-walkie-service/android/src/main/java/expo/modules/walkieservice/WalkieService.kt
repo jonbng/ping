@@ -108,6 +108,7 @@ class WalkieService : Service() {
         marks.set("firstWordSeq0Played", if (seq == 0L) 1 else 0)
       },
       onDrained = { mainHandler.post { finishRx(this) } },
+      onError = { msg -> WalkieBus.emit("onError", mapOf("code" to "E_PLAYBACK", "message" to msg)) },
     )
   }
 
@@ -197,6 +198,10 @@ class WalkieService : Service() {
         haptic()
         WalkieBus.emit("onTalkCue", mapOf("msgId" to msgId))
       },
+      onError = { msg ->
+        WalkieBus.emit("onError", mapOf("code" to "E_MIC_UNAVAILABLE", "message" to msg))
+        mainHandler.post { if (tx === s) stopTx() } // end the message instead of sending an empty one
+      },
     )
     tx = s
     acquireWakeLock()
@@ -277,6 +282,16 @@ class WalkieService : Service() {
       // e.g. ForegroundServiceStartNotAllowedException if started from background without an FCM exemption.
       WalkieLog.i("service", "startForeground failed: ${e.javaClass.simpleName}: ${e.message}")
       WalkieBus.emit("onError", mapOf("code" to "E_FOREGROUND_NOT_ALLOWED", "message" to (e.message ?: e.toString())))
+      if (prefs.warmMode && rx == null && tx == null && !pendingRx && !pendingTx) {
+        // Typically a START_STICKY restart from the background: a non-foreground service would just be killed,
+        // so say warm mode is off instead of pretending it's on. The user re-enables it from the app.
+        WalkieLog.i("warm", "cannot stay in the foreground; turning warm mode off")
+        prefs.warmMode = false
+        control?.close()
+        control = null
+        controlCfg = null
+        WalkieBus.emit("onError", mapOf("code" to "E_WARM_STOPPED", "message" to "Warm mode was turned off: Android refused to keep the service in the foreground"))
+      }
     }
   }
 

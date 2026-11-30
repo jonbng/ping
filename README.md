@@ -21,7 +21,7 @@ Goal: a message plays on a locked Pixel whose app was swiped away, from the firs
    `secrets/` is git-ignored.
 2. **JDK 21 for Gradle**: `export JAVA_HOME=/home/linuxbrew/.linuxbrew/opt/openjdk@21/libexec` (your default `java` is 25).
 3. **Pixel 8 Pro**: Developer options → USB debugging on, plug in, accept the prompt (`adb devices` shows it).
-4. **Relay secret**: `secrets/relay-secret` holds the shared secret. The app reads it at bundle time from `mobile/.env.local` (git-ignored):
+4. **Relay secret**: `secrets/relay-secret` holds the shared secret (create one with `openssl rand -hex 16 > secrets/relay-secret`; never use a guessable value like `dev` on the public relay). The app reads it at bundle time from `mobile/.env.local` (git-ignored):
    `printf 'EXPO_PUBLIC_TALKIE_SECRET=%s\n' "$(cat secrets/relay-secret)" > mobile/.env.local`
 
 ### The relay (VPS)
@@ -98,6 +98,7 @@ For each receiver state, run 20 trials with the Pixel as **B**. Pass = at least 
 | Warm vs cold | repeat with warm mode on and off |
 | Pocket test | lock the Pixel and leave it ≥ 60 min (Doze), then send one message |
 | Cellular | 5 trials with Wi-Fi off |
+| Notifications denied | optional: deny notifications and repeat the killed + locked case. With no visible notification, FCM may deliver high-priority messages at normal priority; check `adb logcat -s Walkie` for `priority=` on the `[fcm] wake` line |
 
 Where the results are:
 - the relay's `[latency]` lines and `server/.data/metrics.jsonl`
