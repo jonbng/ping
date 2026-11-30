@@ -169,4 +169,24 @@ describe("relay server", () => {
     });
     expect(m.status).toBe(204);
   });
+
+  test("GET /metrics/recent returns completed breakdowns", async () => {
+    const { base, http } = boot();
+    const tx = await open(`${base}/tx?deviceId=A&secret=${SECRET}`);
+    tx.send(start("m9"));
+    await Bun.sleep(30);
+    const h = { "x-talkie-secret": SECRET, "content-type": "application/json" };
+    for (const [role, marks] of [
+      ["sender", { press: 0, startSent: 1 }],
+      ["receiver", { woken: 0, rxConnected: 10, firstAudioOut: 20 }],
+    ] as const)
+      await fetch(`${http}/metrics`, { method: "POST", headers: h, body: JSON.stringify({ msgId: "m9", role, rttMs: 5, marks }) });
+    const r = await fetch(`${http}/metrics/recent?n=5`, { headers: { "x-talkie-secret": SECRET } });
+    expect(r.status).toBe(200);
+    const entries = (await r.json()) as { msgId: string }[];
+    expect(entries.map((e) => e.msgId)).toEqual(["m9"]);
+    expect((await fetch(`${http}/metrics/recent`)).status).toBe(401);
+    tx.close();
+  });
 });
+
