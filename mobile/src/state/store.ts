@@ -26,17 +26,6 @@ function orderFrom(list: Friend[]): string[] {
     .map((f) => f.id);
 }
 
-function recount(s: StoreState, friendId: string, threads: Record<string, MessageRow[]>): Friend[] {
-  const rows = threads[friendId];
-  const meId = s.me?.id;
-  return s.friends.map((f) => {
-    if (f.id !== friendId) return f;
-    if (!rows || !meId) return f;
-    const n = rows.filter((r) => r.from === friendId && r.to === meId && !r.heard && r.endedAt !== null).length;
-    return { ...f, unheard: n };
-  });
-}
-
 export const useStore = create<StoreState>((set, get) => ({
   me: null,
   friends: [],
@@ -100,16 +89,12 @@ export const useStore = create<StoreState>((set, get) => ({
           }
           const friends = s.friends.map((f) =>
             f.id === other
-              ? {
-                  ...f,
-                  lastMessageAt: e.at,
-                  unheard: e.from === other && !threads[other] ? f.unheard + 1 : f.unheard,
-                }
+              ? { ...f, lastMessageAt: e.at, unheard: e.to === meId ? f.unheard + 1 : f.unheard }
               : f,
           );
           set({
             threads,
-            friends: threads[other] ? recount({ ...s, friends }, other, threads) : friends,
+            friends,
             order: [other, ...s.order.filter((x) => x !== other)],
           });
         } else if (e.phase === "discarded") {
@@ -139,14 +124,18 @@ export const useStore = create<StoreState>((set, get) => ({
         return;
       }
       case "heard": {
+        const threads: Record<string, MessageRow[]> = {};
         for (const [fid, rows] of Object.entries(s.threads)) {
-          const row = rows.find((r) => r.id === e.msgId);
-          if (!row) continue;
-          const threads = { ...s.threads, [fid]: rows.map((r) => (r.id === e.msgId ? { ...r, heard: true } : r)) };
-          const sender = row.from;
-          set({ threads, friends: recount(s, sender, threads) });
-          return;
+          threads[fid] = rows.some((r) => r.id === e.msgId)
+            ? rows.map((r) => (r.id === e.msgId ? { ...r, heard: true } : r))
+            : rows;
         }
+        set({
+          threads,
+          friends: s.friends.map((f) =>
+            f.id === e.from ? { ...f, unheard: Math.max(0, f.unheard - 1) } : f,
+          ),
+        });
         return;
       }
     }
