@@ -136,9 +136,11 @@ class RelayClient(private val cfg: WalkieConfig, private val http: OkHttpClient 
   fun openRx(msgId: String, listener: RxListener, phases: PhaseTimes? = null): RxHandle {
     val rtt = RttProbe()
     var done = false
-    val client = if (phases != null) http.newBuilder().eventListener(phases).build() else http
+    // Not an EventListener: OkHttp's WebSocket connect replaces it. It keeps dns and socketFactory.
+    val client = if (phases != null) http.newBuilder().dns(phases.dns()).socketFactory(phases.socketFactory()).build() else http
     val ws = client.newWebSocket(Request.Builder().url(wsUrl("/rx/${enc(msgId)}")).build(), object : WebSocketListener() {
       override fun onOpen(webSocket: WebSocket, response: Response) {
+        phases?.opened()
         listener.onOpen()
         rtt.ping(webSocket)
       }
