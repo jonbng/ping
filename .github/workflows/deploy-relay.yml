@@ -1,0 +1,55 @@
+# Deploys server/ to the VPS (oracle.jonathanb.dk) on every push to main that touches it.
+# The deploy key is restricted on the VPS by ~/bin/talkie-deploy-gate: it can only rsync into
+# ~/talkie-relay and run "deploy" (bun install, restart the talkie-relay user service, health check).
+# Secrets: DEPLOY_SSH_KEY (private key), DEPLOY_KNOWN_HOSTS (pinned VPS host key).
+name: Deploy relay
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "server/**"
+      - ".github/workflows/deploy-relay.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: deploy-relay
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: server
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.5
+
+      - name: Test
+        run: bun install --frozen-lockfile && bun test
+
+      - name: Set up SSH
+        env:
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+        run: |
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$DEPLOY_SSH_KEY" > ~/.ssh/deploy_key && chmod 600 ~/.ssh/deploy_key
+          printf '%s\n' "$DEPLOY_KNOWN_HOSTS" > ~/.ssh/known_hosts
+          printf 'Host relay\n  HostName oracle.jonathanb.dk\n  User jonathan\n  IdentityFile ~/.ssh/deploy_key\n  IdentitiesOnly yes\n' > ~/.ssh/config
+
+      - name: Sync files
+        run: |
+          rsync -a --delete --exclude node_modules --exclude .data ./ relay:
+
+      - name: Restart relay
+        run: |
+          ssh relay deploy
