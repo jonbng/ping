@@ -5,7 +5,8 @@
   "scripts": {
     "start": "bun src/index.ts",
     "test": "bun test",
-    "inject": "bun scripts/inject.ts"
+    "inject": "bun scripts/inject.ts",
+    "bench": "bun scripts/bench.ts"
   },
   "dependencies": {
     "jose": "^6.2.18"

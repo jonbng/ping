@@ -88,7 +88,14 @@ bun run inject --to B --relay wss://talkie.jonathanb.dk --secret "$(cat ../secre
 
 ### Trial protocol (spec §7)
 
-For each receiver state, run 20 trials with the Pixel as **B**. Pass = at least 19 of 20 heard, and "one" heard every time.
+For each receiver state, run 20 trials with the Pixel as **B**. The bench script runs them and prints median / p90 / max per segment (from `server/`):
+
+```bash
+bun run bench --to B --relay wss://talkie.jonathanb.dk --secret "$(cat ../secrets/relay-secret)"
+```
+
+Add `--summary-only --n 10` to summarize the last 10 messages instead, for example manual sends from the Pixel.
+ Pass = at least 19 of 20 heard, and "one" heard every time.
 
 | State | How |
 |---|---|
