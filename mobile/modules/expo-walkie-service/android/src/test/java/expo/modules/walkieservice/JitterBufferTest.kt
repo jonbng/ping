@@ -10,11 +10,35 @@ class JitterBufferTest {
   private fun f(seq: Long) = AudioFrame(seq, seq * 20, ByteArray(4))
 
   @Test fun primesAfter150msOfAudio() {
-    val jb = JitterBuffer(preRollMs = 150, frameMs = 20)
-    (0L until 7L).forEach { jb.push(f(it)) }
+    var now = 0L
+    val jb = JitterBuffer(preRollMs = 150, frameMs = 20, clock = { now })
+    (0L until 7L).forEach { now = it * 20; jb.push(f(it)) } // arriving at real time: no fast start
     assertFalse(jb.isPrimed())
-    jb.push(f(7))
+    now = 140; jb.push(f(7))
     assertTrue(jb.isPrimed())
+  }
+
+  @Test fun fastStartOnBurst() {
+    val jb = JitterBuffer(clock = { 1_000L })
+    jb.push(f(0)); jb.push(f(1))
+    assertFalse(jb.isPrimed())
+    jb.push(f(2)) // 60 ms of audio arrived in 0 ms: the replay backlog
+    assertTrue(jb.isPrimed())
+  }
+
+  @Test fun noFastStartAtRealTime() {
+    var now = 0L
+    val jb = JitterBuffer(clock = { now })
+    (0L until 3L).forEach { now = it * 20; jb.push(f(it)) }
+    assertFalse(jb.isPrimed())
+  }
+
+  @Test fun queuedMsCountsFrames() {
+    val jb = JitterBuffer(frameMs = 20)
+    jb.push(f(0)); jb.push(f(1)); jb.push(f(2))
+    assertEquals(60L, jb.queuedMs())
+    jb.pop()
+    assertEquals(40L, jb.queuedMs())
   }
 
   @Test fun popsInSeqOrderAndDropsDuplicates() {
@@ -28,11 +52,11 @@ class JitterBufferTest {
 
   @Test fun shortMessageIsPrimedOnEndAndDrains() {
     val jb = JitterBuffer()
-    (0L until 3L).forEach { jb.push(f(it)) }
+    (0L until 2L).forEach { jb.push(f(it)) } // below both the pre-roll and the fast-start count
     assertFalse(jb.isPrimed())
     jb.markEnded()
     assertTrue(jb.isPrimed())
-    repeat(3) { jb.pop() }
+    repeat(2) { jb.pop() }
     assertTrue(jb.isDrained())
     assertEquals(0L, jb.firstPlayedSeq)
   }

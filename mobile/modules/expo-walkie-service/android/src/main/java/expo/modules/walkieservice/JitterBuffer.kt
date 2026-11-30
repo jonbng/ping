@@ -5,11 +5,21 @@ import java.util.TreeMap
 /**
  * Small playout buffer between the rx socket and AudioTrack.
  * - Primed once preRollMs of audio is queued (or the message ended), so playback starts smoothly.
+ * - Fast start: primed after [fastStartFrames] if audio is arriving at least [fastLeadMs] ahead of real time
+ *   (the relay's replay backlog after a cold wake), since the burst will keep the buffer fed.
  * - Pops frames in seq order starting at seq 0 (the relay always replays from the start).
  * - A missing frame is skipped once [GAP_SKIP_FRAMES] later frames are queued behind it, or after end.
  */
-class JitterBuffer(preRollMs: Int = 150, frameMs: Int = 20) {
+class JitterBuffer(
+  preRollMs: Int = 150,
+  private val frameMs: Int = 20,
+  private val fastStartFrames: Int = 3,
+  private val fastLeadMs: Int = 40,
+  private val clock: () -> Long = { System.nanoTime() / 1_000_000 },
+) {
   private val preRollFrames = (preRollMs + frameMs - 1) / frameMs
+  private var firstPushAt: Long? = null
+  private var received = 0L
   private val frames = TreeMap<Long, AudioFrame>()
   private var nextSeq = 0L
   private var ended = false
@@ -27,8 +37,15 @@ class JitterBuffer(preRollMs: Int = 150, frameMs: Int = 20) {
   @Synchronized fun push(f: AudioFrame) {
     if (f.seq < nextSeq || frames.containsKey(f.seq)) return // late or duplicate
     frames[f.seq] = f
-    if (frames.size >= preRollFrames) primed = true
+    received++
+    val now = clock()
+    val t0 = firstPushAt ?: now.also { firstPushAt = it }
+    val leadMs = received * frameMs - (now - t0)
+    if (frames.size >= preRollFrames || (frames.size >= fastStartFrames && leadMs >= fastLeadMs)) primed = true
   }
+
+  /** Audio waiting to be played, in ms. */
+  @Synchronized fun queuedMs(): Long = frames.size.toLong() * frameMs
 
   @Synchronized fun isPrimed(): Boolean = primed
 
