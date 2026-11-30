@@ -94,3 +94,39 @@ test("heard marks loaded row heard", () => {
   s.applyEvent({ type: "heard", msgId: "m1", from: "u2" });
   expect(useStore.getState().threads["u2"][0].heard).toBe(true);
 });
+
+test("duplicate ended counts once", () => {
+  const s = seed();
+  const ev = { type: "message", phase: "ended", msgId: "m9", from: "u2", to: "u1", at: 20 } as const;
+  s.applyEvent(ev);
+  s.applyEvent(ev);
+  expect(unheard("u2")).toBe(1);
+});
+
+test("duplicate heard decrements once", () => {
+  const s = seed();
+  for (const id of ["a", "b"]) s.applyEvent({ type: "message", phase: "ended", msgId: id, from: "u2", to: "u1", at: 20 });
+  s.applyEvent({ type: "heard", msgId: "a", from: "u2" });
+  s.applyEvent({ type: "heard", msgId: "a", from: "u2" });
+  expect(unheard("u2")).toBe(1);
+});
+
+test("heard for already-heard loaded row does not decrement", () => {
+  const s = seed();
+  s.setFriends([{ ...friend, unheard: 2 }]);
+  s.setThread("u2", [
+    { id: "m1", from: "u2", to: "u1", startedAt: 1, endedAt: 2, durationMs: 1, truncated: false,
+      transcript: null, transcriptStatus: "none", heard: true, levels: "" },
+  ]);
+  s.applyEvent({ type: "heard", msgId: "m1", from: "u2" });
+  expect(unheard("u2")).toBe(2);
+});
+
+test("setFriends resets dedupe", () => {
+  const s = seed();
+  const ev = { type: "message", phase: "ended", msgId: "m9", from: "u2", to: "u1", at: 20 } as const;
+  s.applyEvent(ev);
+  s.setFriends([{ ...friend, unheard: 0 }]);
+  s.applyEvent(ev);
+  expect(unheard("u2")).toBe(1);
+});

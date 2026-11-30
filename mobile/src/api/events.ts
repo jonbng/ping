@@ -6,6 +6,8 @@ export function connectEvents(opts: {
   token: string;
   onEvent: (e: ServerEvent) => void;
   onOpen?: () => void;
+  onAuthFail?: () => void;
+  WebSocketImpl?: typeof WebSocket;
 }): () => void {
   let ws: WebSocket | null = null;
   let timer: ReturnType<typeof setTimeout> | null = null;
@@ -15,7 +17,8 @@ export function connectEvents(opts: {
   const open = () => {
     if (closed) return;
     const q = `secret=${encodeURIComponent(opts.secret)}&token=${encodeURIComponent(opts.token)}`;
-    const sock = new WebSocket(`${opts.url}/events?${q}`);
+    const WS = opts.WebSocketImpl ?? WebSocket;
+    const sock = new WS(`${opts.url}/events?${q}`);
     ws = sock;
     sock.onopen = () => {
       delay = 1000;
@@ -26,9 +29,14 @@ export function connectEvents(opts: {
         opts.onEvent(JSON.parse(String(m.data)) as ServerEvent);
       } catch {}
     };
-    sock.onclose = () => {
+    sock.onclose = (ev?: { code?: number }) => {
       if (ws === sock) ws = null;
       if (closed) return;
+      if (ev?.code === 4401) {
+        closed = true;
+        opts.onAuthFail?.();
+        return;
+      }
       timer = setTimeout(open, delay);
       delay = Math.min(delay * 2, 30000);
     };
