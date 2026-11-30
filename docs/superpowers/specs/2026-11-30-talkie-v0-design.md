@@ -1,6 +1,6 @@
 # Talkie v0 — design (architecture + milestone 1 in detail)
 
-Status: draft for review · 2026-11-30
+Status: approved · 2026-11-30
 
 > **Current scope: Android proof of concept.** The first build is the relay plus the Android spike (M1a), tested on one Google Pixel 8 Pro. The iOS design (§6.2) is kept so the architecture stays cross-platform, but iOS work (M1b) is deferred until after the PoC review.
 
@@ -36,7 +36,7 @@ The full product concept (doors, sound IDs, orbs, frequencies, transcripts, TTS 
 - **Expo:** latest SDK at scaffold time, Expo Router, TypeScript, `expo-dev-client`. Local native modules go in `/modules` and use the Expo Modules API, each with its own config plugin.
 - **Test devices (PoC):** one Google Pixel 8 Pro (stock Android, so no OEM app-killer quirks, and API ≥ 29 so the Opus encoder is available). The second party is played by an **Android emulator** on this Linux machine running the same app (a Google Play system image, so FCM works and the host mic is available), and/or by the relay **inject script**. iOS needs 2 iPhones (iOS 16+) when M1b starts.
 - **Accounts:** you have Apple Developer and Google Play accounts. Neither is needed for the PoC, since it's sideloaded via adb.
-- **Android package name (builder's call):** `dev.talkie.poc` until a real one is picked. Changing it later only means re-registering the Firebase Android app.
+- **Android package name / iOS bundle ID:** `com.jonathanbangert.talkie` (decided 2026-11-30), also the future iOS bundle ID.
 
 ## 4. Approaches considered (transport for live audio)
 
@@ -192,7 +192,7 @@ The latency numbers get reported, and you judge acceptability at the review gate
 ## 11. Manual setup you need to do
 
 **For the Android PoC (now):**
-1. **Firebase project** with an Android app registered as `dev.talkie.poc`. Download `google-services.json`, and create a service-account JSON key for the FCM HTTP v1 API (Project settings → Service accounts). Put both in the repo's git-ignored `secrets/` folder.
+1. **Firebase project** with an Android app registered as `com.jonathanbangert.talkie`. Download `google-services.json`, and create a service-account JSON key for the FCM HTTP v1 API (Project settings → Service accounts). Put both in the repo's git-ignored `secrets/` folder.
 2. **Pixel 8 Pro:** turn on Developer options and USB debugging, and plug it in (adb is already installed here).
 3. **Relay reachable from the phone.** ngrok is already installed: run `ngrok config add-authtoken …` once if you haven't. The phone on the same Wi-Fi as this machine also works for the first runs.
 4. **On this machine:** JDK 17 for Gradle (your default `java` is 25), plus an emulator AVD with a Google Play image (I can create it with the SDK tools already installed).
