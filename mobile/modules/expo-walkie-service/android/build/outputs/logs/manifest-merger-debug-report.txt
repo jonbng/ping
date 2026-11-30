@@ -1,9 +1,69 @@
 -- Merging decision tree log ---
 manifest
-ADDED from /home/jonathan/code/talkie/mobile/modules/expo-walkie-service/android/src/main/AndroidManifest.xml:1:1-2:12
-INJECTED from /home/jonathan/code/talkie/mobile/modules/expo-walkie-service/android/src/main/AndroidManifest.xml:1:1-2:12
+ADDED from /home/jonathan/code/talkie/mobile/modules/expo-walkie-service/android/src/main/AndroidManifest.xml:1:1-28:12
+INJECTED from /home/jonathan/code/talkie/mobile/modules/expo-walkie-service/android/src/main/AndroidManifest.xml:1:1-28:12
 	package
 		INJECTED from /home/jonathan/code/talkie/mobile/modules/expo-walkie-service/android/src/main/AndroidManifest.xml
+	xmlns:android
+		ADDED from /home/jonathan/code/talkie/mobile/modules/expo-walkie-service/android/src/main/AndroidManifest.xml:1:11-69
+uses-permission#android.permission.INTERNET
+ADDED from /home/jonathan/code/talkie/mobile/modules/expo-walkie-service/android/src/main/AndroidManifest.xml:3:3-65
+	android:name
+		ADDED from /home/jonathan/code/talkie/mobile/modules/expo-walkie-service/android/src/main/AndroidManifest.xml:3:20-62
+uses-permission#android.permission.RECORD_AUDIO
+ADDED from /home/jonathan/code/talkie/mobile/modules/expo-walkie-service/android/src/main/AndroidManifest.xml:4:3-69
+	android:name
+		ADDED from /home/jonathan/code/talkie/mobile/modules/expo-walkie-service/android/src/main/AndroidManifest.xml:4:20-66
+uses-permission#android.permission.POST_NOTIFICATIONS
+ADDED from /home/jonathan/code/talkie/mobile/modules/expo-walkie-service/android/src/main/AndroidManifest.xml:5:3-75
+	android:name
+		ADDED from /home/jonathan/code/talkie/mobile/modules/expo-walkie-service/android/src/main/AndroidManifest.xml:5:20-72
+uses-permission#android.permission.FOREGROUND_SERVICE
+ADDED from /home/jonathan/code/talkie/mobile/modules/expo-walkie-service/android/src/main/AndroidManifest.xml:6:3-75
+	android:name
+		ADDED from /home/jonathan/code/talkie/mobile/modules/expo-walkie-service/android/src/main/AndroidManifest.xml:6:20-72
+uses-permission#android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK
+ADDED from /home/jonathan/code/talkie/mobile/modules/expo-walkie-service/android/src/main/AndroidManifest.xml:7:3-90
+	android:name
+		ADDED from /home/jonathan/code/talkie/mobile/modules/expo-walkie-service/android/src/main/AndroidManifest.xml:7:20-87
+uses-permission#android.permission.FOREGROUND_SERVICE_MICROPHONE
+ADDED from /home/jonathan/code/talkie/mobile/modules/expo-walkie-service/android/src/main/AndroidManifest.xml:8:3-86
+	android:name
+		ADDED from /home/jonathan/code/talkie/mobile/modules/expo-walkie-service/android/src/main/AndroidManifest.xml:8:20-83
+uses-permission#android.permission.WAKE_LOCK
+ADDED from /home/jonathan/code/talkie/mobile/modules/expo-walkie-service/android/src/main/AndroidManifest.xml:9:3-66
+	android:name
+		ADDED from /home/jonathan/code/talkie/mobile/modules/expo-walkie-service/android/src/main/AndroidManifest.xml:9:20-63
+uses-permission#android.permission.VIBRATE
+ADDED from /home/jonathan/code/talkie/mobile/modules/expo-walkie-service/android/src/main/AndroidManifest.xml:10:3-64
+	android:name
+		ADDED from /home/jonathan/code/talkie/mobile/modules/expo-walkie-service/android/src/main/AndroidManifest.xml:10:20-61
+uses-permission#android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS
+ADDED from /home/jonathan/code/talkie/mobile/modules/expo-walkie-service/android/src/main/AndroidManifest.xml:11:3-93
+	android:name
+		ADDED from /home/jonathan/code/talkie/mobile/modules/expo-walkie-service/android/src/main/AndroidManifest.xml:11:20-90
+application
+ADDED from /home/jonathan/code/talkie/mobile/modules/expo-walkie-service/android/src/main/AndroidManifest.xml:13:3-27:17
+service#expo.modules.walkieservice.WalkieService
+ADDED from /home/jonathan/code/talkie/mobile/modules/expo-walkie-service/android/src/main/AndroidManifest.xml:15:5-18:66
+	android:exported
+		ADDED from /home/jonathan/code/talkie/mobile/modules/expo-walkie-service/android/src/main/AndroidManifest.xml:17:7-31
+	android:foregroundServiceType
+		ADDED from /home/jonathan/code/talkie/mobile/modules/expo-walkie-service/android/src/main/AndroidManifest.xml:18:7-63
+	android:name
+		ADDED from /home/jonathan/code/talkie/mobile/modules/expo-walkie-service/android/src/main/AndroidManifest.xml:16:7-62
+service#expo.modules.walkieservice.WalkieFcmService
+ADDED from /home/jonathan/code/talkie/mobile/modules/expo-walkie-service/android/src/main/AndroidManifest.xml:20:5-26:15
+	android:exported
+		ADDED from /home/jonathan/code/talkie/mobile/modules/expo-walkie-service/android/src/main/AndroidManifest.xml:22:7-31
+	android:name
+		ADDED from /home/jonathan/code/talkie/mobile/modules/expo-walkie-service/android/src/main/AndroidManifest.xml:21:7-65
+intent-filter#action:name:com.google.firebase.MESSAGING_EVENT
+ADDED from /home/jonathan/code/talkie/mobile/modules/expo-walkie-service/android/src/main/AndroidManifest.xml:23:7-25:23
+action#com.google.firebase.MESSAGING_EVENT
+ADDED from /home/jonathan/code/talkie/mobile/modules/expo-walkie-service/android/src/main/AndroidManifest.xml:24:9-70
+	android:name
+		ADDED from /home/jonathan/code/talkie/mobile/modules/expo-walkie-service/android/src/main/AndroidManifest.xml:24:17-67
 uses-sdk
 INJECTED from /home/jonathan/code/talkie/mobile/modules/expo-walkie-service/android/src/main/AndroidManifest.xml reason: use-sdk injection requested
 INJECTED from /home/jonathan/code/talkie/mobile/modules/expo-walkie-service/android/src/main/AndroidManifest.xml
