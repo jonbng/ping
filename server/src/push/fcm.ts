@@ -1,0 +1,69 @@
+// FCM HTTP v1 sender: high-priority, data-only wake message (spec §6.3).
+// Auth: service-account JWT (RS256) exchanged for an OAuth2 access token, cached until shortly before expiry.
+import { importPKCS8, SignJWT } from "jose";
+
+export interface WakePayload {
+  msgId: string;
+  from: string;
+  senderName: string;
+  relayUrl: string;
+  serverSentAt: number;
+}
+
+export interface ServiceAccount {
+  client_email: string;
+  private_key: string;
+  project_id: string;
+}
+
+const TOKEN_URL = "https://oauth2.googleapis.com/token";
+const SCOPE = "https://www.googleapis.com/auth/firebase.messaging";
+
+export class FcmSender {
+  private readonly fetch: typeof fetch;
+  private readonly now: () => number;
+  private token?: { value: string; expiresAt: number };
+
+  constructor(private readonly opts: { serviceAccount: ServiceAccount; fetch?: typeof fetch; now?: () => number }) {
+    this.fetch = opts.fetch ?? fetch;
+    this.now = opts.now ?? Date.now;
+  }
+
+  async send(token: string, p: WakePayload): Promise<{ ok: boolean; status: number; error?: string }> {
+    const access = await this.accessToken();
+    const data: Record<string, string> = Object.fromEntries(Object.entries(p).map(([k, v]) => [k, String(v)]));
+    const res = await this.fetch(
+      `https://fcm.googleapis.com/v1/projects/${this.opts.serviceAccount.project_id}/messages:send`,
+      {
+        method: "POST",
+        headers: { authorization: `Bearer ${access}`, "content-type": "application/json" },
+        body: JSON.stringify({ message: { token, data, android: { priority: "HIGH", ttl: "60s" } } }),
+      },
+    );
+    if (res.ok) return { ok: true, status: res.status };
+    return { ok: false, status: res.status, error: await res.text() };
+  }
+
+  private async accessToken(): Promise<string> {
+    if (this.token && this.now() < this.token.expiresAt - 60_000) return this.token.value;
+    const sa = this.opts.serviceAccount;
+    const key = await importPKCS8(sa.private_key, "RS256");
+    const iat = Math.floor(this.now() / 1000);
+    const assertion = await new SignJWT({ scope: SCOPE })
+      .setProtectedHeader({ alg: "RS256", typ: "JWT" })
+      .setIssuer(sa.client_email)
+      .setAudience(TOKEN_URL)
+      .setIssuedAt(iat)
+      .setExpirationTime(iat + 3600)
+      .sign(key);
+    const res = await this.fetch(TOKEN_URL, {
+      method: "POST",
+      headers: { "content-type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({ grant_type: "urn:ietf:params:oauth:grant-type:jwt-bearer", assertion }).toString(),
+    });
+    if (!res.ok) throw new Error(`FCM token exchange failed: ${res.status} ${await res.text()}`);
+    const j = (await res.json()) as { access_token: string; expires_in: number };
+    this.token = { value: j.access_token, expiresAt: this.now() + j.expires_in * 1000 };
+    return j.access_token;
+  }
+}
