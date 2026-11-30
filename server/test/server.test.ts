@@ -24,8 +24,11 @@ function boot(extra: Partial<Parameters<typeof startRelay>[0]> = {}) {
     },
     ...extra,
   });
+  const a = relay.users.create({ name: "A", color: "#ff6b4a", eyes: "dots", shape: "round" });
+  const b = relay.users.create({ name: "B", color: "#4aa8ff", eyes: "wide", shape: "bean" });
+  relay.users.addFriendship(a.user.id, b.user.id);
   const base = `ws://localhost:${relay.port}`;
-  return { wakes, base, http: `http://localhost:${relay.port}` };
+  return { wakes, base, http: `http://localhost:${relay.port}`, A: a.user.id, B: b.user.id, tA: a.token, tB: b.token };
 }
 
 function open(url: string): Promise<WebSocket> {
@@ -48,8 +51,8 @@ function collect(ws: WebSocket) {
   return { frames, texts, closed };
 }
 
-const start = (msgId: string) =>
-  JSON.stringify({ type: "start", msgId, from: "A", to: "B", codec: "pcm16/16000", clientPressAt: 0 });
+const start = (msgId: string, from: string, to: string) =>
+  JSON.stringify({ type: "start", msgId, from, to, codec: "pcm16/16000", clientPressAt: 0 });
 const frame = (seq: number) => encodeFrame({ seq, captureOffsetMs: seq * 20, payload: new Uint8Array(640) });
 
 describe("relay server", () => {
@@ -59,14 +62,14 @@ describe("relay server", () => {
   });
 
   test("tx then rx: replay in order, end, wake sent on start", async () => {
-    const { base, wakes } = boot();
-    const tx = await open(`${base}/tx?deviceId=A&secret=${SECRET}`);
-    tx.send(start("m1"));
+    const { base, wakes, A, B, tA, tB } = boot();
+    const tx = await open(`${base}/tx?deviceId=${A}&token=${tA}&secret=${SECRET}`);
+    tx.send(start("m1", A, B));
     for (const s of [0, 1, 2]) tx.send(frame(s));
     tx.send(JSON.stringify({ type: "end" }));
     await Bun.sleep(30);
-    expect(wakes).toEqual(["B:m1"]);
-    const rx = await open(`${base}/rx/m1?deviceId=B&secret=${SECRET}`);
+    expect(wakes).toEqual([`${B}:m1`]);
+    const rx = await open(`${base}/rx/m1?deviceId=${B}&token=${tB}&secret=${SECRET}`);
     const c = collect(rx);
     expect(await c.closed).toBe(1000);
     expect(c.frames).toEqual([0, 1, 2]);
@@ -74,12 +77,12 @@ describe("relay server", () => {
   });
 
   test("tx socket closed without end ends the message as truncated", async () => {
-    const { base } = boot();
-    const tx = await open(`${base}/tx?deviceId=A&secret=${SECRET}`);
-    tx.send(start("m2"));
+    const { base, A, B, tA, tB } = boot();
+    const tx = await open(`${base}/tx?deviceId=${A}&token=${tA}&secret=${SECRET}`);
+    tx.send(start("m2", A, B));
     tx.send(frame(0));
     await Bun.sleep(20);
-    const rx = await open(`${base}/rx/m2?deviceId=B&secret=${SECRET}`);
+    const rx = await open(`${base}/rx/m2?deviceId=${B}&token=${tB}&secret=${SECRET}`);
     const c = collect(rx);
     tx.close();
     await c.closed;
@@ -88,12 +91,12 @@ describe("relay server", () => {
   });
 
   test("a sender that stops sending frames (half-open socket) is ended as truncated", async () => {
-    const { base } = boot({ txIdleMs: 150 });
-    const tx = await open(`${base}/tx?deviceId=A&secret=${SECRET}`);
-    tx.send(start("m3"));
+    const { base, A, B, tA, tB } = boot({ txIdleMs: 150 });
+    const tx = await open(`${base}/tx?deviceId=${A}&token=${tA}&secret=${SECRET}`);
+    tx.send(start("m3", A, B));
     tx.send(frame(0));
     await Bun.sleep(20);
-    const rx = await open(`${base}/rx/m3?deviceId=B&secret=${SECRET}`);
+    const rx = await open(`${base}/rx/m3?deviceId=${B}&token=${tB}&secret=${SECRET}`);
     const c = collect(rx);
     const code = await Promise.race([c.closed, Bun.sleep(1000).then(() => -1)]);
     expect(code).toBe(1000);
@@ -102,56 +105,56 @@ describe("relay server", () => {
   });
 
   test("an undeliverable receiver does not hold later messages for 30 s", async () => {
-    const { base, wakes } = boot(); // fake router always returns via "none"
+    const { base, wakes, A, B, tA, tB } = boot(); // fake router always returns via "none"
     for (const id of ["u1", "u2"]) {
-      const tx = await open(`${base}/tx?deviceId=A&secret=${SECRET}`);
-      tx.send(start(id));
+      const tx = await open(`${base}/tx?deviceId=${A}&token=${tA}&secret=${SECRET}`);
+      tx.send(start(id, A, B));
       tx.send(JSON.stringify({ type: "end" }));
       await Bun.sleep(30);
       tx.close();
     }
     await Bun.sleep(30);
-    expect(wakes).toEqual(["B:u1", "B:u2"]);
+    expect(wakes).toEqual([`${B}:u1`, `${B}:u2`]);
   });
 
   test("an rx socket that closes while waiting for start leaves no subscriber behind", async () => {
-    const { base } = boot({ waitForStartMs: 500 });
-    const rx = await open(`${base}/rx/late?deviceId=B&secret=${SECRET}`);
+    const { base, A, B, tA, tB } = boot({ waitForStartMs: 500 });
+    const rx = await open(`${base}/rx/late?deviceId=${B}&token=${tB}&secret=${SECRET}`);
     rx.close();
     await Bun.sleep(30);
-    const tx = await open(`${base}/tx?deviceId=A&secret=${SECRET}`);
-    tx.send(start("late"));
+    const tx = await open(`${base}/tx?deviceId=${A}&token=${tA}&secret=${SECRET}`);
+    tx.send(start("late", A, B));
     await Bun.sleep(30);
     expect(relay!.store.subscriberCount("late")).toBe(0);
     tx.close();
   });
 
   test("rx for an unknown message gets unknown_msg after the wait", async () => {
-    const { base } = boot();
-    const rx = await open(`${base}/rx/nope?deviceId=B&secret=${SECRET}`);
+    const { base, A, B, tA, tB } = boot();
+    const rx = await open(`${base}/rx/nope?deviceId=${B}&token=${tB}&secret=${SECRET}`);
     const c = collect(rx);
     await c.closed;
     expect(c.texts[0]).toMatchObject({ type: "error", code: "unknown_msg" });
   });
 
   test("wrong secret is rejected (HTTP 401 and failed WS handshake)", async () => {
-    const { base, http } = boot();
+    const { base, http, A, tA } = boot();
     const r = await fetch(`${http}/register`, {
       method: "POST",
       headers: { "x-talkie-secret": "bad" },
       body: "{}",
     });
     expect(r.status).toBe(401);
-    await expect(open(`${base}/tx?deviceId=A&secret=bad`)).rejects.toThrow();
+    await expect(open(`${base}/tx?deviceId=${A}&token=${tA}&secret=bad`)).rejects.toThrow();
   });
 
   test("register, played and metrics endpoints accept valid bodies", async () => {
-    const { http } = boot();
-    const h = { "x-talkie-secret": SECRET, "content-type": "application/json" };
+    const { http, B, tB } = boot();
+    const h = { "x-talkie-secret": SECRET, "content-type": "application/json", authorization: `Bearer ${tB}` };
     const reg = await fetch(`${http}/register`, {
       method: "POST",
       headers: h,
-      body: JSON.stringify({ deviceId: "B", platform: "android", token: "t" }),
+      body: JSON.stringify({ deviceId: B, platform: "android", token: "t" }),
     });
     expect(reg.status).toBe(204);
     const bad = await fetch(`${http}/register`, { method: "POST", headers: h, body: "{}" });
@@ -159,7 +162,7 @@ describe("relay server", () => {
     const played = await fetch(`${http}/played`, {
       method: "POST",
       headers: h,
-      body: JSON.stringify({ deviceId: "B", msgId: "x" }),
+      body: JSON.stringify({ deviceId: B, msgId: "x" }),
     });
     expect(played.status).toBe(204);
     const m = await fetch(`${http}/metrics`, {
@@ -171,9 +174,9 @@ describe("relay server", () => {
   });
 
   test("GET /metrics/recent returns completed breakdowns", async () => {
-    const { base, http } = boot();
-    const tx = await open(`${base}/tx?deviceId=A&secret=${SECRET}`);
-    tx.send(start("m9"));
+    const { base, http, A, B, tA, tB } = boot();
+    const tx = await open(`${base}/tx?deviceId=${A}&token=${tA}&secret=${SECRET}`);
+    tx.send(start("m9", A, B));
     await Bun.sleep(30);
     const h = { "x-talkie-secret": SECRET, "content-type": "application/json" };
     for (const [role, marks] of [

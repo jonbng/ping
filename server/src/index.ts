@@ -1,6 +1,6 @@
 // Relay entry point. Env: PORT (8787), HOST (all interfaces), TALKIE_SECRET (required), PUBLIC_RELAY_URL,
 // FCM_SERVICE_ACCOUNT (path; default ../secrets/fcm-service-account.json; FCM disabled if missing).
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { FcmSender, parseServiceAccount } from "./push/fcm";
 import { PushRouter } from "./push/router";
@@ -30,6 +30,7 @@ if (existsSync(saPath)) {
   console.warn(`[fcm] DISABLED: no service account at ${saPath}. Only warm-mode (control socket) wakes will work.`);
 }
 
+mkdirSync(dataDir, { recursive: true });
 const registry = new Registry(`${dataDir}/registry.json`);
 const relay = startRelay({
   port,
@@ -38,5 +39,7 @@ const relay = startRelay({
   registry,
   router: new PushRouter({ registry, fcm, relayUrl }),
   metricsFile: `${dataDir}/metrics.jsonl`,
+  dbPath: `${dataDir}/talkie.sqlite`,
+  audioDir: `${dataDir}/audio`,
 });
 console.log(`[relay] listening on :${relay.port} (public ${relayUrl})`);
