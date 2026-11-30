@@ -1,0 +1,71 @@
+import { beforeEach, expect, test } from "bun:test";
+import { ApiError, type Me, type FriendSummary } from "../api/client";
+import { boot } from "./boot";
+import { useStore } from "./store";
+
+const me: Me = { id: "u1", code: "ABC", name: "Ann", color: "#ff6b4a", eyes: "dots", shape: "round" };
+const friend: FriendSummary = {
+  id: "u2", name: "Bo", color: "#4aa8ff", eyes: "happy", shape: "bean", lastMessageAt: 5, unheard: 1,
+};
+
+function fakes(opts: { identity: { id: string; token: string } | null; meFn?: () => Promise<Me> }) {
+  const calls = { cleared: 0, configured: [] as any[] };
+  return {
+    calls,
+    deps: {
+      api: { me: opts.meFn ?? (async () => me), friends: async () => [friend] },
+      identity: {
+        load: async () => opts.identity,
+        clear: async () => { calls.cleared++; },
+      },
+      walkie: { configure: async (c: any) => { calls.configured.push(c); } },
+    },
+  };
+}
+
+beforeEach(() => useStore.setState({ me: null, friends: [], order: [], threads: {} }));
+
+test("no identity → onboarding", async () => {
+  const f = fakes({ identity: null });
+  expect(await boot(f.deps)).toBe("onboarding");
+  expect(f.calls.configured.length).toBe(0);
+});
+
+test("stored token rejected (401) → identity cleared, onboarding", async () => {
+  const f = fakes({
+    identity: { id: "u1", token: "t" },
+    meFn: async () => { throw new ApiError(401, "unauthorized"); },
+  });
+  expect(await boot(f.deps)).toBe("onboarding");
+  expect(f.calls.cleared).toBe(1);
+  expect(f.calls.configured.length).toBe(0);
+});
+
+test("non-401 failure rethrows and keeps identity", async () => {
+  const f = fakes({ identity: { id: "u1", token: "t" }, meFn: async () => { throw new Error("net"); } });
+  await expect(boot(f.deps)).rejects.toThrow("net");
+  expect(f.calls.cleared).toBe(0);
+});
+
+test("valid identity → configure called with token, ready", async () => {
+  const f = fakes({ identity: { id: "u1", token: "tok" } });
+  expect(await boot(f.deps)).toBe("ready");
+  expect(f.calls.configured[0]).toMatchObject({ deviceId: "u1", token: "tok", displayName: "Ann" });
+  expect(useStore.getState().me?.id).toBe("u1");
+  expect(useStore.getState().friends[0].id).toBe("u2");
+});
+
+test("applyEvent: ended bumps order; heard recounts unheard", () => {
+  const s = useStore.getState();
+  s.setMe(me);
+  s.setFriends([friend, { ...friend, id: "u3", lastMessageAt: 9 }]);
+  s.setThread("u2", [
+    { id: "m1", from: "u2", to: "u1", startedAt: 1, endedAt: 2, durationMs: 1, truncated: false,
+      transcript: null, transcriptStatus: "none", heard: false, levels: "" },
+  ]);
+  s.applyEvent({ type: "message", phase: "ended", msgId: "m2", from: "u2", to: "u1", at: 20, durationMs: 5 });
+  expect(useStore.getState().order[0]).toBe("u2");
+  expect(useStore.getState().friends.find((f) => f.id === "u2")!.unheard).toBe(2);
+  s.applyEvent({ type: "heard", msgId: "m1" });
+  expect(useStore.getState().friends.find((f) => f.id === "u2")!.unheard).toBe(1);
+});
