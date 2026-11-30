@@ -84,6 +84,10 @@ export class MessageStore {
     return () => set.delete(s);
   }
 
+  subscriberCount(msgId: string): number {
+    return this.subscribers.get(msgId)?.size ?? 0;
+  }
+
   sweep(): void {
     const t = this.now();
     for (const [id, m] of this.messages) {

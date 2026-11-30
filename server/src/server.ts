@@ -1,5 +1,6 @@
 // Relay HTTP + WebSocket server (spec §5.1). All routes require the shared dev secret.
 import type { ServerWebSocket } from "bun";
+import { timingSafeEqual } from "node:crypto";
 import { DeliveryQueue } from "./deliveryQueue";
 import { MessageStore, type StoredMessage } from "./messageStore";
 import { MetricsBook } from "./metrics";
@@ -34,7 +35,7 @@ export interface Relay {
 
 type WsData =
   | { kind: "tx"; deviceId: string; msgId?: string; ended?: boolean; idle?: ReturnType<typeof setTimeout> }
-  | { kind: "rx"; deviceId: string; msgId: string; unsubscribe?: () => void }
+  | { kind: "rx"; deviceId: string; msgId: string; unsubscribe?: () => void; closed?: boolean }
   | { kind: "ctl"; deviceId: string; detach?: () => void };
 
 const sendJson = (ws: ServerWebSocket<WsData>, m: ServerControl): void => {
@@ -55,9 +56,14 @@ export function startRelay(opts: RelayOptions): Relay {
         .wake(receiverId, m)
         .then((r) => {
           metrics.server(msgId, { pushSent: r.sentAt, pushVia: r.via });
+          const failed = r.via === "none" || (r.status !== undefined && (r.status < 200 || r.status >= 300));
+          if (failed) queue.onUndeliverable(receiverId, msgId);
           log(`[wake] ${msgId} → ${receiverId} via=${r.via}${r.status ? ` status=${r.status}` : ""}${r.error ? ` error=${r.error}` : ""}`);
         })
-        .catch((e) => log(`[wake] ${msgId} → ${receiverId} FAILED ${e}`));
+        .catch((e) => {
+          log(`[wake] ${msgId} → ${receiverId} FAILED ${e}`);
+          queue.onUndeliverable(receiverId, msgId);
+        });
     },
   });
 
@@ -83,8 +89,11 @@ export function startRelay(opts: RelayOptions): Relay {
     }, txIdleMs);
   };
 
-  const authed = (req: Request, url: URL) =>
-    (req.headers.get("x-talkie-secret") ?? url.searchParams.get("secret")) === opts.secret;
+  const expected = Buffer.from(opts.secret);
+  const authed = (req: Request, url: URL) => {
+    const given = Buffer.from(req.headers.get("x-talkie-secret") ?? url.searchParams.get("secret") ?? "");
+    return given.length === expected.length && timingSafeEqual(given, expected);
+  };
 
   const body = async (req: Request) => {
     try {
@@ -154,7 +163,11 @@ export function startRelay(opts: RelayOptions): Relay {
                 ws.close(1000);
               },
             })
-            .then((off) => (d.unsubscribe = off))
+            .then((off) => {
+              // The socket may have closed while we waited for "start": don't leave a subscriber behind.
+              if (d.closed) off();
+              else d.unsubscribe = off;
+            })
             .catch(() => {
               sendJson(ws, { type: "error", code: "unknown_msg" });
               ws.close(4404);
@@ -208,7 +221,10 @@ export function startRelay(opts: RelayOptions): Relay {
       close(ws) {
         const d = ws.data;
         if (d.kind === "tx") endTx(d, true);
-        else if (d.kind === "rx") d.unsubscribe?.();
+        else if (d.kind === "rx") {
+          d.closed = true;
+          d.unsubscribe?.();
+        }
         else if (d.kind === "ctl") {
           d.detach?.();
           log(`[ctl] ${d.deviceId} detached`);
@@ -217,7 +233,10 @@ export function startRelay(opts: RelayOptions): Relay {
     },
   });
 
-  const sweeper = setInterval(() => store.sweep(), 60_000);
+  const sweeper = setInterval(() => {
+    store.sweep();
+    metrics.sweep(600_000);
+  }, 60_000);
   return {
     port: server.port!,
     store,

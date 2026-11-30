@@ -101,6 +101,31 @@ describe("relay server", () => {
     tx.close();
   });
 
+  test("an undeliverable receiver does not hold later messages for 30 s", async () => {
+    const { base, wakes } = boot(); // fake router always returns via "none"
+    for (const id of ["u1", "u2"]) {
+      const tx = await open(`${base}/tx?deviceId=A&secret=${SECRET}`);
+      tx.send(start(id));
+      tx.send(JSON.stringify({ type: "end" }));
+      await Bun.sleep(30);
+      tx.close();
+    }
+    await Bun.sleep(30);
+    expect(wakes).toEqual(["B:u1", "B:u2"]);
+  });
+
+  test("an rx socket that closes while waiting for start leaves no subscriber behind", async () => {
+    const { base } = boot({ waitForStartMs: 500 });
+    const rx = await open(`${base}/rx/late?deviceId=B&secret=${SECRET}`);
+    rx.close();
+    await Bun.sleep(30);
+    const tx = await open(`${base}/tx?deviceId=A&secret=${SECRET}`);
+    tx.send(start("late"));
+    await Bun.sleep(30);
+    expect(relay!.store.subscriberCount("late")).toBe(0);
+    tx.close();
+  });
+
   test("rx for an unknown message gets unknown_msg after the wait", async () => {
     const { base } = boot();
     const rx = await open(`${base}/rx/nope?deviceId=B&secret=${SECRET}`);

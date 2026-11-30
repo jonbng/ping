@@ -52,13 +52,15 @@ export function computeBreakdown(s: ServerMarks, sender: DeviceReport, receiver:
 }
 
 const r = (n: number) => Math.round(n);
+// RTTs on a LAN or adb tunnel are often below 1 ms; show one decimal instead of a misleading 0.
+const rtt = (n: number) => (n < 10 ? String(Math.round(n * 10) / 10) : String(Math.round(n)));
 
 export function formatLine(msgId: string, b: Breakdown, via: string): string {
   return (
     `[latency] ${msgId} via=${via} total=${r(b.total)}ms | press→relay ${r(b.pressToRelay)} · relay→push ${r(b.relayToPush)}` +
     ` · push→woken ${r(b.pushToWoken)} · woken→rx ${r(b.wokenToRx)} · rx→audio ${r(b.rxToAudioActive)}` +
     ` · audio→firstOut ${r(b.audioActiveToFirstOut)} | senderMicWait ${r(b.senderMicWait)} | seq0 ${b.seq0Played ? "played" : "MISSED"}` +
-    ` | rtt tx=${r(b.rttTx)} rx=${r(b.rttRx)}` +
+    ` | rtt tx=${rtt(b.rttTx)} rx=${rtt(b.rttRx)}` +
     // A zero RTT means the probe failed, so the device marks are anchored with no network delay at all.
     (b.rttTx <= 0 || b.rttRx <= 0 ? " RTT-MISSING (anchoring unreliable)" : "")
   );
@@ -68,10 +70,24 @@ export function formatLine(msgId: string, b: Breakdown, via: string): string {
 export class MetricsBook {
   private readonly entries = new Map<
     string,
-    { server?: ServerMarks; sender?: DeviceReport; receiver?: DeviceReport; done?: boolean }
+    { createdAt: number; server?: ServerMarks; sender?: DeviceReport; receiver?: DeviceReport; done?: boolean }
   >();
 
-  constructor(private readonly file?: string, private readonly log: (line: string) => void = console.log) {}
+  constructor(
+    private readonly file?: string,
+    private readonly log: (line: string) => void = console.log,
+    private readonly now: () => number = Date.now,
+  ) {}
+
+  get size(): number {
+    return this.entries.size;
+  }
+
+  /** Drops entries older than maxAgeMs, including ones that never got all three reports. */
+  sweep(maxAgeMs: number): void {
+    const t = this.now();
+    for (const [id, e] of this.entries) if (t - e.createdAt > maxAgeMs) this.entries.delete(id);
+  }
 
   server(msgId: string, patch: Partial<ServerMarks>) {
     const e = this.entry(msgId);
@@ -86,7 +102,7 @@ export class MetricsBook {
 
   private entry(msgId: string) {
     let e = this.entries.get(msgId);
-    if (!e) this.entries.set(msgId, (e = {}));
+    if (!e) this.entries.set(msgId, (e = { createdAt: this.now() }));
     return e;
   }
 
