@@ -47,7 +47,7 @@ export type ServerControl =
   | { type: "end"; truncated?: boolean }
   | { type: "pong"; t: number; serverTime: number }
   | { type: "incoming"; msgId: string; from: string; senderName: string; serverSentAt: number }
-  | { type: "error"; code: "unknown_msg" | "bad_auth" | "bad_request"; message?: string };
+  | { type: "error"; code: "unknown_msg" | "bad_auth" | "bad_request" | "forbidden"; message?: string };
 
 const isStr = (v: unknown): v is string => typeof v === "string" && v.length > 0;
 const isNum = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v);

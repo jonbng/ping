@@ -24,6 +24,13 @@ export interface MessageStoreOptions {
   waitForStartMs?: number;
 }
 
+export class ForbiddenError extends Error {
+  constructor() {
+    super("forbidden");
+    this.name = "ForbiddenError";
+  }
+}
+
 export class MessageStore {
   private readonly messages = new Map<string, StoredMessage>();
   private readonly subscribers = new Map<string, Set<Subscriber>>();
@@ -70,9 +77,10 @@ export class MessageStore {
   }
 
   /** Replays all buffered frames, then streams live. Resolves to an unsubscribe function. */
-  async subscribe(msgId: string, s: Subscriber): Promise<() => void> {
+  async subscribe(msgId: string, s: Subscriber, allow?: (m: StoredMessage) => boolean): Promise<() => void> {
     if (!this.messages.has(msgId)) await this.waitForStart(msgId);
     const msg = this.messages.get(msgId)!;
+    if (allow && !allow(msg)) throw new ForbiddenError();
     for (const fr of msg.frames) s.onFrame(fr);
     if (msg.endedAt !== undefined) {
       s.onEnd(msg.truncated ?? false);
