@@ -19,6 +19,7 @@ class Capture(
   private val onCreated: () -> Unit = {},
   private val onStarted: () -> Unit = {},
   private val source: Int = MediaRecorder.AudioSource.VOICE_COMMUNICATION,
+  private val prebuilt: AudioRecord? = null,
 ) {
   @Volatile private var running = false
   private var thread: Thread? = null
@@ -28,14 +29,7 @@ class Capture(
     if (running) return
     running = true
     thread = Thread({
-      val minBuf = AudioRecord.getMinBufferSize(SAMPLE_RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
-      val rec = AudioRecord(
-        source,
-        SAMPLE_RATE,
-        AudioFormat.CHANNEL_IN_MONO,
-        AudioFormat.ENCODING_PCM_16BIT,
-        maxOf(minBuf, FRAME_BYTES * 4),
-      )
+      val rec = prebuilt ?: newRecord(source)
       onCreated()
       try {
         check(rec.state == AudioRecord.STATE_INITIALIZED) { "microphone unavailable (AudioRecord not initialized)" }
@@ -74,6 +68,15 @@ class Capture(
   }
 
   companion object {
+    fun sourceFor(pref: String) =
+      if (pref == "mic") MediaRecorder.AudioSource.MIC else MediaRecorder.AudioSource.VOICE_COMMUNICATION
+
+    @SuppressLint("MissingPermission")
+    fun newRecord(source: Int): AudioRecord {
+      val minBuf = AudioRecord.getMinBufferSize(SAMPLE_RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
+      return AudioRecord(source, SAMPLE_RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, maxOf(minBuf, FRAME_BYTES * 4))
+    }
+
     const val SAMPLE_RATE = 16_000
     const val FRAME_MS = 20L
     const val FRAME_BYTES = 640
