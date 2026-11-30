@@ -1,0 +1,211 @@
+// Relay HTTP + WebSocket server (spec §5.1). All routes require the shared dev secret.
+import type { ServerWebSocket } from "bun";
+import { DeliveryQueue } from "./deliveryQueue";
+import { MessageStore, type StoredMessage } from "./messageStore";
+import { MetricsBook } from "./metrics";
+import { FRAME_HEADER_BYTES, parseControl, type ServerControl } from "./protocol";
+import type { ControlChannel, WakeResult } from "./push/router";
+import { Registry } from "./registry";
+
+export interface Waker {
+  wake(receiverId: string, m: StoredMessage): Promise<WakeResult>;
+  attachControl(deviceId: string, ch: ControlChannel): () => void;
+}
+
+export interface RelayOptions {
+  port: number;
+  secret: string;
+  router: Waker;
+  registry?: Registry;
+  metricsFile?: string;
+  waitForStartMs?: number;
+  log?: (line: string) => void;
+}
+
+export interface Relay {
+  port: number;
+  store: MessageStore;
+  queue: DeliveryQueue;
+  stop(): void;
+}
+
+type WsData =
+  | { kind: "tx"; deviceId: string; msgId?: string; ended?: boolean }
+  | { kind: "rx"; deviceId: string; msgId: string; unsubscribe?: () => void }
+  | { kind: "ctl"; deviceId: string; detach?: () => void };
+
+const sendJson = (ws: ServerWebSocket<WsData>, m: ServerControl): void => {
+  ws.send(JSON.stringify(m));
+};
+
+export function startRelay(opts: RelayOptions): Relay {
+  const log = opts.log ?? console.log;
+  const store = new MessageStore({ waitForStartMs: opts.waitForStartMs });
+  const registry = opts.registry ?? new Registry();
+  const metrics = new MetricsBook(opts.metricsFile, log);
+
+  const queue = new DeliveryQueue({
+    deliver: (receiverId, msgId) => {
+      const m = store.get(msgId);
+      if (!m) return;
+      opts.router
+        .wake(receiverId, m)
+        .then((r) => {
+          metrics.server(msgId, { pushSent: r.sentAt, pushVia: r.via });
+          log(`[wake] ${msgId} → ${receiverId} via=${r.via}${r.status ? ` status=${r.status}` : ""}${r.error ? ` error=${r.error}` : ""}`);
+        })
+        .catch((e) => log(`[wake] ${msgId} → ${receiverId} FAILED ${e}`));
+    },
+  });
+
+  const endTx = (data: Extract<WsData, { kind: "tx" }>, truncated: boolean) => {
+    if (!data.msgId || data.ended) return;
+    data.ended = true;
+    store.end(data.msgId, truncated);
+    queue.onMessageEnded(data.msgId);
+    queue.setTransmitting(data.deviceId, false);
+    log(`[tx] ${data.msgId} end${truncated ? " (truncated)" : ""} frames=${store.get(data.msgId)?.frames.length}`);
+  };
+
+  const authed = (req: Request, url: URL) =>
+    (req.headers.get("x-talkie-secret") ?? url.searchParams.get("secret")) === opts.secret;
+
+  const body = async (req: Request) => {
+    try {
+      return (await req.json()) as Record<string, unknown>;
+    } catch {
+      return {};
+    }
+  };
+  const str = (v: unknown): v is string => typeof v === "string" && v.length > 0;
+
+  const server = Bun.serve<WsData, never>({
+    port: opts.port,
+    async fetch(req, srv) {
+      const url = new URL(req.url);
+      if (url.pathname === "/health") return new Response("ok");
+      if (!authed(req, url)) return new Response("unauthorized", { status: 401 });
+      const deviceId = url.searchParams.get("deviceId") ?? "";
+
+      if (url.pathname === "/tx" || url.pathname === "/ctl" || url.pathname.startsWith("/rx/")) {
+        if (!deviceId) return new Response("deviceId required", { status: 400 });
+        const data: WsData =
+          url.pathname === "/tx"
+            ? { kind: "tx", deviceId }
+            : url.pathname === "/ctl"
+              ? { kind: "ctl", deviceId }
+              : { kind: "rx", deviceId, msgId: decodeURIComponent(url.pathname.slice(4)) };
+        return srv.upgrade(req, { data }) ? undefined : new Response("upgrade failed", { status: 400 });
+      }
+
+      if (req.method !== "POST") return new Response("not found", { status: 404 });
+      const b = await body(req);
+      switch (url.pathname) {
+        case "/register":
+          if (!str(b.deviceId) || !str(b.token) || (b.platform !== "android" && b.platform !== "ios"))
+            return new Response("bad request", { status: 400 });
+          registry.upsert({ deviceId: b.deviceId, platform: b.platform, token: b.token });
+          log(`[register] ${b.deviceId} (${b.platform})`);
+          return new Response(null, { status: 204 });
+        case "/played":
+          if (!str(b.deviceId) || !str(b.msgId)) return new Response("bad request", { status: 400 });
+          queue.onPlayed(b.deviceId, b.msgId);
+          return new Response(null, { status: 204 });
+        case "/metrics":
+          if (!str(b.msgId) || (b.role !== "sender" && b.role !== "receiver") || typeof b.marks !== "object")
+            return new Response("bad request", { status: 400 });
+          metrics.report(b.msgId, b.role, { rttMs: Number(b.rttMs ?? 0), marks: b.marks as Record<string, number> });
+          return new Response(null, { status: 204 });
+        default:
+          return new Response("not found", { status: 404 });
+      }
+    },
+    websocket: {
+      open(ws) {
+        const d = ws.data;
+        if (d.kind === "ctl") {
+          d.detach = opts.router.attachControl(d.deviceId, { send: (m) => sendJson(ws, m) });
+          log(`[ctl] ${d.deviceId} attached (warm)`);
+        } else if (d.kind === "rx") {
+          metrics.server(d.msgId, { rxAccepted: Date.now() });
+          queue.onRxConnected(d.deviceId, d.msgId);
+          store
+            .subscribe(d.msgId, {
+              onFrame: (f) => ws.send(f),
+              onEnd: (truncated) => {
+                sendJson(ws, { type: "end", truncated });
+                ws.close(1000);
+              },
+            })
+            .then((off) => (d.unsubscribe = off))
+            .catch(() => {
+              sendJson(ws, { type: "error", code: "unknown_msg" });
+              ws.close(4404);
+            });
+        }
+      },
+      message(ws, raw) {
+        const d = ws.data;
+        if (typeof raw !== "string") {
+          if (d.kind !== "tx" || !d.msgId || d.ended) return;
+          const bytes = new Uint8Array(raw);
+          if (bytes.length >= FRAME_HEADER_BYTES) store.append(d.msgId, bytes);
+          return;
+        }
+        let c;
+        try {
+          c = parseControl(raw);
+        } catch (e) {
+          sendJson(ws, { type: "error", code: "bad_request", message: String(e) });
+          return;
+        }
+        if (c.type === "ping") return sendJson(ws, { type: "pong", t: c.t, serverTime: Date.now() });
+        if (d.kind !== "tx") return;
+        if (c.type === "start") {
+          if (d.msgId) return sendJson(ws, { type: "error", code: "bad_request", message: "already started" });
+          if (c.from !== d.deviceId)
+            return sendJson(ws, { type: "error", code: "bad_request", message: "from must equal deviceId" });
+          try {
+            store.start({
+              msgId: c.msgId,
+              from: c.from,
+              to: c.to,
+              senderName: c.senderName ?? c.from,
+              codec: c.codec,
+              startedAt: Date.now(),
+            });
+          } catch (e) {
+            return sendJson(ws, { type: "error", code: "bad_request", message: String(e) });
+          }
+          d.msgId = c.msgId;
+          metrics.server(c.msgId, { relayStart: Date.now() });
+          log(`[tx] ${c.msgId} start ${c.from} → ${c.to}`);
+          queue.setTransmitting(c.from, true);
+          queue.enqueue(c.to, c.msgId);
+        } else if (c.type === "end") {
+          endTx(d, false);
+        }
+      },
+      close(ws) {
+        const d = ws.data;
+        if (d.kind === "tx") endTx(d, true);
+        else if (d.kind === "rx") d.unsubscribe?.();
+        else if (d.kind === "ctl") {
+          d.detach?.();
+          log(`[ctl] ${d.deviceId} detached`);
+        }
+      },
+    },
+  });
+
+  const sweeper = setInterval(() => store.sweep(), 60_000);
+  return {
+    port: server.port!,
+    store,
+    queue,
+    stop() {
+      clearInterval(sweeper);
+      server.stop(true);
+    },
+  };
+}

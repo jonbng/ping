@@ -1,0 +1,133 @@
+import { afterEach, describe, expect, test } from "bun:test";
+import { startRelay, type Relay } from "../src/server";
+import { decodeFrame, encodeFrame } from "../src/protocol";
+
+const SECRET = "s3cret";
+let relay: Relay | undefined;
+afterEach(() => {
+  relay?.stop();
+  relay = undefined;
+});
+
+function boot(extra: Partial<Parameters<typeof startRelay>[0]> = {}) {
+  const wakes: string[] = [];
+  relay = startRelay({
+    port: 0,
+    secret: SECRET,
+    waitForStartMs: 200,
+    router: {
+      wake: async (r, m) => {
+        wakes.push(`${r}:${m.msgId}`);
+        return { via: "none", sentAt: Date.now() };
+      },
+      attachControl: () => () => {},
+    },
+    ...extra,
+  });
+  const base = `ws://localhost:${relay.port}`;
+  return { wakes, base, http: `http://localhost:${relay.port}` };
+}
+
+function open(url: string): Promise<WebSocket> {
+  return new Promise((resolve, reject) => {
+    const ws = new WebSocket(url);
+    ws.binaryType = "arraybuffer";
+    ws.onopen = () => resolve(ws);
+    ws.onerror = () => reject(new Error("ws error"));
+  });
+}
+
+function collect(ws: WebSocket) {
+  const frames: number[] = [];
+  const texts: any[] = [];
+  const closed = new Promise<number>((res) => (ws.onclose = (e) => res(e.code)));
+  ws.onmessage = (e) => {
+    if (typeof e.data === "string") texts.push(JSON.parse(e.data));
+    else frames.push(decodeFrame(new Uint8Array(e.data as ArrayBuffer)).seq);
+  };
+  return { frames, texts, closed };
+}
+
+const start = (msgId: string) =>
+  JSON.stringify({ type: "start", msgId, from: "A", to: "B", codec: "pcm16/16000", clientPressAt: 0 });
+const frame = (seq: number) => encodeFrame({ seq, captureOffsetMs: seq * 20, payload: new Uint8Array(640) });
+
+describe("relay server", () => {
+  test("health", async () => {
+    const { http } = boot();
+    expect(await (await fetch(`${http}/health`)).text()).toBe("ok");
+  });
+
+  test("tx then rx: replay in order, end, wake sent on start", async () => {
+    const { base, wakes } = boot();
+    const tx = await open(`${base}/tx?deviceId=A&secret=${SECRET}`);
+    tx.send(start("m1"));
+    for (const s of [0, 1, 2]) tx.send(frame(s));
+    tx.send(JSON.stringify({ type: "end" }));
+    await Bun.sleep(30);
+    expect(wakes).toEqual(["B:m1"]);
+    const rx = await open(`${base}/rx/m1?deviceId=B&secret=${SECRET}`);
+    const c = collect(rx);
+    expect(await c.closed).toBe(1000);
+    expect(c.frames).toEqual([0, 1, 2]);
+    expect(c.texts.at(-1)).toEqual({ type: "end", truncated: false });
+  });
+
+  test("tx socket closed without end ends the message as truncated", async () => {
+    const { base } = boot();
+    const tx = await open(`${base}/tx?deviceId=A&secret=${SECRET}`);
+    tx.send(start("m2"));
+    tx.send(frame(0));
+    await Bun.sleep(20);
+    const rx = await open(`${base}/rx/m2?deviceId=B&secret=${SECRET}`);
+    const c = collect(rx);
+    tx.close();
+    await c.closed;
+    expect(c.frames).toEqual([0]);
+    expect(c.texts.at(-1)).toEqual({ type: "end", truncated: true });
+  });
+
+  test("rx for an unknown message gets unknown_msg after the wait", async () => {
+    const { base } = boot();
+    const rx = await open(`${base}/rx/nope?deviceId=B&secret=${SECRET}`);
+    const c = collect(rx);
+    await c.closed;
+    expect(c.texts[0]).toMatchObject({ type: "error", code: "unknown_msg" });
+  });
+
+  test("wrong secret is rejected (HTTP 401 and failed WS handshake)", async () => {
+    const { base, http } = boot();
+    const r = await fetch(`${http}/register`, {
+      method: "POST",
+      headers: { "x-talkie-secret": "bad" },
+      body: "{}",
+    });
+    expect(r.status).toBe(401);
+    await expect(open(`${base}/tx?deviceId=A&secret=bad`)).rejects.toThrow();
+  });
+
+  test("register, played and metrics endpoints accept valid bodies", async () => {
+    const { http } = boot();
+    const h = { "x-talkie-secret": SECRET, "content-type": "application/json" };
+    const reg = await fetch(`${http}/register`, {
+      method: "POST",
+      headers: h,
+      body: JSON.stringify({ deviceId: "B", platform: "android", token: "t" }),
+    });
+    expect(reg.status).toBe(204);
+    const bad = await fetch(`${http}/register`, { method: "POST", headers: h, body: "{}" });
+    expect(bad.status).toBe(400);
+    const played = await fetch(`${http}/played`, {
+      method: "POST",
+      headers: h,
+      body: JSON.stringify({ deviceId: "B", msgId: "x" }),
+    });
+    expect(played.status).toBe(204);
+    const m = await fetch(`${http}/metrics`, {
+      method: "POST",
+      headers: h,
+      body: JSON.stringify({ msgId: "x", role: "receiver", rttMs: 10, marks: { woken: 0 } }),
+    });
+    expect(m.status).toBe(204);
+  });
+});

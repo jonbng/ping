@@ -12,7 +12,7 @@ export interface AudioFrame {
   payload: Uint8Array;
 }
 
-export function encodeFrame(f: AudioFrame): Uint8Array {
+export function encodeFrame(f: AudioFrame): Uint8Array<ArrayBuffer> {
   const out = new Uint8Array(FRAME_HEADER_BYTES + f.payload.length);
   const view = new DataView(out.buffer);
   view.setUint32(0, f.seq >>> 0, false);
