@@ -55,7 +55,12 @@ export function createApi(deps: ApiDeps): (req: Request, url: URL, me: User | un
         };
         return Response.json(messages.page(me.id, other, num("before"), num("limit")));
       }
-      const id = decodeURIComponent(msgRoute![1]);
+      let id: string;
+      try {
+        id = decodeURIComponent(msgRoute![1]);
+      } catch {
+        return err(404, "not_found");
+      }
       const row = messages.get(id);
       if (msgRoute![2] === "audio") {
         if (!row || (row.from !== me.id && row.to !== me.id)) return err(404, "not_found");

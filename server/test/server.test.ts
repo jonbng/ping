@@ -380,4 +380,30 @@ describe("message history", () => {
     expect(((await (await g(`?with=${B}&limit=abc&before=NaN`)).json()) as any[]).length).toBe(1);
     tx.close();
   });
+
+  test("a traversal msgId is refused with an error frame; no file appears outside audioDir", async () => {
+    const { mkdirSync, existsSync } = require("node:fs") as typeof import("node:fs");
+    const root = mkdtempSync(`${tmpdir()}/talkie-trav-`);
+    mkdirSync(`${root}/audio`);
+    const { base, A, B, tA } = boot({ audioDir: `${root}/audio`, log: () => {} });
+    const tx = await open(`${base}/tx?deviceId=${A}&token=${tA}&secret=${SECRET}`);
+    const c = collect(tx);
+    tx.send(start("../evil", A, B));
+    tx.send(frame(0));
+    tx.send(JSON.stringify({ type: "end" }));
+    await Bun.sleep(150);
+    expect(c.texts[0]).toMatchObject({ type: "error", code: "bad_request" });
+    expect(existsSync(`${root}/evil.wav`)).toBe(false);
+    tx.close();
+  });
+
+  test("malformed percent-encoding gives JSON 404 on /messages/:id/audio and /rx/:id", async () => {
+    const { http, tA } = boot({ log: () => {} });
+    const a = await fetch(`${http}/messages/%E0%A4%A/audio`, { headers: H(SECRET, tA) });
+    expect(a.status).toBe(404);
+    expect(await a.json()).toEqual({ error: "not_found" });
+    const r = await fetch(`${http}/rx/%E0%A4%A?token=${tA}&secret=${SECRET}`);
+    expect(r.status).toBe(404);
+    expect(await r.json()).toEqual({ error: "not_found" });
+  });
 });

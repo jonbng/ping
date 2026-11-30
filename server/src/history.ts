@@ -3,6 +3,7 @@ import type { Database } from "bun:sqlite";
 import { mkdirSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { framesToPcm, levelsEnvelope, pcm16ToWav } from "./audio";
+import { MSG_ID_RE } from "./protocol";
 import type { StoredMessage } from "./messageStore";
 
 export type TranscriptStatus = "pending" | "done" | "failed" | "none";
@@ -64,12 +65,14 @@ export class MessageLog {
   }
 
   started(m: { msgId: string; from: string; to: string; codec: string; startedAt: number }): void {
+    if (!MSG_ID_RE.test(m.msgId)) throw new Error(`invalid msgId`);
     this.db
       .query("INSERT OR IGNORE INTO messages (id, from_id, to_id, codec, started_at) VALUES (?, ?, ?, ?, ?)")
       .run(m.msgId, m.from, m.to, m.codec, m.startedAt);
   }
 
   async ended(m: StoredMessage): Promise<{ kept: boolean; durationMs: number }> {
+    if (!MSG_ID_RE.test(m.msgId)) throw new Error(`invalid msgId`);
     if (m.frames.length === 0) {
       this.db.query("DELETE FROM messages WHERE id = ?").run(m.msgId);
       return { kept: false, durationMs: 0 };

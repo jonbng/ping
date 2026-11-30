@@ -44,3 +44,10 @@ describe("parseControl", () => {
     expect(parseControl('{"type":"ping","t":9}')).toEqual({ type: "ping", t: 9 });
   });
 });
+
+test("start rejects an unsafe msgId and accepts a UUID", () => {
+  const mk = (msgId: string) =>
+    JSON.stringify({ type: "start", msgId, from: "A", to: "B", codec: "pcm16/16000", clientPressAt: 5 });
+  for (const bad of ["../../x", "a/b", "a.b", "x".repeat(65)]) expect(() => parseControl(mk(bad))).toThrow();
+  expect(parseControl(mk("123e4567-e89b-12d3-a456-426614174000")).type).toBe("start");
+});
