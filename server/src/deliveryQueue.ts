@@ -1,0 +1,114 @@
+// Per-receiver FIFO delivery (spec §5.1 "Overlapping messages: queue").
+// The receiver gets one message at a time. The next wake push goes out only when the current message
+// is played (ack), 5 s after its end without an ack, or 30 s after delivery with no /rx connect.
+// Nothing is delivered to a receiver while it is transmitting itself.
+
+type Timer = unknown;
+
+export interface DeliveryQueueOptions {
+  deliver: (receiverId: string, msgId: string) => void;
+  setTimer?: (fn: () => void, ms: number) => Timer;
+  clearTimer?: (h: Timer) => void;
+  endAckFallbackMs?: number;
+  connectTimeoutMs?: number;
+}
+
+interface Current {
+  msgId: string;
+  connected: boolean;
+  timer?: Timer;
+}
+
+export class DeliveryQueue {
+  private readonly queues = new Map<string, string[]>();
+  private readonly currents = new Map<string, Current>();
+  private readonly transmitting = new Set<string>();
+  private readonly receiverOf = new Map<string, string>();
+  private readonly ended = new Set<string>();
+  private readonly setTimer: (fn: () => void, ms: number) => Timer;
+  private readonly clearTimer: (h: Timer) => void;
+  private readonly endAckFallbackMs: number;
+  private readonly connectTimeoutMs: number;
+
+  constructor(private readonly opts: DeliveryQueueOptions) {
+    this.setTimer = opts.setTimer ?? ((fn, ms) => setTimeout(fn, ms));
+    this.clearTimer = opts.clearTimer ?? ((h) => clearTimeout(h as ReturnType<typeof setTimeout>));
+    this.endAckFallbackMs = opts.endAckFallbackMs ?? 5_000;
+    this.connectTimeoutMs = opts.connectTimeoutMs ?? 30_000;
+  }
+
+  enqueue(receiverId: string, msgId: string): void {
+    this.receiverOf.set(msgId, receiverId);
+    const q = this.queues.get(receiverId) ?? [];
+    q.push(msgId);
+    this.queues.set(receiverId, q);
+    this.pump(receiverId);
+  }
+
+  onRxConnected(receiverId: string, msgId: string): void {
+    const cur = this.currents.get(receiverId);
+    if (!cur || cur.msgId !== msgId || cur.connected) return;
+    cur.connected = true;
+    this.clearTimer(cur.timer);
+    cur.timer = undefined;
+    if (this.ended.has(msgId)) this.armEndFallback(receiverId, cur);
+  }
+
+  onMessageEnded(msgId: string): void {
+    this.ended.add(msgId);
+    const receiverId = this.receiverOf.get(msgId);
+    if (receiverId === undefined) return;
+    const cur = this.currents.get(receiverId);
+    if (cur?.msgId === msgId && cur.connected) this.armEndFallback(receiverId, cur);
+  }
+
+  onPlayed(receiverId: string, msgId: string): void {
+    const cur = this.currents.get(receiverId);
+    if (cur?.msgId !== msgId) return;
+    this.finish(receiverId);
+  }
+
+  setTransmitting(deviceId: string, on: boolean): void {
+    if (on) this.transmitting.add(deviceId);
+    else {
+      this.transmitting.delete(deviceId);
+      this.pump(deviceId);
+    }
+  }
+
+  current(receiverId: string): string | undefined {
+    return this.currents.get(receiverId)?.msgId;
+  }
+
+  pending(receiverId: string): string[] {
+    return [...(this.queues.get(receiverId) ?? [])];
+  }
+
+  private armEndFallback(receiverId: string, cur: Current) {
+    this.clearTimer(cur.timer);
+    cur.timer = this.setTimer(() => this.finish(receiverId), this.endAckFallbackMs);
+  }
+
+  private finish(receiverId: string) {
+    const cur = this.currents.get(receiverId);
+    if (!cur) return;
+    this.clearTimer(cur.timer);
+    this.currents.delete(receiverId);
+    this.receiverOf.delete(cur.msgId);
+    this.ended.delete(cur.msgId);
+    this.pump(receiverId);
+  }
+
+  private pump(receiverId: string) {
+    if (this.currents.has(receiverId) || this.transmitting.has(receiverId)) return;
+    const q = this.queues.get(receiverId);
+    const next = q?.shift();
+    if (next === undefined) return;
+    if (q!.length === 0) this.queues.delete(receiverId);
+    const cur: Current = { msgId: next, connected: false };
+    // Push lost / receiver never shows up: give up on this one so the queue doesn't stall.
+    cur.timer = this.setTimer(() => this.finish(receiverId), this.connectTimeoutMs);
+    this.currents.set(receiverId, cur);
+    this.opts.deliver(receiverId, next);
+  }
+}
