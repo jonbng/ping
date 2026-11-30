@@ -180,7 +180,7 @@ git commit -m "feat(relay): sqlite users, tokens, friendships"
     - `{ type: "transcript"; msgId: string; status: "done" | "failed" | "none"; text?: string }`
     - `{ type: "friend"; friend: FriendSummary }`
     - `{ type: "profile"; user: PublicUser }`
-    - `{ type: "heard"; msgId: string }`
+    - `{ type: "heard"; msgId: string; from: string }` (`from` = the message's sender, so the app can decrement that friend's unheard count without having the thread loaded)
   - `RelayOptions` gains `dbPath?: string` (default `":memory:"`) and `audioDir?: string` (default a fresh temp dir). Task 7 adds `transcriber?: Transcriber`.
   - `Relay` gains `users: UserStore` and `hub: EventHub`.
   - Error bodies are always JSON `{ error: string }`. Codes: `bad_profile`, `unauthorized`, `unknown_code`, `own_code`, `already_friends`, `not_found`, `not_friends`.
