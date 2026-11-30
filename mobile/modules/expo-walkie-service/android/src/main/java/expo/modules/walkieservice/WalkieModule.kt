@@ -137,13 +137,19 @@ class WalkieModule : Module() {
       } catch (e: Exception) {
         WalkieLog.i("tx", "early start failed (service will send it): ${e.message}")
       }
-      WalkieService.start(
-        ctx,
-        Intent(WalkieService.ACTION_TX)
-          .putExtra(WalkieService.EXTRA_TO, to)
-          .putExtra(WalkieService.EXTRA_MSG_ID, msgId)
-          .putExtra(WalkieService.EXTRA_AT, pressAt),
-      )
+      try {
+        WalkieService.start(
+          ctx,
+          Intent(WalkieService.ACTION_TX)
+            .putExtra(WalkieService.EXTRA_TO, to)
+            .putExtra(WalkieService.EXTRA_MSG_ID, msgId)
+            .putExtra(WalkieService.EXTRA_AT, pressAt),
+        )
+      } catch (e: Exception) {
+        // No service will stream into the early socket: close it now (the relay ends the message) and report.
+        EarlyTx.discard(msgId)
+        throw e
+      }
       mapOf("msgId" to msgId)
     }
 

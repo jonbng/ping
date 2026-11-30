@@ -1,8 +1,6 @@
 package expo.modules.walkieservice
 
 import java.io.Closeable
-import java.util.concurrent.Executors
-import java.util.concurrent.TimeUnit
 
 /**
  * One message's receive side: the /rx socket feeding a jitter buffer, plus its latency marks.
@@ -41,9 +39,8 @@ class RxPipe(val client: RelayClient, val msgId: String, val marks: Marks) : Clo
 
 /** Rx sockets opened by the FCM handler before the service starts, waiting to be adopted (spec A2). */
 object EarlyRx {
-  private const val TTL_MS = 30_000L
-  private val pending = Pending<RxPipe>(TTL_MS)
-  private val sweeper = Executors.newSingleThreadScheduledExecutor { r -> Thread(r, "walkie-early-rx").apply { isDaemon = true } }
+  // Closed after 30 s if the service never adopts it (e.g. refused a foreground start).
+  private val pending = Pending<RxPipe>(30_000L, schedule = Pending.daemonSchedule)
 
   /** Starts connecting now; the service picks the pipe up with [take]. A second begin for the same id is ignored. */
   fun begin(cfg: WalkieConfig, msgId: String, wokenAt: Long) {
@@ -51,8 +48,6 @@ object EarlyRx {
     val pipe = RxPipe(RelayClient(cfg), msgId, Marks(msgId, "receiver").apply { markAt("woken", wokenAt) })
     pipe.open()
     if (!pending.put(msgId, pipe)) pipe.close()
-    // If the service never adopts it (e.g. refused a foreground start), close it once it expires.
-    sweeper.schedule({ pending.sweep() }, TTL_MS + 1_000, TimeUnit.MILLISECONDS)
   }
 
   fun take(msgId: String): RxPipe? = pending.take(msgId)

@@ -54,4 +54,17 @@ class PendingTest {
     assertTrue(r.closed)
     assertNull(p.take("m1"))
   }
+
+  @Test fun putSchedulesASweepAfterTheTtl() {
+    var now = 0L
+    val scheduled = mutableListOf<Pair<Long, () -> Unit>>()
+    val p = Pending<Res>(ttlMs = 30_000, clock = { now }, schedule = { delay, task -> scheduled += delay to task })
+    val r = Res()
+    p.put("m1", r)
+    assertEquals(1, scheduled.size)
+    assertTrue(scheduled[0].first > 30_000)
+    now = scheduled[0].first
+    scheduled[0].second()
+    assertTrue(r.closed) // nobody took it and no further put came: still closed
+  }
 }
