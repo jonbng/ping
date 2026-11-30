@@ -18,7 +18,8 @@
         "monochromeImage": "./assets/images/android-icon-monochrome.png"
       },
       "predictiveBackGestureEnabled": false,
-      "package": "com.jonathanbangert.talkie"
+      "package": "com.jonathanbangert.talkie",
+      "googleServicesFile": "../secrets/google-services.json"
     },
     "web": {
       "favicon": "./assets/images/favicon.png"
