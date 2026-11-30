@@ -51,7 +51,14 @@ export class FcmSender {
 
   async send(token: string, p: WakePayload): Promise<{ ok: boolean; status: number; error?: string }> {
     const access = await this.accessToken();
-    const data: Record<string, string> = Object.fromEntries(Object.entries(p).map(([k, v]) => [k, String(v)]));
+    // FCM reserves the data key "from" (400 INVALID_ARGUMENT), so the sender id travels as "senderId".
+    const data: Record<string, string> = {
+      msgId: p.msgId,
+      senderId: p.from,
+      senderName: p.senderName,
+      relayUrl: p.relayUrl,
+      serverSentAt: String(p.serverSentAt),
+    };
     const res = await this.fetch(
       `https://fcm.googleapis.com/v1/projects/${this.opts.serviceAccount.project_id}/messages:send`,
       {

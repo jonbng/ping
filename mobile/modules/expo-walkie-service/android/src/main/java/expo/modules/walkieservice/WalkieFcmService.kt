@@ -25,7 +25,7 @@ class WalkieFcmService : FirebaseMessagingService() {
         this,
         Intent(WalkieService.ACTION_RX)
           .putExtra(WalkieService.EXTRA_MSG_ID, msgId)
-          .putExtra(WalkieService.EXTRA_FROM, d["from"] ?: "?")
+          .putExtra(WalkieService.EXTRA_FROM, d["senderId"] ?: "?") // "from" is reserved by FCM
           .putExtra(WalkieService.EXTRA_SENDER_NAME, d["senderName"] ?: "Someone")
           .putExtra(WalkieService.EXTRA_AT, at),
       )
