@@ -169,6 +169,27 @@ class RelayClient(private val cfg: WalkieConfig, private val http: OkHttpClient 
     }
   }
 
+  /**
+   * Round-trip time to the relay: the minimum of [samples] GET /health requests on a kept-alive connection
+   * (the first one may include connection setup; the minimum filters that out). Calls back with 0 if all fail.
+   */
+  fun measureRtt(samples: Int = 4, onDone: (Long) -> Unit) {
+    probeExecutor.execute {
+      var best = Long.MAX_VALUE
+      repeat(samples) {
+        val t = SystemClock.elapsedRealtime()
+        try {
+          http.newCall(Request.Builder().url(httpBase() + "/health").build()).execute().use { r ->
+            if (r.isSuccessful) best = minOf(best, SystemClock.elapsedRealtime() - t)
+          }
+        } catch (e: IOException) {
+          WalkieLog.i("http", "rtt probe failed: ${e.message}")
+        }
+      }
+      onDone(if (best == Long.MAX_VALUE) 0 else best)
+    }
+  }
+
   /** Fire-and-forget JSON POST (/register, /played, /metrics). */
   fun post(path: String, body: JSONObject, onDone: ((ok: Boolean) -> Unit)? = null) {
     val req = Request.Builder()
@@ -205,6 +226,7 @@ class RelayClient(private val cfg: WalkieConfig, private val http: OkHttpClient 
         }
     }
     private val scheduler = Executors.newSingleThreadScheduledExecutor()
+    private val probeExecutor = Executors.newSingleThreadExecutor()
     private fun enc(s: String) = URLEncoder.encode(s, "UTF-8")
   }
 }

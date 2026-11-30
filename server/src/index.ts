@@ -1,4 +1,4 @@
-// Relay entry point. Env: PORT (8787), TALKIE_SECRET (required), PUBLIC_RELAY_URL,
+// Relay entry point. Env: PORT (8787), HOST (all interfaces), TALKIE_SECRET (required), PUBLIC_RELAY_URL,
 // FCM_SERVICE_ACCOUNT (path; default ../secrets/fcm-service-account.json; FCM disabled if missing).
 import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
@@ -28,6 +28,7 @@ if (existsSync(saPath)) {
 const registry = new Registry(`${dataDir}/registry.json`);
 const relay = startRelay({
   port,
+  hostname: process.env.HOST,
   secret,
   registry,
   router: new PushRouter({ registry, fcm, relayUrl }),

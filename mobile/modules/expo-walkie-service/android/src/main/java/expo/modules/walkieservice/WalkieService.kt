@@ -39,6 +39,8 @@ class WalkieService : Service() {
   private var rx: RxSession? = null
   private var tx: TxSession? = null
   private var control: Closeable? = null
+  private var controlCfg: WalkieConfig? = null
+  private val rxScheduler = RxScheduler<RxRequest>()
   private var wakeLock: PowerManager.WakeLock? = null
 
   override fun onBind(intent: Intent?): IBinder? = null
@@ -90,6 +92,8 @@ class WalkieService : Service() {
 
   // ---------- RX ----------
 
+  private data class RxRequest(val cfg: WalkieConfig, val msgId: String, val from: String, val senderName: String, val wokenAt: Long)
+
   private inner class RxSession(val cfg: WalkieConfig, val msgId: String, val from: String, val senderName: String, wokenAt: Long) {
     val marks = Marks(msgId, "receiver").apply { markAt("woken", wokenAt) }
     val buffer = JitterBuffer()
@@ -107,9 +111,19 @@ class WalkieService : Service() {
     )
   }
 
+  /** Plays now, queues behind the current message, or drops a duplicate/late wake (see RxScheduler). */
   private fun startRx(cfg: WalkieConfig, msgId: String, from: String, senderName: String, wokenAt: Long) {
-    if (rx?.msgId == msgId) return
-    rx?.let { WalkieLog.i("rx", "new message $msgId while ${it.msgId} active; replacing"); teardownRx(it) }
+    val req = RxRequest(cfg, msgId, from, senderName, wokenAt)
+    val now = rxScheduler.offer(msgId, req)
+    if (now == null) {
+      WalkieLog.i("rx", "wake for $msgId queued or duplicate (active=${rxScheduler.active})")
+      return
+    }
+    beginRx(now)
+  }
+
+  private fun beginRx(req: RxRequest) {
+    val (cfg, msgId, from, senderName, wokenAt) = req
     val s = RxSession(cfg, msgId, from, senderName, wokenAt)
     rx = s
     acquireWakeLock()
@@ -139,13 +153,11 @@ class WalkieService : Service() {
     val marks = s.marks.toMap()
     WalkieLog.i("rx", "done ${s.msgId} truncated=${s.truncated} skipped=${s.buffer.skippedFrames} marks=$marks")
     s.client.post("/played", JSONObject().put("deviceId", s.cfg.deviceId).put("msgId", s.msgId))
-    s.client.post(
-      "/metrics",
-      JSONObject().put("msgId", s.msgId).put("role", "receiver").put("rttMs", s.handle?.rttMs ?: 0).put("marks", JSONObject(marks)),
-    )
+    postMetrics(s.client, s.msgId, "receiver", marks)
     WalkieBus.emit("onTransmissionEnded", mapOf("msgId" to s.msgId, "truncated" to s.truncated))
     WalkieBus.emit("onLatencyMarks", mapOf("msgId" to s.msgId, "role" to "receiver", "marks" to marks))
     teardownRx(s)
+    rxScheduler.finish(s.msgId)?.let { beginRx(it) }
     updateForeground()
     stopIfIdle()
   }
@@ -200,31 +212,47 @@ class WalkieService : Service() {
     s.socket.end()
     val marks = s.marks.toMap()
     WalkieLog.i("tx", "end ${s.msgId} marks=$marks")
-    RelayClient(s.cfg).post(
-      "/metrics",
-      JSONObject().put("msgId", s.msgId).put("role", "sender").put("rttMs", s.socket.rttMs).put("marks", JSONObject(marks)),
-    )
+    postMetrics(RelayClient(s.cfg), s.msgId, "sender", marks)
     WalkieBus.emit("onLatencyMarks", mapOf("msgId" to s.msgId, "role" to "sender", "marks" to marks))
     releaseWakeLockIfIdle()
+  }
+
+  /**
+   * RTT is measured after the message, not on the audio socket: there a ping can queue behind the replayed
+   * backlog (inflated) or never be answered when the relay closes right after replaying (0). Both skewed
+   * the latency anchoring (server/src/metrics.ts).
+   */
+  private fun postMetrics(client: RelayClient, msgId: String, role: String, marks: Map<String, Long>) {
+    client.measureRtt { rtt ->
+      client.post(
+        "/metrics",
+        JSONObject().put("msgId", msgId).put("role", role).put("rttMs", rtt).put("marks", JSONObject(marks)),
+      )
+    }
   }
 
   // ---------- WARM ----------
 
   private fun setWarm(cfg: WalkieConfig, on: Boolean) {
     prefs.warmMode = on
-    if (on && control == null) {
+    // Re-registering (new ngrok URL, new device id) must replace the old control socket, not keep it.
+    if (on && (control == null || controlCfg != cfg)) {
+      control?.close()
+      controlCfg = cfg
       control = RelayClient(cfg).openControl { msg ->
         if (msg.optString("type") == "incoming") {
           val at = SystemClock.elapsedRealtime()
           mainHandler.post {
-            startRx(cfg, msg.getString("msgId"), msg.optString("from"), msg.optString("senderName", "Someone"), at)
+            val current = prefs.config ?: return@post
+            startRx(current, msg.getString("msgId"), msg.optString("from"), msg.optString("senderName", "Someone"), at)
           }
         }
       }
-      WalkieLog.i("warm", "on")
+      WalkieLog.i("warm", "on as ${cfg.deviceId} → ${cfg.relayUrl}")
     } else if (!on) {
       control?.close()
       control = null
+      controlCfg = null
       WalkieLog.i("warm", "off")
     }
   }
