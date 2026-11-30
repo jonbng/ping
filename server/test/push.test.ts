@@ -1,6 +1,6 @@
 import { beforeAll, describe, expect, test } from "bun:test";
 import { exportPKCS8, generateKeyPair } from "jose";
-import { FcmSender } from "../src/push/fcm";
+import { FcmSender, parseServiceAccount } from "../src/push/fcm";
 import { PushRouter } from "../src/push/router";
 import { Registry } from "../src/registry";
 import type { StoredMessage } from "../src/messageStore";
@@ -128,3 +128,22 @@ describe("Registry", () => {
     await Bun.file(file).delete();
   });
 });
+
+describe("parseServiceAccount", () => {
+  test("accepts a service-account key", () => {
+    const sa = parseServiceAccount(
+      JSON.stringify({ type: "service_account", project_id: "p", client_email: "x@p.iam.gserviceaccount.com", private_key: "-----BEGIN PRIVATE KEY-----\nabc\n-----END PRIVATE KEY-----\n" }),
+    );
+    expect(sa.project_id).toBe("p");
+  });
+
+  test("rejects google-services.json with a message that says which file is needed", () => {
+    const gs = JSON.stringify({ project_info: { project_id: "p" }, client: [], configuration_version: "1" });
+    expect(() => parseServiceAccount(gs)).toThrow(/google-services\.json.*service-account key/);
+  });
+
+  test("rejects a JSON without a PEM private key", () => {
+    expect(() => parseServiceAccount(JSON.stringify({ type: "service_account", project_id: "p", client_email: "x", private_key: "nope" }))).toThrow(/private_key/);
+  });
+});
+
