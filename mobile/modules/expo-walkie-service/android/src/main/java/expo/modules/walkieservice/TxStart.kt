@@ -10,6 +10,21 @@ object TxStart {
     .put("codec", "pcm16/16000").put("clientPressAt", System.currentTimeMillis())
     .put("senderName", cfg.displayName.ifEmpty { cfg.deviceId })
 
+  /**
+   * Sends "start" on [candidate] (a spare or early socket) if it's still alive, otherwise closes it and sends
+   * on a fresh socket from [connect]. Returns the socket that carries the message.
+   */
+  fun begin(candidate: TxSocket?, connect: () -> TxSocket, start: JSONObject, listener: TxListener): TxSocket {
+    if (candidate != null) {
+      if (candidate.begin(start, listener)) return candidate
+      WalkieLog.i("tx", "spare socket was dead; connecting fresh")
+      candidate.close()
+    }
+    val fresh = connect()
+    fresh.begin(start, listener) // a brand-new socket only refuses if OkHttp is shutting down: onError reports it
+    return fresh
+  }
+
   fun listener(msgId: String, marks: Marks) = object : TxListener {
     override fun onOpen() = marks.mark("startSent")
     override fun onError(code: String, message: String) {
