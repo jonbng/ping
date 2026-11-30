@@ -4,6 +4,8 @@ import android.Manifest
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.ConnectivityManager
+import android.net.Network
 import android.os.SystemClock
 import androidx.core.content.ContextCompat
 import com.google.firebase.FirebaseApp
@@ -17,6 +19,7 @@ import java.util.UUID
 
 /** JS-facing API (spec §6.4, Android subset). All real work happens in WalkieService. */
 class WalkieModule : Module() {
+  private var networkCallback: ConnectivityManager.NetworkCallback? = null
   private val ctx: Context get() = requireNotNull(appContext.reactContext) { "React context not ready" }
 
   override fun definition() = ModuleDefinition {
@@ -34,11 +37,33 @@ class WalkieModule : Module() {
     OnCreate {
       WalkieLog.init(ctx)
       WalkieBus.listener = { name, body -> sendEvent(name, body) }
+      SpareTx.setConfig(Prefs.of(ctx).config)
+      SpareTx.setForeground(appContext.currentActivity != null)
+      val cm = ctx.getSystemService(ConnectivityManager::class.java)
+      val cb = object : ConnectivityManager.NetworkCallback() {
+        override fun onAvailable(network: Network) = SpareTx.onNetworkChanged()
+        override fun onLost(network: Network) = SpareTx.onNetworkChanged()
+      }
+      try {
+        cm.registerDefaultNetworkCallback(cb)
+        networkCallback = cb
+      } catch (e: Exception) {
+        WalkieLog.i("module", "network callback unavailable: ${e.message}")
+      }
     }
 
     OnDestroy {
       WalkieBus.listener = null
+      SpareTx.setForeground(false)
+      networkCallback?.let { cb ->
+        try { ctx.getSystemService(ConnectivityManager::class.java).unregisterNetworkCallback(cb) } catch (_: Exception) {}
+      }
+      networkCallback = null
     }
+
+    // A pre-connected send socket only while the app is visible (spec C1: never a socket in the background).
+    OnActivityEntersForeground { SpareTx.setForeground(true) }
+    OnActivityEntersBackground { SpareTx.setForeground(false) }
 
     AsyncFunction("configure") { cfg: Map<String, Any?>, promise: Promise ->
       val c = WalkieConfig(
@@ -49,6 +74,7 @@ class WalkieModule : Module() {
       )
       val prefs = Prefs.of(ctx)
       prefs.config = c
+      SpareTx.setConfig(c)
       WalkieLog.i("module", "configured as ${c.deviceId} → ${c.relayUrl}")
       if (prefs.warmMode) WalkieService.start(ctx, Intent(WalkieService.ACTION_WARM).putExtra(WalkieService.EXTRA_ON, true))
 
@@ -91,8 +117,17 @@ class WalkieModule : Module() {
       if (ContextCompat.checkSelfPermission(ctx, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
         throw CodedException("E_NO_MIC_PERMISSION", "RECORD_AUDIO not granted", null)
       }
-      if (Prefs.of(ctx).config == null) throw CodedException("E_NOT_CONFIGURED", "call configure() first", null)
+      val cfg = Prefs.of(ctx).config ?: throw CodedException("E_NOT_CONFIGURED", "call configure() first", null)
       val msgId = UUID.randomUUID().toString()
+      // Send "start" right now so the relay wakes the receiver while the service and mic are still starting.
+      try {
+        val marks = Marks(msgId, "sender").apply { markAt("press", pressAt) }
+        val socket = SpareTx.take(cfg) ?: RelayClient(cfg).connectTx()
+        socket.begin(TxStart.json(cfg, to, msgId), TxStart.listener(msgId, marks))
+        EarlyTx.put(msgId, socket, marks)
+      } catch (e: Exception) {
+        WalkieLog.i("tx", "early start failed (service will send it): ${e.message}")
+      }
       WalkieService.start(
         ctx,
         Intent(WalkieService.ACTION_TX)

@@ -1,0 +1,40 @@
+package expo.modules.walkieservice
+
+/**
+ * Keeps one ready-made resource (a pre-connected send socket) while the app is in the foreground.
+ * [take] hands it out and immediately makes the next one; an unusable spare is closed instead of returned.
+ * Going to the background closes the spare, never one already taken.
+ */
+class SpareSlot<T>(
+  private val factory: () -> T?,
+  private val usable: (T) -> Boolean,
+  private val close: (T) -> Unit,
+) {
+  private var foreground = false
+  private var spare: T? = null
+
+  @Synchronized fun setForeground(on: Boolean) {
+    foreground = on
+    if (on) {
+      if (spare == null) spare = factory()
+    } else {
+      spare?.let(close)
+      spare = null
+    }
+  }
+
+  @Synchronized fun take(): T? {
+    val s = spare
+    spare = null
+    val result = if (s != null && usable(s)) s else { s?.let(close); null }
+    if (foreground) spare = factory()
+    return result
+  }
+
+  /** Drops the current spare (e.g. the network changed under it) and makes a fresh one if in the foreground. */
+  @Synchronized fun replace() {
+    spare?.let(close)
+    spare = null
+    if (foreground) spare = factory()
+  }
+}

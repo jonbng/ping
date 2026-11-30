@@ -172,18 +172,11 @@ class WalkieService : Service() {
 
   private fun startTx(cfg: WalkieConfig, to: String, msgId: String, pressAt: Long) {
     tx?.let { stopTx() }
-    val marks = Marks(msgId, "sender").apply { markAt("press", pressAt) }
-    val start = JSONObject()
-      .put("type", "start").put("msgId", msgId).put("from", cfg.deviceId).put("to", to)
-      .put("codec", "pcm16/16000").put("clientPressAt", System.currentTimeMillis())
-      .put("senderName", cfg.displayName.ifEmpty { cfg.deviceId })
-    val socket = RelayClient(cfg).openTx(start, object : TxListener {
-      override fun onOpen() = marks.mark("startSent")
-      override fun onError(code: String, message: String) {
-        WalkieLog.i("tx", "$msgId error $code $message")
-        WalkieBus.emit("onError", mapOf("code" to code, "message" to message))
-      }
-    })
+    // Normally the button handler already sent "start" (EarlyTx); otherwise send it from here.
+    val early = EarlyTx.take(msgId)
+    val marks = early?.marks ?: Marks(msgId, "sender").apply { markAt("press", pressAt) }
+    val socket = early?.socket ?: (SpareTx.take(cfg) ?: RelayClient(cfg).connectTx())
+      .also { it.begin(TxStart.json(cfg, to, msgId), TxStart.listener(msgId, marks)) }
     val s = TxSession(cfg, msgId, socket, marks)
     s.capture = Capture(
       onFrame = { socket.sendFrame(it) },
