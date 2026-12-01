@@ -87,18 +87,58 @@ class PrefsTest {
     assertNull(Prefs(store).home)
   }
 
-  @Test fun atHomeGeofenceRoundTrips() {
+  @Test fun geofenceStateIsWrittenAtomically() {
     val store = InMemoryKeyValueStore()
-    assertNull(Prefs(store).atHomeGeofence)
-    assertEquals(0L, Prefs(store).atHomeUpdatedMs)
-    Prefs(store).atHomeGeofence = true
-    Prefs(store).atHomeUpdatedMs = 1_700_000_000_000L
-    assertEquals(true, Prefs(store).atHomeGeofence)
-    assertEquals(1_700_000_000_000L, Prefs(store).atHomeUpdatedMs)
-    Prefs(store).atHomeGeofence = false
-    assertEquals(false, Prefs(store).atHomeGeofence)
-    Prefs(store).atHomeGeofence = null
-    assertNull(Prefs(store).atHomeGeofence)
+    assertEquals(GeofenceState(null, 0L), Prefs(store).atHomeGeofenceState)
+    Prefs(store).setAtHomeGeofence(true, 1_700_000_000_000L)
+    assertEquals(GeofenceState(true, 1_700_000_000_000L), Prefs(store).atHomeGeofenceState)
+    // One key holds both values: a write can't leave the verdict and its time out of step.
+    assertEquals(1, store.keys().size)
+    Prefs(store).setAtHomeGeofence(false, 1_700_000_000_001L)
+    assertEquals(GeofenceState(false, 1_700_000_000_001L), Prefs(store).atHomeGeofenceState)
+    Prefs(store).setAtHomeGeofence(null, 7L)
+    assertEquals(GeofenceState(null, 7L), Prefs(store).atHomeGeofenceState)
+    val key = store.keys().single()
+    for (garbage in listOf("{not json", "{}", """{"atHome":true}""", """{"atMs":"x","atHome":true}""", "1")) {
+      store.putString(key, garbage)
+      assertEquals(GeofenceState(null, 0L), Prefs(store).atHomeGeofenceState)
+    }
+  }
+
+  @Test fun bssidCaseInsensitive() {
+    val store = InMemoryKeyValueStore()
+    Prefs(store).home = Home(1.0, 2.0, 100f, setOf("AA:BB:CC:DD:EE:FF", "aa:bb:cc:dd:ee:ff"))
+    assertEquals(setOf("aa:bb:cc:dd:ee:ff"), Prefs(store).home?.bssids)
+    Prefs(store).nightBssidSeen("AA:BB:CC:DD:EE:FF", "2026-11-28")
+    Prefs(store).nightBssidSeen("aa:bb:cc:dd:ee:ff", "2026-11-29")
+    assertEquals(2, Prefs(store).nightsSeen("Aa:Bb:Cc:Dd:Ee:Ff"))
+  }
+
+  @Test fun invalidHomeReadsAsNull() {
+    val store = InMemoryKeyValueStore()
+    for (bad in listOf(
+      Home(Double.NaN, 2.0, 100f, emptySet()),
+      Home(1.0, Double.POSITIVE_INFINITY, 100f, emptySet()),
+      Home(91.0, 2.0, 100f, emptySet()),
+      Home(1.0, -181.0, 100f, emptySet()),
+      Home(1.0, 2.0, 0f, emptySet()),
+      Home(1.0, 2.0, Float.NaN, emptySet()),
+    )) {
+      Prefs(store).home = bad // must not throw
+      assertNull(Prefs(store).home)
+    }
+    assertTrue(store.keys().isEmpty())
+    // A valid home, then an invalid set: the valid one stays.
+    val ok = Home(-90.0, 180.0, 1f, setOf("x"))
+    Prefs(store).home = ok
+    Prefs(store).home = Home(Double.NaN, 0.0, 100f, emptySet())
+    assertEquals(ok, Prefs(store).home)
+    // Out-of-range values written by hand read as null.
+    val key = store.keys().single()
+    store.putString(key, """{"lat":95,"lon":2,"radiusM":100,"bssids":[]}""")
+    assertNull(Prefs(store).home)
+    store.putString(key, """{"lat":1,"lon":2,"radiusM":-5,"bssids":[]}""")
+    assertNull(Prefs(store).home)
   }
 
   @Test fun btKindPerAddress() {
@@ -119,7 +159,7 @@ class PrefsTest {
   @Test fun overrideRoundTripsAllThreeKinds() {
     val store = InMemoryKeyValueStore()
     assertNull(Prefs(store).override)
-    for (o in listOf(Override.LoudOk(123L), Override.Quiet(456L), Override.QuietUntilHome)) {
+    for (o in listOf(Override.LoudOk(1_700_000_000_000L), Override.Quiet(1_700_000_000_000L), Override.QuietUntilHome)) {
       Prefs(store).override = o
       assertEquals(o, Prefs(store).override)
     }
@@ -137,8 +177,12 @@ class PrefsTest {
     assertEquals(3, Prefs(store).heldCount("mia"))
     assertEquals(0L, Prefs(store).lastKnockMs("bob"))
     assertEquals(0, Prefs(store).heldCount("bob"))
+    val before = store.keys()
     Prefs(store).setHeldCount("mia", 0)
     assertEquals(0, Prefs(store).heldCount("mia"))
+    // Zero removes the key rather than storing "0".
+    assertEquals(1, (before - store.keys()).size)
+    assertTrue(store.keys().none { it.contains("heldCount") })
   }
 
   @Test fun safetyOnboardedDefaultsOffAndPersists() {
@@ -164,9 +208,12 @@ class PrefsTest {
     val store = InMemoryKeyValueStore()
     for (d in 1..10) Prefs(store).nightBssidSeen("aa", "2026-11-%02d".format(d))
     assertEquals(7, Prefs(store).nightsSeen("aa"))
-    // An old night that was dropped counts again as new, still capped at 7.
+    // The newest seven are kept, oldest first.
+    assertEquals((4..10).map { "2026-11-%02d".format(it) }, Prefs(store).nights("aa"))
+    // An old night that was dropped counts again as new (newest), still capped at 7.
     Prefs(store).nightBssidSeen("aa", "2026-11-01")
     assertEquals(7, Prefs(store).nightsSeen("aa"))
+    assertEquals((5..10).map { "2026-11-%02d".format(it) } + "2026-11-01", Prefs(store).nights("aa"))
   }
 
   @Test fun corruptStoredValuesFallBackToDefaults() {
@@ -176,8 +223,7 @@ class PrefsTest {
     p.sleep = SleepWindows(Window(60, 120), Window(60, 120))
     p.bold = true
     p.home = Home(1.0, 2.0, 100f, setOf("x"))
-    p.atHomeGeofence = true
-    p.atHomeUpdatedMs = 5L
+    p.setAtHomeGeofence(true, 5L)
     p.setBtKind("AA", BtKind.CAR)
     p.override = Override.LoudOk(1L)
     p.setLastKnockMs("mia", 5L)
@@ -190,8 +236,7 @@ class PrefsTest {
       assertEquals(SleepWindows.DEFAULT, q.sleep)
       assertFalse(q.bold)
       assertNull(q.home)
-      assertNull(q.atHomeGeofence)
-      assertEquals(0L, q.atHomeUpdatedMs)
+      assertEquals(GeofenceState(null, 0L), q.atHomeGeofenceState)
       assertNull(q.btKind("AA"))
       assertNull(q.override)
       assertEquals(0L, q.lastKnockMs("mia"))
@@ -211,6 +256,11 @@ class PrefsTest {
     store.putString(key, """{"weeknight":{"startMin":60,"endMin":60},"weekend":{"startMin":60,"endMin":120}}""")
     assertEquals(SleepWindows.DEFAULT, Prefs(store).sleep)
     store.putString(key, """{"weeknight":{"startMin":60,"endMin":2000},"weekend":{"startMin":60,"endMin":120}}""")
+    assertEquals(SleepWindows.DEFAULT, Prefs(store).sleep)
+    // The weekend window is validated too.
+    store.putString(key, """{"weeknight":{"startMin":60,"endMin":120},"weekend":{"startMin":600,"endMin":600}}""")
+    assertEquals(SleepWindows.DEFAULT, Prefs(store).sleep)
+    store.putString(key, """{"weeknight":{"startMin":60,"endMin":120},"weekend":{"startMin":-1,"endMin":120}}""")
     assertEquals(SleepWindows.DEFAULT, Prefs(store).sleep)
   }
 
