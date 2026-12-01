@@ -15,6 +15,26 @@ export type MicSource = "voice" | "mic";
 
 export type BatteryOptimizationStatus = "exempt" | "optimized" | "unknown";
 
+/** A sleep window in minutes since midnight (0..1439). start > end crosses midnight; start == end is invalid. */
+export type SleepWindow = { start: number; end: number };
+export type SleepWindows = { weeknight: SleepWindow; weekend: SleepWindow };
+
+export type OverrideKind = "loud" | "quiet" | "quietUntilHome";
+/** untilMs (epoch ms) is null for quietUntilHome. */
+export type SafetyOverride = { kind: OverrideKind; untilMs: number | null };
+
+export type SafetyState = {
+  sleep: SleepWindows;
+  bold: boolean;
+  hasHome: boolean;
+  /** The override in force, or null (Auto). Expired timed overrides read as null. */
+  override: SafetyOverride | null;
+  onboarded: boolean;
+};
+
+/** How a held message was announced: "soundId" = knock, "buzz" = vibration, "silent" = notification only. */
+export type HeldLevel = "silent" | "buzz" | "soundId";
+
 export type PushTokenEvent = { token: string; platform: "android" };
 export type TalkCueEvent = { msgId: string };
 export type IncomingTransmissionEvent = { msgId: string; from: string; senderName: string };
@@ -22,6 +42,8 @@ export type TransmissionEndedEvent = { msgId: string; truncated: boolean };
 export type LatencyMarksEvent = { msgId: string; role: "sender" | "receiver"; marks: Record<string, number> };
 /** Live loudness 0..1 (~20/s) while sending or playing; a final level 0 ends each. */
 export type LevelEvent = { msgId: string; role: "sender" | "receiver"; level: number };
+/** The message was not played out loud (spec §6.4); it stays in history. onTransmissionEnded follows once it ends. */
+export type TransmissionHeldEvent = { msgId: string; from: string; level: HeldLevel };
 export type WalkieErrorEvent = { code: string; message: string };
 
 export type WalkieEvents = {
@@ -30,6 +52,7 @@ export type WalkieEvents = {
   onTalkCue: (e: TalkCueEvent) => void;
   onIncomingTransmission: (e: IncomingTransmissionEvent) => void;
   onTransmissionEnded: (e: TransmissionEndedEvent) => void;
+  onTransmissionHeld: (e: TransmissionHeldEvent) => void;
   onLatencyMarks: (e: LatencyMarksEvent) => void;
   onLevel: (e: LevelEvent) => void;
   onError: (e: WalkieErrorEvent) => void;

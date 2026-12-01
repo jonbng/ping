@@ -17,6 +17,19 @@ import expo.modules.kotlin.modules.ModuleDefinition
 import org.json.JSONObject
 import java.util.UUID
 
+private fun windowMap(w: Window) = mapOf("start" to w.startMin, "end" to w.endMin)
+
+/** {start, end} minutes from JS (numbers arrive as Double). Range checks are Prefs' (start == end, 0..1439). */
+private fun sleepWindowArg(sleep: Map<String, Any?>, name: String): Window {
+  val w = sleep[name] as? Map<*, *> ?: throw CodedException("E_BAD_ARG", "$name: {start, end} required", null)
+  fun min(key: String): Int {
+    val v = (w[key] as? Number)?.toDouble() ?: throw CodedException("E_BAD_ARG", "$name.$key must be a number", null)
+    if (v != Math.floor(v) || v < 0 || v > 1439) throw CodedException("E_BAD_ARG", "$name.$key must be a whole minute in 0..1439", null)
+    return v.toInt()
+  }
+  return Window(min("start"), min("end"))
+}
+
 /** JS-facing API (spec §6.4, Android subset). All real work happens in WalkieService. */
 class WalkieModule : Module() {
   private var networkCallback: ConnectivityManager.NetworkCallback? = null
@@ -189,6 +202,85 @@ class WalkieModule : Module() {
       if (source != "voice" && source != "mic") throw CodedException("E_BAD_ARG", "micSource must be voice or mic", null)
       Prefs.of(ctx).micSource = source
       MicPrewarm.refresh()
+    }
+
+    // ---------- playback safety (spec §6.6, §6.7) ----------
+
+    AsyncFunction("setSleep") { sleep: Map<String, Any?> ->
+      val windows = SleepWindows(sleepWindowArg(sleep, "weeknight"), sleepWindowArg(sleep, "weekend"))
+      try {
+        Prefs.of(ctx).sleep = windows
+      } catch (e: IllegalArgumentException) {
+        throw CodedException("E_BAD_ARG", e.message ?: "invalid sleep window", e)
+      }
+    }
+
+    AsyncFunction("getSafety") {
+      val p = Prefs.of(ctx)
+      val s = p.sleep
+      val o = shownOverride(p.override, System.currentTimeMillis())
+      mapOf(
+        "sleep" to mapOf("weeknight" to windowMap(s.weeknight), "weekend" to windowMap(s.weekend)),
+        "bold" to p.bold,
+        "hasHome" to (p.home != null),
+        "override" to o?.let {
+          mapOf(
+            "kind" to overrideKind(it),
+            "untilMs" to when (it) {
+              is Override.LoudOk -> it.untilMs.toDouble()
+              is Override.Quiet -> it.untilMs.toDouble()
+              Override.QuietUntilHome -> null
+            },
+          )
+        },
+        "onboarded" to p.safetyOnboarded,
+      )
+    }
+
+    AsyncFunction("setBold") { bold: Boolean -> Prefs.of(ctx).bold = bold }
+
+    AsyncFunction("setSafetyOnboarded") { done: Boolean -> Prefs.of(ctx).safetyOnboarded = done }
+
+    // Resolves false without fine location or a good enough fix (nothing is saved then).
+    AsyncFunction("markHomeHere") { promise: Promise ->
+      try {
+        HomeSetup.markHomeHere(ctx) { ok -> promise.resolve(ok) }
+      } catch (e: Exception) {
+        WalkieLog.i("home", "mark home failed: ${e.message}")
+        promise.resolve(false)
+      }
+    }
+
+    AsyncFunction("setOverride") { kind: String?, minutes: Int? ->
+      val now = System.currentTimeMillis()
+      fun until(): Long {
+        val m = minutes ?: 60
+        if (m !in 1..24 * 60) throw CodedException("E_BAD_ARG", "minutes must be 1..1440", null)
+        return now + m * 60_000L
+      }
+      val o = when (kind) {
+        null -> null
+        "loud" -> Override.LoudOk(until())
+        "quiet" -> Override.Quiet(until())
+        "quietUntilHome" -> Override.QuietUntilHome
+        else -> throw CodedException("E_BAD_ARG", "kind must be loud, quiet, quietUntilHome or null", null)
+      }
+      Prefs.of(ctx).override = o
+      WalkieLog.i("override", "app → ${o?.let(::overrideKind) ?: "auto"}")
+      OverrideTile.requestUpdate(ctx)
+    }
+
+    AsyncFunction("playSampleKnock") {
+      Knock.play(ctx, "sample", Level.SOUND_ID)
+    }
+
+    AsyncFunction("getRecentDecisions") { n: Int ->
+      DecisionLog.recent(ctx, n.coerceIn(0, 500))
+    }
+
+    // The app opened this friend: the held messages are seen.
+    AsyncFunction("clearHeld") { friendId: String ->
+      HeldNotifier.clear(ctx, friendId)
     }
 
     AsyncFunction("getBatteryOptimizationStatus") {

@@ -46,6 +46,17 @@
         <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
       </intent-filter>
     </receiver>
+    <!-- The manual override tile (spec §6.6). TileService must be exported; only System UI holds the bind permission. -->
+    <service
+      android:name="expo.modules.walkieservice.OverrideTile"
+      android:exported="true"
+      android:label="Talkie"
+      android:icon="@android:drawable/ic_lock_silent_mode_off"
+      android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+      <intent-filter>
+        <action android:name="android.service.quicksettings.action.QS_TILE" />
+      </intent-filter>
+    </service>
     <!-- Exported: these come from the Bluetooth process (not the system uid). Both actions are protected
          broadcasts, and a spoofed one can at most post (or pre-empt) a question: it never sets a device kind. -->
     <receiver android:name="expo.modules.walkieservice.BtWatcher" android:exported="true">
