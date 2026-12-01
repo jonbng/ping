@@ -17,6 +17,7 @@ import { useStore } from "../state/store";
 import { createTalkGate, type TalkTicket } from "./gate";
 import { createHold, type Hold } from "./hold";
 import { createLevelWatch, LEVEL_STALE_MS } from "./levels";
+import { stopReplay } from "./replay";
 import { levelFor, squeezeFor } from "./values";
 
 export const HOLD_MS = 230;
@@ -133,6 +134,8 @@ function startTalk(friendId: string): Outgoing | null {
     pill: null,
   };
   current = s;
+  // A replay from the speaker would bleed into the mic.
+  stopReplay();
   squeezeFor(friendId).value = withTiming(1, SQUEEZE_IN);
   void begin(s);
   return s;

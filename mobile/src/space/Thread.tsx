@@ -11,7 +11,7 @@ import { useStore } from "../state/store";
 import { currentReplay, replay, stopReplay } from "../talk/replay";
 import { showVoiceLevel } from "../talk/useTalk";
 import { Bubble } from "./Bubble";
-import { createThreadLoader, sortThread } from "./threadData";
+import { createThreadLoader, justEnded, sortThread } from "./threadData";
 
 const FADE = { duration: 450, easing: Easing.bezier(0.22, 1, 0.36, 1) };
 const EMPTY: MessageRow[] = [];
@@ -47,7 +47,15 @@ export function Thread({ friend, visible, top, height, onBackground }: Props) {
     const sub = AppState.addEventListener("change", (s) => {
       if (s === "active") void loader.loadLatest(id);
     });
-    return () => sub.remove();
+    // An `ended` event has no levels envelope: refetch so the new row replays with a wobble.
+    const unsub = useStore.subscribe((s, prev) => {
+      const next = s.threads[id];
+      if (next && next !== prev.threads[id] && justEnded(prev.threads[id], next)) void loader.loadLatest(id);
+    });
+    return () => {
+      sub.remove();
+      unsub();
+    };
   }, [id, visible]);
 
   const on = useSharedValue(0);

@@ -74,6 +74,36 @@ export function durationLabel(r: MessageRow, meId: string | null | undefined, no
   return r.from === meId ? `${label} · you` : label;
 }
 
+/**
+ * An incoming live row whose `ended` / `discarded` never reached us (/events dropped in between) would
+ * otherwise stay "…" forever. Talks are capped well under this.
+ */
+export const ORPHAN_MS = 5 * 60_000;
+
+/** Drop the friend's live rows the latest page doesn't have that started over ORPHAN_MS ago. Mine stay. */
+export function expireOrphans(
+  rows: readonly MessageRow[],
+  onPage: ReadonlySet<string>,
+  friendId: string,
+  now: number,
+): MessageRow[] {
+  return rows.filter(
+    (r) => !(r.from === friendId && isLive(r) && !onPage.has(r.id) && now - r.startedAt > ORPHAN_MS),
+  );
+}
+
+/**
+ * Some row ended since `prev` without its levels envelope (the `ended` event doesn't carry one):
+ * refetch the latest page so it replays with a wobble.
+ */
+export function justEnded(prev: readonly MessageRow[] | undefined, next: readonly MessageRow[]): boolean {
+  return next.some((r) => {
+    if (isLive(r) || r.levels) return false;
+    const before = prev?.find((p) => p.id === r.id);
+    return !before || isLive(before);
+  });
+}
+
 export type ThreadLoader = {
   /** The newest page, merged in. Safe to call on every focus. */
   loadLatest(friendId: string): Promise<void>;
@@ -86,7 +116,9 @@ export function createThreadLoader(o: {
   get: (friendId: string) => MessageRow[] | undefined;
   set: (friendId: string, rows: MessageRow[]) => void;
   onError?: (e: unknown) => void;
+  now?: () => number;
 }): ThreadLoader {
+  const now = o.now ?? Date.now;
   /** friendId → older history exists (unknown until the first latest page). */
   const more = new Map<string, boolean>();
   const busy = new Set<string>();
@@ -96,7 +128,8 @@ export function createThreadLoader(o: {
     async loadLatest(id) {
       try {
         const rows = await o.fetch(id);
-        merge(id, rows);
+        const onPage = new Set(rows.map((r) => r.id));
+        o.set(id, mergeThread(expireOrphans(o.get(id) ?? [], onPage, id, now()), rows));
         if (!more.has(id)) more.set(id, rows.length >= PAGE);
       } catch (e) {
         o.onError?.(e);
