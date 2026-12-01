@@ -79,6 +79,7 @@ class WalkieModule : Module() {
         deviceId = cfg["deviceId"] as? String ?: throw CodedException("E_BAD_CONFIG", "deviceId required", null),
         secret = cfg["secret"] as? String ?: throw CodedException("E_BAD_CONFIG", "secret required", null),
         displayName = cfg["displayName"] as? String ?: "",
+        token = (cfg["token"] as? String)?.takeIf { it.isNotEmpty() } ?: throw CodedException("E_BAD_CONFIG", "token required", null),
       )
       val prefs = Prefs.of(ctx)
       prefs.config = c
@@ -117,6 +118,7 @@ class WalkieModule : Module() {
         "deviceId" to c.deviceId,
         "secret" to c.secret,
         "displayName" to c.displayName,
+        "token" to c.token,
         "warmMode" to p.warmMode,
         "micSource" to p.micSource,
       )
