@@ -1,237 +1,119 @@
-// Spike screen (spec §6.1, Android): register with the relay, hold to talk, watch events + latency marks.
-import { useCallback, useEffect, useRef, useState } from "react";
-import {
-  PermissionsAndroid,
-  Platform,
-  Pressable,
-  ScrollView,
-  StyleSheet,
-  Switch,
-  Text,
-  TextInput,
-  View,
-} from "react-native";
-import type { Permission } from "react-native";
+// The app: one screen. Boots the stored identity, then keeps /events open while in the foreground.
+import { StatusBar } from "expo-status-bar";
+import { useEffect, useState } from "react";
+import { AppState, StyleSheet, View } from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import * as Walkie from "../../modules/expo-walkie-service/src";
+import { createApi } from "../api/client";
+import { connectEvents } from "../api/events";
+import { httpBase, RELAY_URL, SECRET } from "../config";
+import { BG, Space } from "../space/Space";
+import { hideStatus, showStatus, StatusPill } from "../space/StatusPill";
+import { boot } from "../state/boot";
+import { clearIdentity, loadIdentity } from "../state/identity";
+import { useStore } from "../state/store";
 
-const IDS = ["A", "B", "C", "D"] as const;
-// Fixed relay (Caddy on the VPS → 127.0.0.1:8790). The secret comes from mobile/.env.local (git-ignored),
-// inlined at bundle time: EXPO_PUBLIC_TALKIE_SECRET=<contents of secrets/relay-secret>.
-const RELAY_URL = "wss://talkie.jonathanb.dk";
-const SECRET = process.env.EXPO_PUBLIC_TALKIE_SECRET ?? "";
+const RETRY_MAX_MS = 30000;
 
-type LogLine = { t: string; text: string; kind: "info" | "error" | "in" | "out" };
+/** Token of the stored identity, once loaded; null while signed out. */
+let currentToken: string | null = null;
+const api = createApi({ baseUrl: httpBase(), secret: SECRET, getToken: () => currentToken });
 
-async function requestPermissions(): Promise<string[]> {
-  if (Platform.OS !== "android") return [];
-  const wanted: Permission[] = [PermissionsAndroid.PERMISSIONS.RECORD_AUDIO];
-  if (Number(Platform.Version) >= 33) wanted.push(PermissionsAndroid.PERMISSIONS.POST_NOTIFICATIONS);
-  const res = await PermissionsAndroid.requestMultiple(wanted);
-  return Object.entries(res)
-    .filter(([, v]) => v !== PermissionsAndroid.RESULTS.GRANTED)
-    .map(([k]) => k.split(".").pop() ?? k);
+/** Back to a fresh, signed-out store (the relay no longer knows our token). */
+function resetToOnboarding() {
+  const s = useStore.getState();
+  s.setFriends([]);
+  useStore.setState({ me: null, threads: {}, focusedId: null, mode: "name" });
 }
 
-export default function Spike() {
-  const [deviceId, setDeviceId] = useState<string>("A");
-  const [displayName, setDisplayName] = useState("Alice");
-  const [peer, setPeer] = useState<string>("B");
-  const [registered, setRegistered] = useState<"no" | "yes" | "warm-only">("no");
-  const [warm, setWarm] = useState(false);
-  const [micSource, setMicSourceState] = useState<Walkie.MicSource>("voice");
-  const [battery, setBattery] = useState("?");
-  const [talking, setTalking] = useState<"idle" | "waiting" | "live">("idle");
-  const [lastMarks, setLastMarks] = useState<string>("");
-  const [log, setLog] = useState<LogLine[]>([]);
-  const txActive = useRef(false);
+export default function Index() {
+  const insets = useSafeAreaInsets();
+  const [booted, setBooted] = useState(false);
+  // The bearer token of a ready session; /events is open while this is set and the app is active.
+  const [token, setToken] = useState<string | null>(null);
 
-  const add = useCallback((text: string, kind: LogLine["kind"] = "info") => {
-    const t = new Date().toLocaleTimeString([], { hour12: false });
-    setLog((l) => [{ t, text, kind }, ...l].slice(0, 200));
+  // Boot: retry quietly (with a pill) if the relay can't be reached; plain background meanwhile.
+  useEffect(() => {
+    let live = true;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    let delay = 2000;
+    const attempt = async () => {
+      try {
+        let loaded: string | null = null;
+        const result = await boot({
+          api,
+          identity: {
+            load: async () => {
+              const id = await loadIdentity();
+              loaded = id?.token ?? null;
+              currentToken = loaded;
+              return id;
+            },
+            clear: clearIdentity,
+          },
+          walkie: Walkie,
+        });
+        if (!live) return;
+        hideStatus();
+        if (result === "ready") {
+          useStore.getState().setMode("field");
+          setToken(loaded);
+        } else {
+          currentToken = null;
+          useStore.getState().setMode("name");
+        }
+        setBooted(true);
+      } catch {
+        if (!live) return;
+        showStatus("can't reach talkie, retrying…", 0);
+        timer = setTimeout(attempt, delay);
+        delay = Math.min(delay * 2, RETRY_MAX_MS);
+      }
+    };
+    attempt();
+    return () => {
+      live = false;
+      if (timer) clearTimeout(timer);
+    };
   }, []);
 
+  // Live updates while the app is in the foreground.
+  const [active, setActive] = useState(AppState.currentState === "active");
   useEffect(() => {
-    Walkie.getConfig().then((c) => {
-      if (!c) return;
-      setDeviceId(c.deviceId);
-      setDisplayName(c.displayName);
-      setWarm(c.warmMode);
-      setMicSourceState(c.micSource);
-      add(`loaded saved config: ${c.deviceId} @ ${c.relayUrl}`);
-      if (c.relayUrl !== RELAY_URL || c.secret !== SECRET) add("saved relay/secret differ — tap Register to update", "error");
+    const sub = AppState.addEventListener("change", (s) => setActive(s === "active"));
+    return () => sub.remove();
+  }, []);
+  useEffect(() => {
+    if (!token || !active) return;
+    return connectEvents({
+      url: RELAY_URL,
+      secret: SECRET,
+      token,
+      onEvent: (e) => useStore.getState().applyEvent(e),
+      onOpen: () => {
+        api
+          .friends()
+          .then((list) => useStore.getState().setFriends(list))
+          .catch(() => {});
+      },
+      onAuthFail: () => {
+        currentToken = null;
+        setToken(null);
+        clearIdentity().catch(() => {});
+        resetToOnboarding();
+      },
     });
-    Walkie.getBatteryOptimizationStatus().then(setBattery);
-    const subs = [
-      Walkie.addListener("onPushToken", (e) => add(`FCM token ${e.token.slice(0, 12)}…`)),
-      Walkie.addListener("onTalkCue", () => {
-        setTalking("live");
-        add("🎙 mic live — talk now", "out");
-      }),
-      Walkie.addListener("onIncomingTransmission", (e) => add(`◀ ${e.senderName} (${e.from}) is talking`, "in")),
-      Walkie.addListener("onTransmissionEnded", (e) => add(`◀ ended${e.truncated ? " (truncated)" : ""}`, "in")),
-      Walkie.addListener("onLatencyMarks", (e) => {
-        const s = Object.entries(e.marks)
-          .map(([k, v]) => `${k}=${v}`)
-          .join(" ");
-        setLastMarks(`${e.role}: ${s}`);
-        add(`marks ${e.role}: ${s}`);
-      }),
-      Walkie.addListener("onError", (e) => {
-        if (e.code === "E_WARM_STOPPED") setWarm(false);
-        add(`${e.code}: ${e.message}`, "error");
-      }),
-    ];
-    return () => subs.forEach((s) => s.remove());
-  }, [add]);
-
-  const register = async () => {
-    const missing = await requestPermissions();
-    if (missing.length) add(`permissions not granted: ${missing.join(", ")}`, "error");
-    try {
-      await Walkie.configure({ relayUrl: RELAY_URL, deviceId, secret: SECRET, displayName, token: "" /* spike screen is replaced in a later task */ });
-      setRegistered("yes");
-      add(`registered as ${deviceId}`);
-    } catch (e: any) {
-      setRegistered("no");
-      add(`register failed: ${e.code ?? ""} ${e.message}`, "error");
-    }
-  };
-
-  const pressIn = async () => {
-    if (txActive.current) return;
-    txActive.current = true;
-    setTalking("waiting");
-    try {
-      const { msgId } = await Walkie.startTransmitting(peer);
-      add(`▶ to ${peer} (${msgId.slice(0, 8)}) — wait for the buzz`, "out");
-    } catch (e: any) {
-      txActive.current = false;
-      setTalking("idle");
-      add(`talk failed: ${e.code ?? ""} ${e.message}`, "error");
-    }
-  };
-
-  const pressOut = async () => {
-    if (!txActive.current) return;
-    txActive.current = false;
-    setTalking("idle");
-    await Walkie.stopTransmitting().catch((e) => add(`stop failed: ${e.message}`, "error"));
-    add("▶ released", "out");
-  };
-
-  const chooseMic = async (s: Walkie.MicSource) => {
-    try {
-      await Walkie.setMicSource(s);
-      setMicSourceState(s);
-      add(`mic source ${s}`);
-    } catch (e: any) {
-      add(`mic source failed: ${e.code ?? ""} ${e.message}`, "error");
-    }
-  };
-
-  const toggleWarm = async (on: boolean) => {
-    setWarm(on);
-    try {
-      await Walkie.setWarmMode(on);
-      add(`warm mode ${on ? "on" : "off"}`);
-    } catch (e: any) {
-      setWarm(!on); // e.g. E_NOT_CONFIGURED: register first
-      add(`warm mode failed: ${e.code ?? ""} ${e.message}`, "error");
-    }
-  };
+  }, [token, active]);
 
   return (
-    <ScrollView contentContainerStyle={styles.root} keyboardShouldPersistTaps="handled">
-      <Text style={styles.label}>Relay: {RELAY_URL}</Text>
-      {!SECRET && <Text style={styles.error}>EXPO_PUBLIC_TALKIE_SECRET is not set (mobile/.env.local)</Text>}
-      <Text style={styles.label}>Name</Text>
-      <TextInput style={styles.input} value={displayName} onChangeText={setDisplayName} />
-
-      <Picker label="I am" value={deviceId} onChange={setDeviceId} />
-      <Pressable style={styles.button} onPress={register}>
-        <Text style={styles.buttonText}>Register {registered === "yes" ? "✓" : ""}</Text>
-      </Pressable>
-
-      <Picker label="Talk to" value={peer} onChange={setPeer} />
-      <Pressable
-        onPressIn={pressIn}
-        onPressOut={pressOut}
-        style={[styles.talk, talking === "waiting" && styles.talkWaiting, talking === "live" && styles.talkLive]}
-      >
-        <Text style={styles.talkText}>
-          {talking === "idle" ? `Hold to talk to ${peer}` : talking === "waiting" ? "Wait…" : "Talk!"}
-        </Text>
-      </Pressable>
-
-      <View style={[styles.row, { alignItems: "center" }]}>
-        <Text style={{ flex: 1 }}>Warm mode (always connected)</Text>
-        <Switch value={warm} onValueChange={toggleWarm} />
-      </View>
-      <View style={[styles.row, { alignItems: "center" }]}>
-        <Text style={{ width: 60 }}>Mic</Text>
-        {(["voice", "mic"] as const).map((s) => (
-          <Pressable key={s} onPress={() => chooseMic(s)} style={[styles.chip, micSource === s && styles.chipOn]}>
-            <Text style={micSource === s ? { color: "white" } : undefined}>{s}</Text>
-          </Pressable>
-        ))}
-      </View>
-      <View style={[styles.row, { alignItems: "center" }]}>
-        <Text style={{ flex: 1 }}>Battery optimization: {battery}</Text>
-        <Pressable
-          style={styles.small}
-          onPress={() =>
-            Walkie.openBatteryOptimizationSettings().then(() =>
-              setTimeout(() => Walkie.getBatteryOptimizationStatus().then(setBattery), 3000),
-            )
-          }
-        >
-          <Text>Exempt</Text>
-        </Pressable>
-      </View>
-
-      {lastMarks ? <Text style={styles.marks}>{lastMarks}</Text> : null}
-
-      <Text style={styles.label}>Log</Text>
-      {log.map((l, i) => (
-        <Text key={i} style={[styles.log, styles[l.kind]]}>
-          {l.t} {l.text}
-        </Text>
-      ))}
-    </ScrollView>
-  );
-}
-
-function Picker({ label, value, onChange }: { label: string; value: string; onChange: (v: string) => void }) {
-  return (
-    <View style={[styles.row, { alignItems: "center" }]}>
-      <Text style={{ width: 60 }}>{label}</Text>
-      {IDS.map((id) => (
-        <Pressable key={id} onPress={() => onChange(id)} style={[styles.chip, value === id && styles.chipOn]}>
-          <Text style={value === id ? { color: "white" } : undefined}>{id}</Text>
-        </Pressable>
-      ))}
+    <View style={styles.root}>
+      <StatusBar style="dark" />
+      {booted ? <Space /> : null}
+      <StatusPill top={insets.top + 12} />
     </View>
   );
 }
 
 const styles = StyleSheet.create({
-  root: { padding: 16, gap: 8, backgroundColor: "white" },
-  label: { fontSize: 12, color: "#666", marginTop: 4 },
-  input: { borderWidth: 1, borderColor: "#ccc", borderRadius: 8, padding: 8, fontSize: 14, color: "black" },
-  row: { flexDirection: "row", gap: 8 },
-  button: { backgroundColor: "#208AEF", padding: 12, borderRadius: 8, alignItems: "center" },
-  buttonText: { color: "white", fontWeight: "600" },
-  chip: { paddingVertical: 6, paddingHorizontal: 14, borderRadius: 16, borderWidth: 1, borderColor: "#208AEF" },
-  chipOn: { backgroundColor: "#208AEF" },
-  talk: { height: 160, borderRadius: 80, backgroundColor: "#333", alignItems: "center", justifyContent: "center", marginVertical: 8 },
-  talkWaiting: { backgroundColor: "#c98a00" },
-  talkLive: { backgroundColor: "#1a9e4b" },
-  talkText: { color: "white", fontSize: 22, fontWeight: "700" },
-  small: { borderWidth: 1, borderColor: "#999", borderRadius: 6, paddingHorizontal: 10, paddingVertical: 4 },
-  marks: { fontFamily: "monospace", fontSize: 11, backgroundColor: "#f3f3f3", padding: 6 },
-  log: { fontFamily: "monospace", fontSize: 11 },
-  info: { color: "#333" },
-  error: { color: "#c0392b" },
-  in: { color: "#1f6feb" },
-  out: { color: "#1a9e4b" },
+  root: { flex: 1, backgroundColor: BG },
 });
