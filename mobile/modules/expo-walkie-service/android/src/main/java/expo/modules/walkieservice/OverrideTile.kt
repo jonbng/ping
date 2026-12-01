@@ -53,9 +53,7 @@ class OverrideTile : TileService() {
 
   /** Recomputes from the current state (time may have passed while unlocking) and stores it. */
   private fun apply() {
-    val prefs = Prefs.of(this)
-    val next = nextTileOverride(prefs.override, System.currentTimeMillis())
-    prefs.override = next
+    val next = Prefs.of(this).updateOverride { nextTileOverride(it, System.currentTimeMillis()) }
     WalkieLog.i("override", "tile → ${next?.let(::overrideKind) ?: "auto"}")
     refresh()
   }

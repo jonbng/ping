@@ -18,6 +18,10 @@ fun clearsQuietUntilHome(o: Override?, atHome: Boolean?): Boolean = o is Overrid
  *  heard: ack it as held, never as played. */
 fun endAck(firstAudioMarked: Boolean): String = if (firstAudioMarked) "played" else "held"
 
+/** A LOUD message that never made a sound gets the held notification only if any audio arrived at all; an
+ *  empty message is acked quietly. */
+fun noAudioNotifies(framesReceived: Long): Boolean = framesReceived > 0
+
 /** The outcome record for a held message: [forced] (e.g. "route-changed") wins over how the wait ended. */
 fun heldOutcome(forced: String?, gaveUp: Boolean): String = forced ?: if (gaveUp) "held-timeout" else "held"
 

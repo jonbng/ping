@@ -137,8 +137,7 @@ class GeofenceReceiver : BroadcastReceiver() {
     val prefs = Prefs.of(ctx)
     prefs.setAtHomeGeofence(inside, System.currentTimeMillis())
     // "Quiet until I'm home" ends on arrival.
-    if (clearsQuietUntilHome(prefs.override, inside)) {
-      prefs.override = null
+    if (inside == true && prefs.clearOverrideIf { clearsQuietUntilHome(it, atHome = true) }) {
       WalkieLog.i("override", "quiet until home cleared (geofence)")
       OverrideTile.requestUpdate(ctx)
     }

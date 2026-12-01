@@ -273,4 +273,21 @@ class PrefsTest {
     store.putString(key, """{"kind":"loudOk"}""")
     assertNull(Prefs(store).override)
   }
+
+  @Test fun clearOverrideIfIsACompareAndSet() {
+    val p = Prefs(InMemoryKeyValueStore())
+    p.override = Override.QuietUntilHome
+    assertFalse(p.clearOverrideIf { it is Override.LoudOk })
+    assertEquals(Override.QuietUntilHome, p.override)
+    assertTrue(p.clearOverrideIf { it is Override.QuietUntilHome })
+    assertEquals(null, p.override)
+    assertFalse(p.clearOverrideIf { it is Override.QuietUntilHome })
+  }
+
+  @Test fun updateOverrideReadsAndWritesTogether() {
+    val p = Prefs(InMemoryKeyValueStore())
+    assertEquals(Override.LoudOk(5), p.updateOverride { if (it == null) Override.LoudOk(5) else null })
+    assertEquals(Override.LoudOk(5), p.override)
+    assertEquals(null, p.updateOverride { if (it == null) Override.LoudOk(5) else null })
+  }
 }

@@ -1,9 +1,13 @@
 package expo.modules.walkieservice
 
 import android.media.AudioAttributes
+import android.media.AudioDeviceInfo
 import android.media.AudioFormat
+import android.media.AudioRouting
 import android.media.AudioTrack
 import android.media.PlaybackParams
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
 
 /**
@@ -17,7 +21,11 @@ import android.os.SystemClock
  * [VolumeSession]): it acquires it before [start] and must release it on every end path, namely
  * [onDrained] (which also follows an error), [onError], and its own call to [stop]. If the lease is not
  * [VolumeArbiter.Lease.ok], the caller must not start the Player at all: release the lease and hold the
- * message instead (fail closed).
+ * message instead (fail closed). After [abort], release it in the abort's onSilenced callback.
+ *
+ * [onRouted] reports the device the track actually plays on: once right after play() (may be null if not yet
+ * routed) and on every routing change, on the main thread for changes. The track's routed device is the source
+ * of truth for "where is this playing".
  */
 class Player(
   private val buffer: JitterBuffer,
@@ -29,6 +37,7 @@ class Player(
   private val attributes: AudioAttributes = speechAttributes(),
   /** Linear fade-in over the first [fadeMs] of written audio (spec §6.5). 0 disables it. */
   private val fadeMs: Long = 300,
+  private val onRouted: (AudioDeviceInfo?) -> Unit = {},
 ) {
   @Volatile private var running = false
   /** Total time played faster than 1.0x (receiver mark catchUpMs). */
@@ -37,7 +46,10 @@ class Player(
   private var thread: Thread? = null
   @Volatile private var fading = false
   @Volatile private var aborted = false
-  @Volatile private var current: AudioTrack? = null
+  /** Guards [current] between the player thread (build, play, release) and [abort] (silence). */
+  private val trackLock = Any()
+  private var current: AudioTrack? = null
+  private var pendingSilenced: (() -> Unit)? = null
 
   fun start() {
     if (running) return
@@ -51,13 +63,27 @@ class Player(
     thread = null
   }
 
-  /** Like [stop], but cuts the sound at once: what's already in the track is flushed, not played out. */
-  fun abort() {
-    aborted = true
-    running = false
-    // Silence now, from this thread; the player thread then flushes and releases the track.
-    try { current?.pause() } catch (_: Exception) {}
-    stop()
+  /**
+   * Cuts the sound at once without waiting for the player thread: gain 0, pause, flush (which also frees a
+   * write blocked on a full buffer). The player thread then exits without writing more and releases the track.
+   * [onSilenced] runs once the track is known to be silent: right away if gain 0 and pause succeeded (or there
+   * is no playing track), otherwise from the player thread after the track is released.
+   */
+  fun abort(onSilenced: () -> Unit = {}) {
+    var silent: Boolean
+    synchronized(trackLock) {
+      aborted = true
+      running = false
+      val t = current
+      silent = if (t == null) true else {
+        val zero = try { t.setVolume(0f) == AudioTrack.SUCCESS } catch (_: Exception) { false }
+        val paused = try { t.pause(); true } catch (_: Exception) { false }
+        try { t.flush() } catch (_: Exception) {}
+        zero && paused
+      }
+      if (!silent) pendingSilenced = onSilenced
+    }
+    if (silent) onSilenced()
   }
 
   private fun run() {
@@ -65,8 +91,14 @@ class Player(
     var written = 0L // bytes
     try {
       track = buildTrack() // can throw (e.g. audio server busy): must not crash the process on a cold wake
-      current = track
-      play(track) { written += it }
+      val t = track
+      synchronized(trackLock) { current = t }
+      try {
+        t.addOnRoutingChangedListener(routing, Handler(Looper.getMainLooper()))
+      } catch (e: Exception) {
+        WalkieLog.i("player", "routing listener failed: ${e.message}")
+      }
+      play(t) { written += it }
       // Let the tail play out before releasing.
       val totalFrames = written / 2
       val deadline = System.currentTimeMillis() + 2_000
@@ -78,12 +110,22 @@ class Player(
       WalkieLog.i("player", "error: ${e.message}")
       onError(e.message ?: e.toString())
     } finally {
-      current = null
-      track?.let {
-        if (aborted) try { it.pause(); it.flush() } catch (_: Exception) {}
-        try { it.stop() } catch (_: Exception) {}
-        it.release()
+      val silenced: (() -> Unit)?
+      synchronized(trackLock) {
+        current = null
+        track?.let {
+          try { it.removeOnRoutingChangedListener(routing) } catch (_: Exception) {}
+          if (aborted) {
+            try { it.setVolume(0f) } catch (_: Exception) {}
+            try { it.pause(); it.flush() } catch (_: Exception) {}
+          }
+          try { it.stop() } catch (_: Exception) {}
+          it.release()
+        }
+        silenced = pendingSilenced
+        pendingSilenced = null
       }
+      silenced?.invoke()
       // Always end the session (even after an error) so the relay queue and foreground service move on.
       if (running) onDrained()
       running = false
@@ -114,8 +156,12 @@ class Player(
     fading = fadeMs > 0
     // Fail closed: if the gain can't start at 0, don't play at full gain (throws to run(), which calls onError).
     if (fading && track.setVolume(0f) != AudioTrack.SUCCESS) throw IllegalStateException("fade-in: initial gain refused")
-    track.play()
+    synchronized(trackLock) {
+      if (aborted) return
+      track.play()
+    }
     onStarted()
+    try { onRouted(track.routedDevice) } catch (_: Exception) {}
     var first = true
     val catchUp = CatchUp()
     var speed = 1.0f
@@ -154,8 +200,12 @@ class Player(
   }
 
   /** Ramps the gain from the audio actually heard so far, until it reaches 1. */
+  private val routing = AudioRouting.OnRoutingChangedListener { r ->
+    try { onRouted(r.routedDevice) } catch (_: Exception) {}
+  }
+
   private fun updateFade(track: AudioTrack) {
-    if (!fading) return
+    if (!fading || aborted) return
     val g = fadeGain(heardMs(track.playbackHeadPosition, Capture.SAMPLE_RATE), fadeMs)
     // A failure mid-ramp leaves the gain lower, never higher: safe to ignore.
     try { track.setVolume(g) } catch (_: Exception) {}
