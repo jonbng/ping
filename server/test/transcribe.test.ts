@@ -175,7 +175,7 @@ test("relay started over a DB with pending rows re-queues them and emits transcr
     dbPath,
     audioDir,
     log: silent,
-    router: { wake: async () => ({ via: "none", sentAt: Date.now() }), attachControl: () => () => {} },
+    router: { wake: async () => ({ via: "none", sentAt: Date.now() }), notifyMissed: async () => {}, attachControl: () => () => {} },
     transcriber: {
       transcribe: async (bytes, mime) => {
         sawBytes = bytes.length;
