@@ -1,7 +1,9 @@
 // One blob in the space (a friend, or you). It moves to `spot` with one smooth ease-out; with no
 // spot it fades out where it was. Used for your own blob too (no name, long-press for /debug).
+// With `hold` (friends), the touch is driven entirely by the hold: tap = focus, hold = talk; no
+// Pressable, so no onPress/onLongPress can fire alongside it.
 import { useEffect, useRef } from "react";
-import { Pressable, StyleSheet, Text } from "react-native";
+import { Pressable, StyleSheet, Text, View, type GestureResponderEvent } from "react-native";
 import Animated, {
   Easing,
   useAnimatedStyle,
@@ -11,11 +13,15 @@ import Animated, {
 } from "react-native-reanimated";
 import { Blob } from "../blob/Blob";
 import type { Avatar } from "../blob/catalog";
+import type { Hold } from "../talk/hold";
 import type { Spot } from "./layout";
 
 export const MOVE = { duration: 600, easing: Easing.bezier(0.22, 1, 0.36, 1) };
 const FADE = { duration: 350, easing: Easing.bezier(0.22, 1, 0.36, 1) };
 const NAME_W = 120;
+/** A finger that wanders this far (× the blob's size, at least DRAG_MIN px) has left the blob. */
+const DRAG_OUT = 0.6;
+const DRAG_MIN = 48;
 
 type Props = {
   avatar: Avatar;
@@ -28,12 +34,12 @@ type Props = {
   base: number;
   z: number;
   phase: number;
+  /** Without `hold`: a tap. With `hold`: only the accessibility activation (the hold does the tap). */
   onPress?: () => void;
   onLongPress?: () => void;
   delayLongPress?: number;
-  // Seams for hold-to-talk (Task 19): unused for now.
-  onPressIn?: () => void;
-  onPressOut?: () => void;
+  /** Tap vs hold (talk). Replaces the Pressable. */
+  hold?: Hold;
   level?: SharedValue<number>;
   squeeze?: SharedValue<number>;
 };
@@ -46,6 +52,12 @@ export function FriendBlob(p: Props) {
   const shown = useSharedValue(0);
   const nameOn = useSharedValue(0);
   const placed = useRef(spot !== undefined);
+  // Where the current touch started (page coords); null = no touch, or it already left.
+  const touch = useRef<{ x: number; y: number } | null>(null);
+  const sizeNow = useRef(spot?.size ?? 0);
+  useEffect(() => {
+    if (spot) sizeNow.current = spot.size;
+  }, [spot]);
 
   useEffect(() => {
     if (spot) {
@@ -85,22 +97,61 @@ export function FriendBlob(p: Props) {
     transform: [{ translateX: x.value - NAME_W / 2 }, { translateY: y.value + size.value / 2 + 6 }],
   }));
 
+  const { hold } = p;
+  const blob = <Blob avatar={p.avatar} size={base} phase={p.phase} level={p.level} squeeze={p.squeeze} />;
+
   return (
     <>
       <Animated.View
         pointerEvents={spot ? "auto" : "none"}
         style={[styles.blob, { width: base, height: base, zIndex: p.z }, blobStyle]}
       >
-        <Pressable
-          style={StyleSheet.absoluteFill}
-          onPress={p.onPress}
-          onLongPress={p.onLongPress}
-          delayLongPress={p.delayLongPress}
-          onPressIn={p.onPressIn}
-          onPressOut={p.onPressOut}
-        >
-          <Blob avatar={p.avatar} size={base} phase={p.phase} level={p.level} squeeze={p.squeeze} />
-        </Pressable>
+        {hold ? (
+          <View
+            style={StyleSheet.absoluteFill}
+            accessible
+            accessibilityRole="button"
+            accessibilityLabel={p.name}
+            accessibilityHint="tap to open, hold to talk"
+            onAccessibilityTap={p.onPress}
+            onStartShouldSetResponder={() => true}
+            onResponderTerminationRequest={() => false}
+            onResponderGrant={(e: GestureResponderEvent) => {
+              touch.current = { x: e.nativeEvent.pageX, y: e.nativeEvent.pageY };
+              hold.down();
+            }}
+            onResponderMove={(e: GestureResponderEvent) => {
+              const t = touch.current;
+              if (!t) return;
+              const d = Math.hypot(e.nativeEvent.pageX - t.x, e.nativeEvent.pageY - t.y);
+              if (d > Math.max(DRAG_MIN, sizeNow.current * DRAG_OUT)) {
+                touch.current = null;
+                hold.leave();
+              }
+            }}
+            onResponderRelease={() => {
+              if (!touch.current) return;
+              touch.current = null;
+              hold.up();
+            }}
+            onResponderTerminate={() => {
+              if (!touch.current) return;
+              touch.current = null;
+              hold.leave();
+            }}
+          >
+            {blob}
+          </View>
+        ) : (
+          <Pressable
+            style={StyleSheet.absoluteFill}
+            onPress={p.onPress}
+            onLongPress={p.onLongPress}
+            delayLongPress={p.delayLongPress}
+          >
+            {blob}
+          </Pressable>
+        )}
       </Animated.View>
       {p.name ? (
         <Animated.View pointerEvents="none" style={[styles.name, { zIndex: p.z }, nameStyle]}>

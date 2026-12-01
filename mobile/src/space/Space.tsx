@@ -27,6 +27,9 @@ import { MeCard } from "./MeCard";
 import { NameStep } from "./NameStep";
 import { requestPermissions } from "./permissions";
 import { showStatus } from "./StatusPill";
+import { openFriend, useTalk, useTalkEvents } from "../talk/useTalk";
+import { levelFor, squeezeFor } from "../talk/values";
+import type { Friend } from "../api/client";
 
 export const BG = "#f6f5f2";
 const EASE = Easing.bezier(0.22, 1, 0.36, 1);
@@ -63,6 +66,34 @@ function FadeIn({ visible, style, children }: { visible: boolean; style: object;
   );
 }
 
+/** A friend's blob: tap opens focus, hold talks; wobbles with whoever's voice is between you. */
+function TalkBlob(p: {
+  friend: Friend;
+  showName: boolean;
+  spot: Spot | undefined;
+  base: number;
+  z: number;
+  phase: number;
+}) {
+  const id = p.friend.id;
+  const hold = useTalk(id);
+  return (
+    <FriendBlob
+      avatar={p.friend}
+      name={p.friend.name}
+      showName={p.showName}
+      spot={p.spot}
+      base={p.base}
+      z={p.z}
+      phase={p.phase}
+      hold={hold}
+      onPress={() => openFriend(id)}
+      level={levelFor(id)}
+      squeeze={squeezeFor(id)}
+    />
+  );
+}
+
 export function Space() {
   const { width, height } = useWindowDimensions();
   const insets = useSafeAreaInsets();
@@ -80,6 +111,7 @@ export function Space() {
   const [busy, setBusy] = useState(false);
   const [gate] = useState(() => createBusyGate(setBusy));
   const making = mode === "make" || mode === "edit";
+  useTalkEvents();
 
   // 380 ms wobble as feedback for each pick (the blob's `level`: wobble above 0.02).
   const level = useSharedValue(0);
@@ -143,9 +175,6 @@ export function Space() {
   };
   const onMe = () => {
     if (mode === "field" || mode === "focus") useStore.setState({ mode: "me", focusedId: null });
-  };
-  const onFriend = (id: string) => {
-    if (mode === "field" || mode === "focus" || mode === "me" || mode === "add") useStore.getState().focus(id);
   };
 
   // ---- name → make → field (state 1–3) ----
@@ -280,16 +309,14 @@ export function Space() {
         <Pressable style={StyleSheet.absoluteFill} onPress={onBackground} accessible={false} />
 
         {friends.map((f, i) => (
-          <FriendBlob
+          <TalkBlob
             key={f.id}
-            avatar={f}
-            name={f.name}
+            friend={f}
             showName={mode === "field"}
             spot={at(spots[f.id])}
             base={base}
             z={rowZ(f.id)}
             phase={-(i + 1) * 1.7}
-            onPress={() => onFriend(f.id)}
           />
         ))}
 

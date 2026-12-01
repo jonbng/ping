@@ -5,6 +5,7 @@
 //                          to keep it up until hideStatus() or the next showStatus(). With `onPress` the
 //                          pill is tappable (e.g. the battery-exemption offer); otherwise touches pass through.
 //   hideStatus()           fades it out.
+//   hideStatusIf(id)       fades it out only if it still shows the message showStatus() returned `id` for.
 // Only one message shows at a time; a new showStatus() replaces the current one and restarts its timer.
 import { useEffect } from "react";
 import { Pressable, StyleSheet, Text } from "react-native";
@@ -15,12 +16,21 @@ type StatusState = { text: string; visible: boolean; onPress: (() => void) | nul
 const useStatus = create<StatusState>(() => ({ text: "", visible: false, onPress: null }));
 
 let timer: ReturnType<typeof setTimeout> | null = null;
+let shownId = 0;
 
-export function showStatus(text: string, ms = 1600, onPress?: () => void): void {
+/** Returns an id for hideStatusIf(). */
+export function showStatus(text: string, ms = 1600, onPress?: () => void): number {
   if (timer) clearTimeout(timer);
   timer = null;
+  shownId += 1;
   useStatus.setState({ text, visible: true, onPress: onPress ?? null });
   if (ms > 0) timer = setTimeout(hideStatus, ms);
+  return shownId;
+}
+
+/** Hides the pill only if no other message replaced the one shown as `id`. */
+export function hideStatusIf(id: number | null | undefined): void {
+  if (id != null && id === shownId && useStatus.getState().visible) hideStatus();
 }
 
 export function hideStatus(): void {
