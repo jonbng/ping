@@ -21,6 +21,8 @@
 - `/played` is sent only when the message actually played. Held messages send `/held`.
 - Sound ID until sound IDs ship: a short, soft knock whose pitch is derived from the friend id. If `files/sounds/<friendId>.wav` exists, play that instead. Never fetch at wake.
 - One knock or buzz per friend per **60 s**. Later held messages update the notification instead.
+- Sleep windows: minutes 0–1439; start == end is invalid (Gate falls back to the default; Prefs and the UI reject it).
+- Gate order as built (Task 1 + review): blockers → sleep → Quiet override → headphones (media-muted still caps) → LoudOk → Bluetooth routes → app-open (speaker only) → home → unknown place.
 - Defaults: sleep **23:30–07:30** on weeknights, **01:00–10:00** on weekends. Home geofence radius **100 m**. "Close to sleep" = within **60 min** of the sleep window's start.
 - Fade-in **300 ms**. Volume levels are constants in `Volume.kt`, tuned by ear on the Pixel.
 - Copy: held notification "{name} is talking · tap to listen" (part 1 has no lift detection; part 2 switches to "lift to listen"). Bluetooth question "Is '{device}' headphones, a car or a speaker?". Home question "Is this home?". Sender pill "{name} will hear it later".
