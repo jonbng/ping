@@ -17,6 +17,9 @@ class Player(
   private val onDrained: () -> Unit,
   private val onError: (String) -> Unit = {},
   private val onFrameWritten: (ByteArray) -> Unit = {},
+  private val attributes: AudioAttributes = speechAttributes(),
+  /** Linear fade-in over the first [fadeMs] of written audio (spec §6.5). 0 disables it. */
+  private val fadeMs: Long = 300,
 ) {
   @Volatile private var running = false
   /** Total time played faster than 1.0x (receiver mark catchUpMs). */
@@ -63,12 +66,7 @@ class Player(
   private fun buildTrack(): AudioTrack {
     val minBuf = AudioTrack.getMinBufferSize(Capture.SAMPLE_RATE, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT)
     return AudioTrack.Builder()
-      .setAudioAttributes(
-        AudioAttributes.Builder()
-          .setUsage(AudioAttributes.USAGE_MEDIA)
-          .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-          .build(),
-      )
+      .setAudioAttributes(attributes)
       .setAudioFormat(
         AudioFormat.Builder()
           .setSampleRate(Capture.SAMPLE_RATE)
@@ -86,8 +84,11 @@ class Player(
     // Pre-roll: wait until ~150 ms is buffered (or the message ended) so we don't stutter at the start.
     while (running && !buffer.isPrimed()) Thread.sleep(5)
     if (!running) return
+    var fading = fadeMs > 0
+    if (fading) setGain(track, 0f)
     track.play()
     onStarted()
+    var writtenMs = 0L
     var first = true
     val catchUp = CatchUp()
     var speed = 1.0f
@@ -103,6 +104,12 @@ class Player(
       if (first) { first = false; onFirstAudio(f.seq) }
       track.write(f.payload, 0, f.payload.size)
       onWritten(f.payload.size)
+      if (fading) {
+        writtenMs += f.payload.size / 2 * 1000L / Capture.SAMPLE_RATE
+        val g = fadeGain(writtenMs, fadeMs)
+        setGain(track, g)
+        if (g >= 1f) fading = false
+      }
       try { onFrameWritten(f.payload) } catch (_: Exception) {}
       if (catchUpEnabled) {
         val want = catchUp.speedFor(buffer.queuedMs())
@@ -121,5 +128,18 @@ class Player(
       }
     }
     if (speed > 1.0f) catchUpMs += SystemClock.elapsedRealtime() - fastSince
+    if (fading) setGain(track, 1f)
+  }
+
+  private fun setGain(track: AudioTrack, g: Float) {
+    try { track.setVolume(g) } catch (_: Exception) {}
+  }
+
+  companion object {
+    /** USAGE_MEDIA + CONTENT_TYPE_SPEECH: the default for live messages. */
+    fun speechAttributes(): AudioAttributes = AudioAttributes.Builder()
+      .setUsage(AudioAttributes.USAGE_MEDIA)
+      .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+      .build()
   }
 }
