@@ -4,7 +4,7 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sqrt
 
-object Level {
+object Pcm {
   /** RMS of little-endian PCM16, normalised to 0..1 (RMS / 32768). */
   fun rms(pcm: ByteArray): Float {
     val n = pcm.size / 2
@@ -29,7 +29,7 @@ class LevelMeter(private val intervalMs: Long = 50, private val emit: (Float) ->
   fun push(pcm: ByteArray, atMs: Long) {
     if (lastEmitAt != Long.MIN_VALUE && atMs - lastEmitAt < intervalMs) return
     lastEmitAt = atMs
-    val level = min(1f, sqrt(Level.rms(pcm)) * 1.6f)
+    val level = min(1f, sqrt(Pcm.rms(pcm)) * 1.6f)
     current = max(level, current * 0.7f)
     emit(current)
   }
