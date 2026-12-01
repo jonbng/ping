@@ -46,9 +46,15 @@ class OverrideTile : TileService() {
 
   override fun onClick() {
     super.onClick()
+    val next = nextTileOverride(Prefs.of(this).override, System.currentTimeMillis())
+    // Making it louder needs the phone unlocked; Quiet and Auto may be set from the lock screen.
+    if (next is Override.LoudOk && isLocked) unlockAndRun { apply() } else apply()
+  }
+
+  /** Recomputes from the current state (time may have passed while unlocking) and stores it. */
+  private fun apply() {
     val prefs = Prefs.of(this)
-    val now = System.currentTimeMillis()
-    val next = nextTileOverride(prefs.override, now)
+    val next = nextTileOverride(prefs.override, System.currentTimeMillis())
     prefs.override = next
     WalkieLog.i("override", "tile → ${next?.let(::overrideKind) ?: "auto"}")
     refresh()

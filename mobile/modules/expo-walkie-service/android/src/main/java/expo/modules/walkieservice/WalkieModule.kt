@@ -251,18 +251,20 @@ class WalkieModule : Module() {
       }
     }
 
-    AsyncFunction("setOverride") { kind: String?, minutes: Int? ->
+    AsyncFunction("setOverride") { kind: String?, minutes: Double? ->
       val now = System.currentTimeMillis()
       fun until(): Long {
-        val m = minutes ?: 60
-        if (m !in 1..24 * 60) throw CodedException("E_BAD_ARG", "minutes must be 1..1440", null)
+        val m = overrideMinutes(minutes) ?: throw CodedException("E_BAD_ARG", "minutes must be a whole number in 1..1440", null)
         return now + m * 60_000L
       }
       val o = when (kind) {
         null -> null
         "loud" -> Override.LoudOk(until())
         "quiet" -> Override.Quiet(until())
-        "quietUntilHome" -> Override.QuietUntilHome
+        "quietUntilHome" -> {
+          if (Prefs.of(ctx).home == null) throw CodedException("E_NO_HOME", "no home saved: quiet until home would never end", null)
+          Override.QuietUntilHome
+        }
         else -> throw CodedException("E_BAD_ARG", "kind must be loud, quiet, quietUntilHome or null", null)
       }
       Prefs.of(ctx).override = o

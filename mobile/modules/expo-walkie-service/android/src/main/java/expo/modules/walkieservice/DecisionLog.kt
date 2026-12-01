@@ -59,9 +59,18 @@ private fun windowJson(w: Window) = JSONObject().put("startMin", w.startMin).put
 
 /**
  * One decision record: every [Inputs] field (unknown values as null; all null when the inputs couldn't be
- * read), the level, the deciding rule, the caps that lowered it, how long the read took, and why it was held.
+ * read), the level, the deciding rule, the caps that lowered it, how long the read took, why it was held, and
+ * the raw readings behind the inputs ([detail]; null keys without it). The outcome follows as a second line
+ * ([outcomeJson], recorded with [DecisionLog.outcome]).
  */
-fun decisionJson(msgId: String, i: Inputs?, d: Decision, readMs: Long, heldReason: String? = null): JSONObject {
+fun decisionJson(
+  msgId: String,
+  i: Inputs?,
+  d: Decision,
+  readMs: Long,
+  heldReason: String? = null,
+  detail: ReadDetail? = null,
+): JSONObject {
   val n = JSONObject.NULL
   val j = JSONObject()
     .put("msgId", msgId)
@@ -84,6 +93,18 @@ fun decisionJson(msgId: String, i: Inputs?, d: Decision, readMs: Long, heldReaso
     .put("rule", d.rule)
     .put("caps", JSONArray(d.caps))
     .put("readMs", readMs)
+    .put("z", detail?.z?.toDouble() ?: n)
+    .put("proximity", detail?.proximity?.toDouble() ?: n)
+    .put("lux", detail?.lux?.toDouble() ?: n)
+    .put("outputs", detail?.let { dt ->
+      // Type, confirmed kind and class guess; never the Bluetooth address.
+      JSONArray(dt.outputs.map { o ->
+        JSONObject().put("type", o.type).put("kind", o.kind?.name ?: n).put("guessedHeadphones", o.guessedHeadphones)
+      })
+    } ?: n)
+    .put("mediaOnly", detail?.mediaOnly ?: n)
+    .put("atHomeSource", detail?.atHomeSource ?: n)
+    .put("geofenceAgeMs", detail?.geofenceAgeMs ?: n)
   if (heldReason != null) j.put("heldReason", heldReason)
   return j
 }
@@ -130,6 +151,12 @@ object DecisionLog {
     }
   }
 
-  /** The last [n] records (JSON strings), newest first. Reads the file: call it off the main thread. */
+  /** Appends the outcome line for [msgId] (played, held, held-timeout, route-changed) and posts it like a decision. */
+  fun outcome(ctx: Context, client: RelayClient, deviceId: String, msgId: String, outcome: String, why: String? = null) {
+    WalkieLog.i("decisions", "$msgId outcome=$outcome" + (why?.let { " ($it)" } ?: ""))
+    record(ctx, client, deviceId, outcomeJson(msgId, outcome, System.currentTimeMillis(), why))
+  }
+
+  /** The last [n] records (JSON strings), newest first. Decision lines have "level"; outcome lines have "outcome". Reads the file: call it off the main thread. */
   fun recent(ctx: Context, n: Int): List<String> = try { file(ctx).recent(n) } catch (e: Exception) { emptyList() }
 }

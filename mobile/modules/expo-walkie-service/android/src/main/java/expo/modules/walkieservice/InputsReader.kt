@@ -26,10 +26,44 @@ import java.util.concurrent.TimeUnit
 // main thread. Never throws: a failed system read takes the value that gives the quieter level, a sensor
 // that doesn't answer in time is unknown (null), and so is a missing BSSID.
 
+/** What InputsReader saw behind the [Inputs], for the decision log only (spec §6.7). */
+data class ReadDetail(
+  val z: Float?,
+  val proximity: Float?,
+  val lux: Float?,
+  val outputs: List<OutDev>,
+  /** True if [outputs] are the devices media routes to (API 33+), false if every output. */
+  val mediaOnly: Boolean,
+  /** "bssid", "geofence" or "none": what [Inputs.atHome] came from. */
+  val atHomeSource: String,
+  /** Age of the last geofence verdict; null if there never was one. */
+  val geofenceAgeMs: Long?,
+)
+
+data class Reading(val inputs: Inputs, val detail: ReadDetail)
+
+/** The media route and the outputs it was derived from. */
+data class RouteReading(val route: Route, val outputs: List<OutDev>, val mediaOnly: Boolean)
+
 class InputsReader(ctx: Context, private val prefs: Prefs) {
   private val ctx = ctx.applicationContext
 
-  fun read(): Inputs {
+  fun read(): Inputs = readDetailed().inputs
+
+  /** The route right now (the same logic as at wake), e.g. after an output change during playback. Never throws:
+   *  a failed read is BT_UNKNOWN. */
+  fun currentRoute(): Route = readRoute().route
+
+  private fun readRoute(): RouteReading = safeRead("route", quiet = RouteReading(Route.BT_UNKNOWN, emptyList(), false)) {
+    val am = ctx.getSystemService(AudioManager::class.java)
+    val forMedia = if (Build.VERSION.SDK_INT >= 33) safeRead("mediaRoute", quiet = null) {
+      am.getAudioDevicesForAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).build())
+    } else null
+    val outs = mediaDevices(forMedia, am.getDevices(AudioManager.GET_DEVICES_OUTPUTS).toList()).map(::outDev)
+    RouteReading(routeFor(outs), outs, !forMedia.isNullOrEmpty())
+  }
+
+  fun readDetailed(): Reading {
     val t0 = SystemClock.elapsedRealtime()
     val sensors = safeRead("sensors", quiet = null) { SensorSample.start(ctx) }
 
@@ -42,16 +76,10 @@ class InputsReader(ctx: Context, private val prefs: Prefs) {
     }
     val ringer = safeRead("ringer", quiet = Ringer.SILENT) { ringerFrom(am.ringerMode) }
     val mediaZero = safeRead("mediaVolume", quiet = true) { am.getStreamVolume(AudioManager.STREAM_MUSIC) == 0 }
-    var routeDetail = ""
-    val route = safeRead("route", quiet = Route.BT_UNKNOWN) {
-      val forMedia = if (Build.VERSION.SDK_INT >= 33) safeRead("mediaRoute", quiet = null) {
-        am.getAudioDevicesForAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).build())
-      } else null
-      val outs = mediaDevices(forMedia, am.getDevices(AudioManager.GET_DEVICES_OUTPUTS).toList())
-      routeDetail = (if (forMedia.isNullOrEmpty()) "all:" else "media:") +
-        outs.joinToString(",") { "${it.type}" + if (it.type in BT_TYPES) "@${it.address}" else "" }
-      routeFor(outs.map(::outDev))
-    }
+    val rr = readRoute()
+    val route = rr.route
+    val routeDetail = (if (rr.mediaOnly) "media:" else "all:") +
+      rr.outputs.joinToString(",") { "${it.type}" + if (it.type in BT_TYPES) "@${it.address}/${it.kind}/${it.guessedHeadphones}" else "" }
     val bssid = safeRead("bssid", quiet = null) { currentBssid(ctx) }
     val home = prefs.home
     val geo = prefs.atHomeGeofenceState
@@ -99,7 +127,16 @@ class InputsReader(ctx: Context, private val prefs: Prefs) {
         "appVisible=$appVisible " +
         "override=${inputs.override} bold=${inputs.bold}",
     )
-    return inputs
+    val detail = ReadDetail(
+      z = s.z,
+      proximity = s.proximity,
+      lux = s.lux,
+      outputs = rr.outputs,
+      mediaOnly = rr.mediaOnly,
+      atHomeSource = atHomeSource(bssid, home, geo.atHome, nowMs - geo.atMs),
+      geofenceAgeMs = if (geo.atMs > 0) nowMs - geo.atMs else null,
+    )
+    return Reading(inputs, detail)
   }
 
   private fun outDev(d: AudioDeviceInfo): OutDev {
@@ -226,7 +263,7 @@ internal val BUILTIN_TYPES = setOf(
 )
 
 /** One output device. [address], [kind] and [guessedHeadphones] matter only for Bluetooth types. */
-internal data class OutDev(
+data class OutDev(
   val type: Int,
   val address: String? = null,
   val kind: BtKind? = null,
@@ -282,6 +319,14 @@ internal fun atHome(bssid: String?, home: Home?, geofence: Boolean?, geofenceAge
   if (bssid != null && Prefs.normBssid(bssid) in home.bssids.map(Prefs::normBssid)) return true
   if (geofence != null && geofenceAgeMs in 0 until GEOFENCE_FRESH_MS) return geofence
   return null
+}
+
+/** Which signal [atHome] used: "bssid", "geofence" or "none" (unknown). Mirrors [atHome]. */
+internal fun atHomeSource(bssid: String?, home: Home?, geofence: Boolean?, geofenceAgeMs: Long): String = when {
+  home == null -> "none"
+  bssid != null && Prefs.normBssid(bssid) in home.bssids.map(Prefs::normBssid) -> "bssid"
+  geofence != null && geofenceAgeMs in 0 until GEOFENCE_FRESH_MS -> "geofence"
+  else -> "none"
 }
 
 /** "02:00:00:00:00:00" is what Android returns without location access. */

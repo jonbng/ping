@@ -134,7 +134,14 @@ class GeofenceReceiver : BroadcastReceiver() {
     // Errors (GEOFENCE_NOT_AVAILABLE: location turned off, the fence is gone) make the verdict unknown.
     if (ev.hasError()) WalkieLog.i("home", "geofence error ${ev.errorCode}")
     val inside = geofenceAtHome(ev.hasError(), ev.geofenceTransition)
-    Prefs.of(ctx).setAtHomeGeofence(inside, System.currentTimeMillis())
+    val prefs = Prefs.of(ctx)
+    prefs.setAtHomeGeofence(inside, System.currentTimeMillis())
+    // "Quiet until I'm home" ends on arrival.
+    if (clearsQuietUntilHome(prefs.override, inside)) {
+      prefs.override = null
+      WalkieLog.i("override", "quiet until home cleared (geofence)")
+      OverrideTile.requestUpdate(ctx)
+    }
     WalkieLog.i("home", "geofence: ${when (inside) { true -> "entered"; false -> "left"; null -> "unknown" }} home")
   }
 }

@@ -58,8 +58,35 @@ class DecisionLogTest {
     assertFalse(j.has("heldReason"))
     // Every Inputs property is in the record (catches a field added to Inputs but not to the log).
     for (name in listOf("now", "nowMs", "dnd", "inCall", "otherRecording", "ringer", "mediaVolumeZero", "faceDown",
-      "inPocket", "route", "atHome", "appVisible", "override", "bold", "sleep")) assertTrue(name, j.has(name))
+      "inPocket", "route", "atHome", "appVisible", "override", "bold", "sleep",
+      // The raw readings behind them (null here: no ReadDetail passed).
+      "z", "proximity", "lux", "outputs", "mediaOnly", "atHomeSource", "geofenceAgeMs")) assertTrue(name, j.has(name))
     assertEquals(15, Inputs::class.java.declaredFields.count { !java.lang.reflect.Modifier.isStatic(it.modifiers) })
+  }
+
+  @Test fun decisionJsonHasTheRawReadings() {
+    val detail = ReadDetail(
+      z = -9.5f, proximity = 0f, lux = 3.5f,
+      outputs = listOf(OutDev(8, "AA:BB", BtKind.HEADPHONES, true), OutDev(2)),
+      mediaOnly = true, atHomeSource = "geofence", geofenceAgeMs = 60_000L,
+    )
+    val j = decisionJson("m1", inputs, Decision(Level.BUZZ, "home", emptyList()), 10, detail = detail)
+    assertEquals(-9.5, j.getDouble("z"), 0.001)
+    assertEquals(0.0, j.getDouble("proximity"), 0.001)
+    assertEquals(3.5, j.getDouble("lux"), 0.001)
+    val outs = j.getJSONArray("outputs")
+    assertEquals(2, outs.length())
+    assertEquals(8, outs.getJSONObject(0).getInt("type"))
+    assertEquals("HEADPHONES", outs.getJSONObject(0).getString("kind"))
+    assertTrue(outs.getJSONObject(0).getBoolean("guessedHeadphones"))
+    assertFalse(outs.getJSONObject(0).has("address")) // no Bluetooth MACs leave the phone
+    assertTrue(outs.getJSONObject(1).isNull("kind"))
+    assertTrue(j.getBoolean("mediaOnly"))
+    assertEquals("geofence", j.getString("atHomeSource"))
+    assertEquals(60_000L, j.getLong("geofenceAgeMs"))
+    // Without detail the keys are still there, as null.
+    val none = decisionJson("m1", inputs, Decision(Level.BUZZ, "home", emptyList()), 10)
+    for (k in listOf("z", "proximity", "lux", "outputs", "mediaOnly", "atHomeSource", "geofenceAgeMs")) assertTrue(k, none.has(k) && none.isNull(k))
   }
 
   @Test fun overrideKinds() {
