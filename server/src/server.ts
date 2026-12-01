@@ -107,6 +107,9 @@ export function startRelay(opts: RelayOptions): Relay {
   // Pending missed pushes after a no_ack, by msgId, so a late /held can cancel one.
   const graceTimers = new Map<string, ReturnType<typeof setTimeout>>();
   const missedGraceMs = opts.missedGraceMs ?? 30_000;
+  // Messages already announced as held (insertion order, capped), so a repeated /held never re-emits.
+  const heldIds = new Set<string>();
+  const HELD_IDS_CAP = 1000;
   const notifyMissed = (msgId: string) => {
     try {
       const row = messages.get(msgId);
@@ -235,8 +238,28 @@ export function startRelay(opts: RelayOptions): Relay {
   const decision = async (req: Request, me: User | undefined): Promise<Response> => {
     if (!me) return jerr(401, "unauthorized");
     if (Number(req.headers.get("content-length") ?? 0) > DECISION_MAX_BYTES) return jerr(413, "too_large");
-    const raw = await req.arrayBuffer();
-    if (raw.byteLength > DECISION_MAX_BYTES) return jerr(413, "too_large");
+    // Stream it: a chunked body has no Content-Length, so stop reading as soon as it passes the cap.
+    const chunks: Uint8Array[] = [];
+    let size = 0;
+    const reader = req.body?.getReader();
+    if (reader) {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        size += value.byteLength;
+        if (size > DECISION_MAX_BYTES) {
+          reader.cancel().catch(() => {});
+          return jerr(413, "too_large");
+        }
+        chunks.push(value);
+      }
+    }
+    const raw = new Uint8Array(size);
+    let off = 0;
+    for (const c of chunks) {
+      raw.set(c, off);
+      off += c.byteLength;
+    }
     let b: Record<string, unknown>;
     try {
       b = JSON.parse(new TextDecoder().decode(raw));
@@ -330,17 +353,23 @@ export function startRelay(opts: RelayOptions): Relay {
           if (!str(b.deviceId) || !str(b.msgId)) return jerr(400, "bad_request");
           if (b.deviceId !== me.id) return jerr(403, "forbidden");
           const msgId = b.msgId;
-          queue.onHeld(b.deviceId, msgId);
           const row = messages.get(msgId);
-          // Not the receiver's message, or already heard: a harmless no-op, like a stale /played.
-          if (!row || row.to !== b.deviceId || row.heard) return new Response(null, { status: 204 });
+          // Only the receiver can hold its message; anything else (the sender, unknown ids) is a harmless no-op.
+          if (row && row.to !== b.deviceId) return new Response(null, { status: 204 });
+          const wasCurrent = queue.onHeld(b.deviceId, msgId);
           // Held after the end-ack fallback already fired: the phone's notification replaces the missed push.
-          const pending = graceTimers.get(msgId);
-          if (pending) {
-            clearTimeout(pending);
+          const grace = graceTimers.get(msgId);
+          const pendingMissed = grace !== undefined || missedCandidates.has(msgId);
+          if (grace !== undefined) {
+            clearTimeout(grace);
             graceTimers.delete(msgId);
           }
           missedCandidates.delete(msgId);
+          // A message still queued behind another changes nothing: no event, and its missed push stays possible.
+          if (!wasCurrent && !pendingMissed) return new Response(null, { status: 204 });
+          if (!row || row.heard || heldIds.has(msgId)) return new Response(null, { status: 204 });
+          heldIds.add(msgId);
+          if (heldIds.size > HELD_IDS_CAP) heldIds.delete(heldIds.values().next().value!);
           const e: ServerEvent = { type: "held", msgId, from: row.from, to: row.to };
           hub.emit(row.from, e);
           hub.emit(row.to, e);

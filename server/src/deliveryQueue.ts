@@ -75,9 +75,11 @@ export class DeliveryQueue {
   }
 
   /** The phone decided not to play it out loud (playback safety): it's done with it, like a played ack. */
-  onHeld(receiverId: string, msgId: string): void {
-    if (this.currents.get(receiverId)?.msgId !== msgId) return;
+  /** Returns whether it was the receiver's current message (anything else is ignored). */
+  onHeld(receiverId: string, msgId: string): boolean {
+    if (this.currents.get(receiverId)?.msgId !== msgId) return false;
     this.finish(receiverId, "held");
+    return true;
   }
 
   /** The wake could not be sent at all (no registration, FCM error): don't make the queue wait 30 s. */
