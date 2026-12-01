@@ -150,6 +150,21 @@ fun loadSoundId(bytes: ByteArray, sampleRate: Int): ShortArray? {
   return pcm
 }
 
+/**
+ * Runs [play] under a volume lease, only if the lease is ok (fail closed: if Talkie couldn't confirm its
+ * level, nothing plays). The lease is always released. Returns whether [play] ran.
+ */
+fun playIfVolumeOk(acquire: () -> VolumeArbiter.Lease, play: () -> Unit): Boolean {
+  val lease = try { acquire() } catch (e: Exception) { return false }
+  try {
+    if (!lease.ok) return false
+    play()
+    return true
+  } finally {
+    lease.release()
+  }
+}
+
 /** The Sound ID knock and the Buzz for a held message (spec §6.4). */
 object Knock {
   private const val SAMPLE_RATE = 16_000
@@ -202,11 +217,15 @@ object Knock {
   }
 
   private fun playSound(ctx: Context, friendId: String, onStarted: () -> Unit) {
-    val pcm = soundFor(ctx, friendId)
-    var lease: VolumeArbiter.Lease? = null
+    val played = playIfVolumeOk({ VolumeSession.acquire(ctx, VolumeLevels.KNOCK_SPEAKER) }) {
+      playPcm(soundFor(ctx, friendId), onStarted)
+    }
+    if (!played) WalkieLog.i("knock", "volume not confirmed; knock skipped for $friendId")
+  }
+
+  private fun playPcm(pcm: ShortArray, onStarted: () -> Unit) {
     var track: AudioTrack? = null
     try {
-      lease = VolumeSession.acquire(MusicStreamVolume(ctx), VolumeLevels.KNOCK_SPEAKER)
       track = AudioTrack.Builder()
         .setAudioAttributes(
           AudioAttributes.Builder()
@@ -236,7 +255,6 @@ object Knock {
         try { it.stop() } catch (_: Exception) {}
         it.release()
       }
-      lease?.release()
     }
   }
 

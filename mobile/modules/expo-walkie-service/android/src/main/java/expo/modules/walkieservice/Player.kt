@@ -15,7 +15,9 @@ import android.os.SystemClock
  *
  * Player does not touch the stream volume. The caller owns the volume lease ([VolumeGuard] /
  * [VolumeSession]): it acquires it before [start] and must release it on every end path, namely
- * [onDrained] (which also follows an error), [onError], and its own call to [stop].
+ * [onDrained] (which also follows an error), [onError], and its own call to [stop]. If the lease is not
+ * [VolumeArbiter.Lease.ok], the caller must not start the Player at all: release the lease and hold the
+ * message instead (fail closed).
  */
 class Player(
   private val buffer: JitterBuffer,
