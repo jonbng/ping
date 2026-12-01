@@ -151,6 +151,17 @@ class WalkieModule : Module() {
       mapOf("msgId" to msgId)
     }
 
+    // Touch-down: make sure the press path is warm. Records nothing, sends nothing. Runs off the main thread.
+    AsyncFunction("prepareTransmitting") {
+      if (Prefs.of(ctx).config == null) return@AsyncFunction null
+      if (ContextCompat.checkSelfPermission(ctx, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) return@AsyncFunction null
+      MicPrewarm.ensure()
+      null
+      SpareTx.ensure()
+    }
+
+    AsyncFunction("cancelPrepare") { }
+
     AsyncFunction("stopTransmitting") {
       WalkieService.start(ctx, Intent(WalkieService.ACTION_TX_STOP), foreground = false)
     }
