@@ -24,6 +24,7 @@ class JitterBuffer(
   private var nextSeq = 0L
   private var ended = false
   private var primed = false
+  private var discarding = false
 
   var firstPlayedSeq: Long? = null
     private set
@@ -35,6 +36,7 @@ class JitterBuffer(
   private var dry = false
 
   @Synchronized fun push(f: AudioFrame) {
+    if (discarding) return
     if (f.seq < nextSeq || frames.containsKey(f.seq)) return // late or duplicate
     frames[f.seq] = f
     received++
@@ -81,6 +83,18 @@ class JitterBuffer(
   }
 
   @Synchronized fun isDrained(): Boolean = ended && frames.isEmpty()
+
+  /** The relay said the message is over (or the socket failed), whether or not frames are still queued. */
+  @Synchronized fun isEnded(): Boolean = ended
+
+  /**
+   * For a held message (never played here): drops what's queued and every later frame, so a long message
+   * doesn't pile up in memory while the socket stays open to its end. The audio stays in the relay's history.
+   */
+  @Synchronized fun discard() {
+    discarding = true
+    frames.clear()
+  }
 
   companion object {
     const val GAP_SKIP_FRAMES = 3
