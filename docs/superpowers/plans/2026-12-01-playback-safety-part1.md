@@ -29,7 +29,7 @@
 
 1. **Message arrives while the phone is on silent at home, at 20:00.** Expect Buzz, not Loud (ringer cap). Test in Task 1: `ringerVibrateAtHomeCapsToBuzz`.
 2. **Bluetooth earbuds paired but never confirmed, at a café.** Expect Sound ID, never Loud. Test in Task 1: `unconfirmedBtHeadphonesIsSoundId`.
-3. **00:30 on a Saturday night (weekend window), no headphones, app closed.** Expect Silent. Test in Task 1: `saturdayAfterMidnightUsesWeekendWindow` (the night belongs to Friday or Saturday, not the calendar day).
+3. **Just after midnight on a Saturday night.** The night belongs to Saturday, not the calendar day (Sunday), so the weekend window applies: with the default 01:00 start, Sun 00:30 is not sleep; with a 00:00 start it is Silent. Test in Task 1: `saturdayAfterMidnightUsesWeekendWindow`.
 4. **Sensors don't answer within 150 ms during a Doze wake.** Expect at most Sound ID. Test in Task 1: `unknownSensorsCapAtSoundId`.
 5. **The user presses volume-down during a Loud playback.** Expect Talkie not to restore its volume over theirs afterwards. Test in Task 5: `doesNotRestoreAfterUserChange`.
 
@@ -80,7 +80,7 @@ Sleep nights: a night belongs to the evening it starts on. Friday and Saturday n
   - `dndBeatsLoudOverride` → SILENT `blocker:dnd`
   - `sleepIsSilentWithoutHeadphones` (Tue 23:45) → SILENT `blocker:sleep`
   - `sleepAllowsConfirmedHeadphones` (Tue 23:45, BT_HEADPHONES) → LOUD `headphones`
-  - `saturdayAfterMidnightUsesWeekendWindow`: Sun 00:30 → SILENT. Sun 01:00 is in the window too. Mon 00:30 (Sunday night, weeknight window) → SILENT. Sat 23:45 (Saturday night, weekend window starting 01:00) → not sleep.
+  - `saturdayAfterMidnightUsesWeekendWindow`: Sun 00:30 is not sleep (the weekend window starts 01:00; the weeknight one would have said sleep). Sun 01:00 is sleep. Mon 00:30 (Sunday night, weeknight window) → SILENT. Sat 23:45 (Saturday night, weekend window starting 01:00) → not sleep.
   - `homeAwakeIsLoud` (atHome, 19:00) → LOUD `home`
   - `homeCloseToSleepIsSoundIdWhenCareful` (atHome, Tue 22:45) → SOUND_ID. The same with `bold` → LOUD.
   - `unknownPlaceIsBuzz` → BUZZ `unknown-place`. Also with `atHome = null`.
