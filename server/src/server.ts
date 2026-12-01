@@ -33,6 +33,10 @@ export interface RelayOptions {
   waitForStartMs?: number;
   /** End a message as truncated when its sender sends nothing for this long (half-open socket). Default 5000. */
   txIdleMs?: number;
+  /** After a message ends without a played ack, wait this long for a late /played before sending a missed push. Default 30000. */
+  missedGraceMs?: number;
+  /** Delivery-queue end-ack fallback (ms). Default 5000. */
+  endAckFallbackMs?: number;
   /** SQLite file for users/friends/messages. Default ":memory:". */
   dbPath?: string;
   /** Where audio files are kept. Default a fresh temp dir. */
@@ -98,24 +102,48 @@ export function startRelay(opts: RelayOptions): Relay {
   // Messages whose delivery failed before the relay knew whether they have any audio. A missed push is only
   // sent once the message turns out to be kept (a zero-frame message is discarded and must never notify).
   const missedCandidates = new Set<string>();
+  const graceTimers = new Set<ReturnType<typeof setTimeout>>();
+  const missedGraceMs = opts.missedGraceMs ?? 30_000;
   const notifyMissed = (msgId: string) => {
+    try {
+      const row = messages.get(msgId);
+      if (!row || row.endedAt === null || row.heard) return;
+      messages.markMissed(msgId);
+      const senderName = users.byId(row.from)?.name ?? store.get(msgId)?.senderName ?? row.from;
+      const count = messages.unheardFrom(row.to, row.from);
+      Promise.resolve()
+        .then(() => opts.router.notifyMissed(row.to, { from: row.from, senderName, count }))
+        .catch((e) => log(`[missed] ${msgId} FAILED ${e}`));
+    } catch (e) {
+      log(`[missed] ${msgId} FAILED ${e}`);
+    }
+  };
+  const considerMissed = (msgId: string) => {
     const row = messages.get(msgId);
-    if (!row || row.endedAt === null || row.heard) return;
-    messages.markMissed(msgId);
-    const senderName = users.byId(row.from)?.name ?? store.get(msgId)?.senderName ?? row.from;
-    const count = messages.unheardFrom(row.to, row.from);
-    Promise.resolve()
-      .then(() => opts.router.notifyMissed(row.to, { from: row.from, senderName, count }))
-      .catch((e) => log(`[missed] ${msgId} FAILED ${e}`));
+    if (!row) return;
+    if (row.endedAt === null) missedCandidates.add(msgId);
+    else notifyMissed(msgId);
   };
 
   const queue = new DeliveryQueue({
+    log,
+    endAckFallbackMs: opts.endAckFallbackMs,
     onFinished: (_receiverId, msgId, reason) => {
       if (reason === "played") return;
-      const row = messages.get(msgId);
-      if (!row) return;
-      if (row.endedAt === null) missedCandidates.add(msgId);
-      else notifyMissed(msgId);
+      if (reason === "no_ack") {
+        // The receiver was connected: give a slow player time to report /played before calling it missed.
+        const t = setTimeout(() => {
+          graceTimers.delete(t);
+          try {
+            considerMissed(msgId);
+          } catch (e) {
+            log(`[missed] ${msgId} FAILED ${e}`);
+          }
+        }, missedGraceMs);
+        graceTimers.add(t);
+        return;
+      }
+      considerMissed(msgId);
     },
     deliver: (receiverId, msgId) => {
       const m = store.get(msgId);
@@ -399,6 +427,8 @@ export function startRelay(opts: RelayOptions): Relay {
     transcriptions,
     stop() {
       clearInterval(sweeper);
+      for (const t of graceTimers) clearTimeout(t);
+      graceTimers.clear();
       server.stop(true);
     },
   };

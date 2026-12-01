@@ -500,6 +500,45 @@ describe("message history", () => {
       expect(missed).toEqual([]);
     });
 
+    const noAck = async (id: string, latePlayed: boolean) => {
+      const { base, http, missed, A, B, tA, tB } = boot(
+        { endAckFallbackMs: 40, missedGraceMs: 250 },
+        { via: "control" },
+      );
+      const marked: string[] = [];
+      const orig = relay!.messages.markMissed.bind(relay!.messages);
+      relay!.messages.markMissed = (m: string) => (marked.push(m), orig(m));
+      const tx = await open(`${base}/tx?deviceId=${A}&token=${tA}&secret=${SECRET}`);
+      tx.send(start(id, A, B));
+      tx.send(frame(0));
+      const rx = await open(`${base}/rx/${id}?deviceId=${B}&token=${tB}&secret=${SECRET}`);
+      collect(rx);
+      tx.send(JSON.stringify({ type: "end" }));
+      await Bun.sleep(120); // past the 40 ms end-ack fallback, inside the grace
+      expect(missed).toEqual([]);
+      if (latePlayed)
+        await fetch(`${http}/played`, {
+          method: "POST",
+          headers: { "x-talkie-secret": SECRET, authorization: `Bearer ${tB}`, "content-type": "application/json" },
+          body: JSON.stringify({ deviceId: B, msgId: id }),
+        });
+      await Bun.sleep(300);
+      tx.close();
+      return { missed, marked, A, B };
+    };
+
+    test("no_ack then a late /played within the grace → no missed push", async () => {
+      const r = await noAck("na1", true);
+      expect(r.missed).toEqual([]);
+      expect(r.marked).toEqual([]);
+    });
+
+    test("no_ack with no /played → exactly one missed push after the grace, marked missed", async () => {
+      const r = await noAck("na2", false);
+      expect(r.missed).toEqual([{ to: r.B, from: r.A, senderName: "A", count: 1 }]);
+      expect(r.marked).toEqual(["na2"]);
+    });
+
     test("a discarded (zero-frame) message never triggers a missed push", async () => {
       const { base, missed, A, B, tA } = boot();
       await sendMsg(base, A, B, tA, "z1", 0);

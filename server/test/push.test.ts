@@ -183,6 +183,26 @@ describe("PushRouter", () => {
     expect(reg.get("B")).toBeUndefined();
   });
 
+  test("notifyMissed rejects on an FCM 500 (status in message) but not on 404", async () => {
+    const mk = (status: number) =>
+      (async (url: string | URL) =>
+        String(url).includes("oauth2")
+          ? Response.json({ access_token: "tok", expires_in: 3600 })
+          : new Response("boom", { status })) as unknown as typeof fetch;
+    const router = (status: number, reg: Registry) =>
+      new PushRouter({
+        registry: reg,
+        fcm: new FcmSender({ serviceAccount: { client_email: "x@y", private_key: privateKey, project_id: "p" }, fetch: mk(status) }),
+        relayUrl: "wss://relay",
+      });
+    const reg = new Registry();
+    reg.upsert({ deviceId: "B", platform: "android", token: "t" });
+    await expect(router(500, reg).notifyMissed("B", { from: "A", senderName: "Alice", count: 1 })).rejects.toThrow(/500/);
+    expect(reg.get("B")).toBeDefined();
+    await router(404, reg).notifyMissed("B", { from: "A", senderName: "Alice", count: 1 });
+    expect(reg.get("B")).toBeUndefined();
+  });
+
   test("unregistered device gets via none", async () => {
     const r = new PushRouter({ registry: new Registry(), relayUrl: "wss://relay" });
     expect((await r.wake("Z", msg)).via).toBe("none");

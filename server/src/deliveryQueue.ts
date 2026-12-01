@@ -11,6 +11,7 @@ export interface DeliveryQueueOptions {
   deliver: (receiverId: string, msgId: string) => void;
   /** Called when the current message leaves the queue, with why. */
   onFinished?: (receiverId: string, msgId: string, reason: FinishReason) => void;
+  log?: (line: string) => void;
   setTimer?: (fn: () => void, ms: number) => Timer;
   clearTimer?: (h: Timer) => void;
   endAckFallbackMs?: number;
@@ -112,8 +113,13 @@ export class DeliveryQueue {
     this.currents.delete(receiverId);
     this.receiverOf.delete(cur.msgId);
     this.ended.delete(cur.msgId);
-    this.opts.onFinished?.(receiverId, cur.msgId, reason);
     this.pump(receiverId);
+    // After pump(): a throwing observer must never stall the queue or escape a timer.
+    try {
+      this.opts.onFinished?.(receiverId, cur.msgId, reason);
+    } catch (e) {
+      (this.opts.log ?? console.log)(`[queue] onFinished FAILED ${e}`);
+    }
   }
 
   private pump(receiverId: string) {
