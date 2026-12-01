@@ -139,6 +139,9 @@ class WalkieService : Service() {
     WalkieBus.emit("onIncomingTransmission", mapOf("msgId" to msgId, "from" to from, "senderName" to senderName))
     updateForeground()
     if (early == null) pipe.open()
+    // TEMP (playback-safety Task 3, Pixel check): log the gate's inputs at each wake. Task 8 replaces this
+    // with the real gate call. Off the main thread: read() blocks for up to ~150 ms.
+    Thread({ InputsReader(this, prefs).read() }, "walkie-inputs").start()
     s.player.start()
   }
 
