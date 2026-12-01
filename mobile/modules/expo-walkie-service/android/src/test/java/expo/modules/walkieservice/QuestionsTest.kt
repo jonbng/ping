@@ -53,4 +53,51 @@ class QuestionsTest {
     Prefs(store).declineHome("AA:01")
     assertTrue(Prefs(store).homeDeclined("aa:01"))
   }
+
+  @Test fun savingHomeAwayDoesNotMarkAtHome() {
+    val store = InMemoryKeyValueStore()
+    val prefs = Prefs(store)
+    prefs.setAtHomeGeofence(true, 5L) // a verdict about the old home
+    var registered: Home? = null
+    saveHomeInto(prefs, 55.0, 12.0, setOf("aa"), nowMs = 1_000L) { h, done -> registered = h; done(true) }
+    assertEquals(Home(55.0, 12.0, 100f, setOf("aa")), prefs.home)
+    assertEquals(prefs.home, registered)
+    // Only the geofence's initial trigger (or a home BSSID at wake) may say "at home".
+    assertEquals(GeofenceState(null, 1_000L), prefs.atHomeGeofenceState)
+    assertEquals(null, atHome("bb", prefs.home, prefs.atHomeGeofenceState.atHome, 0L))
+    // Registration failed: still unknown.
+    saveHomeInto(prefs, 55.0, 12.0, setOf("aa"), nowMs = 2_000L) { _, done -> done(false) }
+    assertEquals(GeofenceState(null, 2_000L), prefs.atHomeGeofenceState)
+  }
+
+  @Test fun poorFixIsRejected() {
+    assertTrue(isUsableFix(hasAccuracy = true, accuracyM = 12f))
+    assertTrue(isUsableFix(hasAccuracy = true, accuracyM = 50f))
+    assertFalse(isUsableFix(hasAccuracy = true, accuracyM = 50.1f))
+    assertFalse(isUsableFix(hasAccuracy = true, accuracyM = 900f))
+    assertFalse(isUsableFix(hasAccuracy = false, accuracyM = 0f))
+  }
+
+  @Test fun geofenceErrorsMeanUnknown() {
+    val enter = com.google.android.gms.location.Geofence.GEOFENCE_TRANSITION_ENTER
+    val exit = com.google.android.gms.location.Geofence.GEOFENCE_TRANSITION_EXIT
+    assertEquals(true, geofenceAtHome(hasError = false, transition = enter))
+    assertEquals(false, geofenceAtHome(hasError = false, transition = exit))
+    assertEquals(null, geofenceAtHome(hasError = true, transition = enter))
+    assertEquals(null, geofenceAtHome(hasError = false, transition = -1))
+  }
+
+  @Test fun btAskedOnlyWhenTheQuestionWasPosted() {
+    val prefs = Prefs(InMemoryKeyValueStore())
+    assertFalse(askBtOnce(prefs, "aa:bb") { false })
+    assertFalse(prefs.btAsked("AA:BB"))
+    assertTrue(askBtOnce(prefs, "aa:bb") { true })
+    assertTrue(prefs.btAsked("AA:BB"))
+    var posted = false
+    assertFalse(askBtOnce(prefs, "aa:bb") { posted = true; true })
+    assertFalse(posted)
+    prefs.setBtKind("CC", BtKind.CAR)
+    assertFalse(askBtOnce(prefs, "cc") { posted = true; true })
+    assertFalse(posted)
+  }
 }

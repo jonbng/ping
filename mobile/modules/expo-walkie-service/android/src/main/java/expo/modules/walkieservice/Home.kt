@@ -34,11 +34,11 @@ object HomeSetup {
   private const val FIX_TIMEOUT_MS = 8_000L // fits inside a receiver's goAsync() window
 
   /** One high-accuracy fix plus the current BSSID → Prefs.home, then the geofence. [done] gets false
-   *  without location permission or a fix. Never throws. */
+   *  without fine location or a good enough fix (nothing is saved: the caller asks again later). Never throws. */
   fun markHomeHere(ctx: Context, done: (Boolean) -> Unit) {
-    currentLocation(ctx, Priority.PRIORITY_HIGH_ACCURACY) { loc ->
+    currentLocation(ctx) { loc ->
       if (loc == null) {
-        WalkieLog.i("home", "mark home: no location fix")
+        WalkieLog.i("home", "mark home: no usable location fix")
         done(false)
       } else {
         saveHome(ctx, loc.latitude, loc.longitude, setOfNotNull(currentBssid(ctx)))
@@ -47,26 +47,28 @@ object HomeSetup {
     }
   }
 
-  /** Saves home (merged with the old one if it's the same place), marks us inside it, registers the geofence. */
+  /** Saves home (merged with the old one if it's the same place) and registers the geofence. It never says
+   *  "at home" itself: that comes from the geofence's initial trigger or a home BSSID at wake. */
   fun saveHome(ctx: Context, lat: Double, lon: Double, bssids: Set<String>) {
     val prefs = Prefs.of(ctx)
-    val home = mergeHome(prefs.home, lat, lon, bssids)
-    prefs.home = home
-    if (prefs.home == null) return // rejected as invalid (logged by Prefs)
-    prefs.setAtHomeGeofence(true, System.currentTimeMillis())
-    WalkieLog.i("home", "home saved: ${home.bssids.size} Wi-Fi access point(s), radius ${home.radiusM} m")
-    registerGeofence(ctx, home)
+    saveHomeInto(prefs, lat, lon, bssids, System.currentTimeMillis()) { home, done -> registerGeofence(ctx, home, done) }
+    prefs.home?.let { WalkieLog.i("home", "home saved: ${it.bssids.size} Wi-Fi access point(s), radius ${it.radiusM} m") }
   }
 
-  /** After boot, an app update or app open: Play services forgets geofences on reboot. */
+  /** After boot, an app update or app open: Play services forgets geofences on reboot. A failure leaves the
+   *  geofence verdict unknown. */
   fun reregister(ctx: Context) {
-    Prefs.of(ctx).home?.let { registerGeofence(ctx, it) }
+    val prefs = Prefs.of(ctx)
+    val home = prefs.home ?: return
+    registerGeofence(ctx, home) { ok -> if (!ok) prefs.setAtHomeGeofence(null, System.currentTimeMillis()) }
   }
 
+  /** [done] gets true once Play services accepted the geofence; its initial trigger then reports in/out. */
   @SuppressLint("MissingPermission")
-  private fun registerGeofence(ctx: Context, home: Home) {
+  private fun registerGeofence(ctx: Context, home: Home, done: (Boolean) -> Unit) {
     if (!granted(ctx, Manifest.permission.ACCESS_FINE_LOCATION)) {
       WalkieLog.i("home", "no fine location: geofence not registered")
+      done(false)
       return
     }
     try {
@@ -81,10 +83,11 @@ object HomeSetup {
         .addGeofence(fence)
         .build()
       LocationServices.getGeofencingClient(ctx).addGeofences(req, geofenceIntent(ctx))
-        .addOnSuccessListener { WalkieLog.i("home", "geofence registered") }
-        .addOnFailureListener { WalkieLog.i("home", "geofence failed: ${it.message}") }
+        .addOnSuccessListener { WalkieLog.i("home", "geofence registered"); done(true) }
+        .addOnFailureListener { WalkieLog.i("home", "geofence failed: ${it.message}"); done(false) }
     } catch (e: Exception) {
       WalkieLog.i("home", "geofence failed: ${e.message}")
+      done(false)
     }
   }
 
@@ -94,17 +97,27 @@ object HomeSetup {
     PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE,
   )
 
-  /** One current-location fix (at most [FIX_TIMEOUT_MS]); null without permission, on failure or timeout. */
+  /** One high-accuracy fix (at most [FIX_TIMEOUT_MS]), good to [MAX_FIX_ACCURACY_M]. null without fine
+   *  location, on failure, timeout or a poor fix. */
   @SuppressLint("MissingPermission")
-  fun currentLocation(ctx: Context, priority: Int, done: (Location?) -> Unit) {
-    if (!granted(ctx, Manifest.permission.ACCESS_FINE_LOCATION) && !granted(ctx, Manifest.permission.ACCESS_COARSE_LOCATION)) {
+  fun currentLocation(ctx: Context, done: (Location?) -> Unit) {
+    if (!granted(ctx, Manifest.permission.ACCESS_FINE_LOCATION)) {
       done(null)
       return
     }
     try {
-      val req = CurrentLocationRequest.Builder().setPriority(priority).setDurationMillis(FIX_TIMEOUT_MS).build()
+      val req = CurrentLocationRequest.Builder()
+        .setPriority(Priority.PRIORITY_HIGH_ACCURACY)
+        .setDurationMillis(FIX_TIMEOUT_MS)
+        .build()
       LocationServices.getFusedLocationProviderClient(ctx).getCurrentLocation(req, null)
-        .addOnCompleteListener { t -> done(if (t.isSuccessful) t.result else null) }
+        .addOnCompleteListener { t ->
+          val loc = if (t.isSuccessful) t.result else null
+          if (loc != null && !isUsableFix(loc.hasAccuracy(), loc.accuracy)) {
+            WalkieLog.i("home", "location fix too coarse (${if (loc.hasAccuracy()) "${loc.accuracy} m" else "no accuracy"})")
+            done(null)
+          } else done(loc)
+        }
     } catch (e: Exception) {
       WalkieLog.i("home", "location failed: ${e.message}")
       done(null)
@@ -118,17 +131,11 @@ class GeofenceReceiver : BroadcastReceiver() {
   override fun onReceive(ctx: Context, intent: Intent) {
     WalkieLog.init(ctx)
     val ev = GeofencingEvent.fromIntent(intent) ?: return
-    if (ev.hasError()) {
-      WalkieLog.i("home", "geofence error ${ev.errorCode}")
-      return
-    }
-    val inside = when (ev.geofenceTransition) {
-      Geofence.GEOFENCE_TRANSITION_ENTER -> true
-      Geofence.GEOFENCE_TRANSITION_EXIT -> false
-      else -> return
-    }
+    // Errors (GEOFENCE_NOT_AVAILABLE: location turned off, the fence is gone) make the verdict unknown.
+    if (ev.hasError()) WalkieLog.i("home", "geofence error ${ev.errorCode}")
+    val inside = geofenceAtHome(ev.hasError(), ev.geofenceTransition)
     Prefs.of(ctx).setAtHomeGeofence(inside, System.currentTimeMillis())
-    WalkieLog.i("home", "geofence: ${if (inside) "entered" else "left"} home")
+    WalkieLog.i("home", "geofence: ${when (inside) { true -> "entered"; false -> "left"; null -> "unknown" }} home")
   }
 }
 
@@ -175,7 +182,7 @@ class NightCheckReceiver : BroadcastReceiver() {
     WalkieLog.i("home", "night check: same Wi-Fi on $nights night(s)")
     if (!shouldAskHome(prefs.home, nights, prefs.homeDeclined(bssid))) return
     val pending = goAsync()
-    HomeSetup.currentLocation(ctx, Priority.PRIORITY_BALANCED_POWER_ACCURACY) { loc ->
+    HomeSetup.currentLocation(ctx) { loc ->
       try { Questions.askHome(ctx, bssid, loc?.latitude, loc?.longitude) } finally { pending.finish() }
     }
   }
@@ -199,6 +206,30 @@ class BootReceiver : BroadcastReceiver() {
 // ---------- Pure helpers (tested) ----------
 
 private const val SAME_HOME_M = 200.0
+const val MAX_FIX_ACCURACY_M = 50f
+
+/** Saves the merged home and clears any old geofence verdict, then registers; a failed registration leaves
+ *  it unknown. Never writes "at home". */
+internal fun saveHomeInto(
+  prefs: Prefs, lat: Double, lon: Double, bssids: Set<String>, nowMs: Long,
+  register: (Home, (Boolean) -> Unit) -> Unit,
+) {
+  prefs.home = mergeHome(prefs.home, lat, lon, bssids)
+  val home = prefs.home ?: return // rejected as invalid (logged by Prefs)
+  prefs.setAtHomeGeofence(null, nowMs)
+  register(home) { ok -> if (!ok) prefs.setAtHomeGeofence(null, nowMs) }
+}
+
+/** A fix is good enough for a 100 m home only with a known accuracy of at most 50 m. */
+fun isUsableFix(hasAccuracy: Boolean, accuracyM: Float): Boolean = hasAccuracy && accuracyM <= MAX_FIX_ACCURACY_M
+
+/** A geofence event's verdict: enter → true, exit → false, an error or anything else → unknown (null). */
+fun geofenceAtHome(hasError: Boolean, transition: Int): Boolean? = when {
+  hasError -> null
+  transition == Geofence.GEOFENCE_TRANSITION_ENTER -> true
+  transition == Geofence.GEOFENCE_TRANSITION_EXIT -> false
+  else -> null
+}
 
 /** Marking home again near the old one adds the new access points; far away, it replaces home. */
 fun mergeHome(old: Home?, lat: Double, lon: Double, bssids: Set<String>): Home =

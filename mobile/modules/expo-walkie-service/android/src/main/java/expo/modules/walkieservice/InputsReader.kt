@@ -1,6 +1,7 @@
 package expo.modules.walkieservice
 
 import android.annotation.SuppressLint
+import android.app.KeyguardManager
 import android.app.NotificationManager
 import android.bluetooth.BluetoothManager
 import android.content.Context
@@ -8,9 +9,11 @@ import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
+import android.media.AudioAttributes
 import android.media.AudioDeviceInfo
 import android.media.AudioManager
 import android.net.wifi.WifiManager
+import android.os.Build
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.PowerManager
@@ -41,9 +44,13 @@ class InputsReader(ctx: Context, private val prefs: Prefs) {
     val mediaZero = safeRead("mediaVolume", quiet = true) { am.getStreamVolume(AudioManager.STREAM_MUSIC) == 0 }
     var routeDetail = ""
     val route = safeRead("route", quiet = Route.BT_UNKNOWN) {
-      val outs = am.getDevices(AudioManager.GET_DEVICES_OUTPUTS).toList()
-      routeDetail = outs.joinToString(",") { "${it.type}" + if (it.type in BT_TYPES) "@${it.address}" else "" }
-      currentRoute(outs.map { it.type to it.address })
+      val forMedia = if (Build.VERSION.SDK_INT >= 33) safeRead("mediaRoute", quiet = null) {
+        am.getAudioDevicesForAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).build())
+      } else null
+      val outs = mediaDevices(forMedia, am.getDevices(AudioManager.GET_DEVICES_OUTPUTS).toList())
+      routeDetail = (if (forMedia.isNullOrEmpty()) "all:" else "media:") +
+        outs.joinToString(",") { "${it.type}" + if (it.type in BT_TYPES) "@${it.address}" else "" }
+      routeFor(outs.map(::outDev))
     }
     val bssid = safeRead("bssid", quiet = null) { currentBssid(ctx) }
     val home = prefs.home
@@ -51,7 +58,9 @@ class InputsReader(ctx: Context, private val prefs: Prefs) {
     val nowMs = System.currentTimeMillis()
     val atHome = atHome(bssid, home, geo.atHome, nowMs - geo.atMs)
     val interactive = safeRead("interactive", quiet = false) { ctx.getSystemService(PowerManager::class.java).isInteractive }
-    val appVisible = AppVisibility.foreground && interactive
+    val locked = safeRead("keyguard", quiet = true) { ctx.getSystemService(KeyguardManager::class.java).isKeyguardLocked }
+    val focused = AppVisibility.hasFocus()
+    val appVisible = isAppVisible(AppVisibility.foreground, focused, interactive, locked)
 
     val budget = SENSOR_BUDGET_MS - (SystemClock.elapsedRealtime() - t0)
     val s = sensors?.finish(budget) ?: SensorValues(null, null, null, null)
@@ -86,22 +95,17 @@ class InputsReader(ctx: Context, private val prefs: Prefs) {
       "read in ${ms}ms: dnd=$dnd call=$inCall otherRec=$otherRec ringer=$ringer mediaZero=$mediaZero " +
         "z=${s.z} prox=${s.proximity} near=${s.proximityNear} lux=${s.lux} faceDown=$faceDown pocket=$inPocket " +
         "route=$route [$routeDetail] bssid=$bssidTag geofence=${geo.atHome}@${(nowMs - geo.atMs) / 1000}s " +
-        "atHome=$atHome fg=${AppVisibility.foreground} interactive=$interactive appVisible=$appVisible " +
+        "atHome=$atHome fg=${AppVisibility.foreground} focus=$focused interactive=$interactive locked=$locked " +
+        "appVisible=$appVisible " +
         "override=${inputs.override} bold=${inputs.bold}",
     )
     return inputs
   }
 
-  /** The route media would play through. Wired wins; several Bluetooth outputs → the safest of them. */
-  private fun currentRoute(outs: List<Pair<Int, String?>>): Route {
-    val types = outs.map { it.first }
-    if (types.any { it in WIRED_TYPES }) return Route.WIRED
-    val bt = outs.filter { it.first in BT_TYPES }
-    if (bt.isEmpty()) return routeFor(types, null, null)
-    return safestRoute(bt.map { (type, addr) ->
-      val a = addr?.takeIf { it.isNotBlank() }?.let(::normBtAddress)
-      routeFor(listOf(type), a, a?.let(prefs::btKind), a != null && guessFromClass(a))
-    })
+  private fun outDev(d: AudioDeviceInfo): OutDev {
+    if (d.type !in BT_TYPES) return OutDev(d.type)
+    val a = safeRead("btAddress", quiet = null) { d.address }?.takeIf { it.isNotBlank() }?.let(::normBtAddress)
+    return OutDev(d.type, a, a?.let(prefs::btKind), a != null && guessFromClass(a))
   }
 
   @SuppressLint("MissingPermission")
@@ -126,49 +130,65 @@ fun currentBssid(ctx: Context): String? =
 internal data class SensorValues(val z: Float?, val proximity: Float?, val proximityNear: Boolean?, val lux: Float?)
 
 /** One sample each from the accelerometer, proximity and light sensors, registered together. */
-internal class SensorSample private constructor(
-  private val sm: SensorManager,
-  private val accel: Sensor?,
-  private val prox: Sensor?,
-  private val light: Sensor?,
-) : SensorEventListener {
-  private val latch = CountDownLatch(listOfNotNull(accel, prox, light).size)
+internal class SensorSample private constructor(private val sm: SensorManager) : SensorEventListener {
+  // One count per sensor: counted down by its first usable sample, or at once if it's missing or won't register.
+  private val latch = CountDownLatch(3)
+  @Volatile private var registeredNs = Long.MAX_VALUE
+  @Volatile private var proxMaxRange = 0f
   @Volatile private var z: Float? = null
   @Volatile private var proximity: Float? = null
   @Volatile private var lux: Float? = null
 
   override fun onSensorChanged(e: SensorEvent) {
-    when (e.sensor.type) {
-      Sensor.TYPE_ACCELEROMETER -> if (z == null) { z = e.values[2]; latch.countDown() }
-      Sensor.TYPE_PROXIMITY -> if (proximity == null) { proximity = e.values[0]; latch.countDown() }
-      Sensor.TYPE_LIGHT -> if (lux == null) { lux = e.values[0]; latch.countDown() }
+    if (!acceptSample(e.sensor.type, e.timestamp, registeredNs)) return
+    synchronized(this) {
+      when (e.sensor.type) {
+        Sensor.TYPE_ACCELEROMETER -> if (z == null) { z = e.values[2]; latch.countDown() }
+        Sensor.TYPE_PROXIMITY -> if (proximity == null) { proximity = e.values[0]; latch.countDown() }
+        Sensor.TYPE_LIGHT -> if (lux == null) { lux = e.values[0]; latch.countDown() }
+      }
     }
   }
 
   override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}
 
+  private fun register(type: Int, h: Handler) {
+    val ok = try {
+      val sensor = sm.getDefaultSensor(type)
+      if (type == Sensor.TYPE_PROXIMITY) sensor?.let { proxMaxRange = it.maximumRange }
+      // GAME: fast enough for one sample, and no HIGH_SAMPLING_RATE_SENSORS permission needed.
+      sensor != null && sm.registerListener(this, sensor, SensorManager.SENSOR_DELAY_GAME, h)
+    } catch (e: Exception) {
+      WalkieLog.i("inputs", "sensor $type register failed: ${e.message}")
+      false
+    }
+    if (!ok) latch.countDown()
+  }
+
   /** Waits at most [budgetMs] for the samples still missing, then unregisters. Missing ones stay null. */
   fun finish(budgetMs: Long): SensorValues {
     try { latch.await(budgetMs.coerceAtLeast(0), TimeUnit.MILLISECONDS) } catch (_: InterruptedException) {}
-    try { sm.unregisterListener(this) } catch (_: Exception) {}
+    unregister()
     val p = proximity
-    return SensorValues(z, p, p?.let { isNear(it, prox?.maximumRange ?: 0f) }, lux)
+    return SensorValues(z, p, p?.let { isNear(it, proxMaxRange) }, lux)
+  }
+
+  private fun unregister() {
+    try { sm.unregisterListener(this) } catch (_: Exception) {}
   }
 
   companion object {
     private val thread by lazy { HandlerThread("walkie-sensors").apply { start() } }
 
     fun start(ctx: Context): SensorSample {
-      val sm = ctx.getSystemService(SensorManager::class.java)
-      val s = SensorSample(
-        sm,
-        sm.getDefaultSensor(Sensor.TYPE_ACCELEROMETER),
-        sm.getDefaultSensor(Sensor.TYPE_PROXIMITY),
-        sm.getDefaultSensor(Sensor.TYPE_LIGHT),
-      )
-      val h = Handler(thread.looper)
-      listOfNotNull(s.accel, s.prox, s.light).forEach {
-        sm.registerListener(s, it, SensorManager.SENSOR_DELAY_FASTEST, h)
+      val s = SensorSample(ctx.getSystemService(SensorManager::class.java))
+      try {
+        val h = Handler(thread.looper)
+        s.registeredNs = SystemClock.elapsedRealtimeNanos()
+        for (type in listOf(Sensor.TYPE_ACCELEROMETER, Sensor.TYPE_PROXIMITY, Sensor.TYPE_LIGHT)) s.register(type, h)
+      } catch (e: Exception) {
+        s.unregister()
+        throw e
       }
       return s
     }
@@ -188,11 +208,29 @@ internal val WIRED_TYPES = setOf(
   AudioDeviceInfo.TYPE_USB_HEADSET,
 )
 
-/** Bluetooth media outputs. A BLE speaker is Bluetooth too: it must never read as the phone's own speaker. */
+/** Bluetooth outputs (SCO included: same device, same kind). A BLE speaker is Bluetooth too. */
 internal val BT_TYPES = setOf(
   AudioDeviceInfo.TYPE_BLUETOOTH_A2DP,
+  AudioDeviceInfo.TYPE_BLUETOOTH_SCO,
   AudioDeviceInfo.TYPE_BLE_HEADSET,
   AudioDeviceInfo.TYPE_BLE_SPEAKER,
+)
+
+/** The phone's own outputs. Only these together make the SPEAKER route. */
+internal val BUILTIN_TYPES = setOf(
+  AudioDeviceInfo.TYPE_BUILTIN_EARPIECE,
+  AudioDeviceInfo.TYPE_BUILTIN_SPEAKER,
+  AudioDeviceInfo.TYPE_BUILTIN_SPEAKER_SAFE,
+  AudioDeviceInfo.TYPE_TELEPHONY,
+  AudioDeviceInfo.TYPE_REMOTE_SUBMIX,
+)
+
+/** One output device. [address], [kind] and [guessedHeadphones] matter only for Bluetooth types. */
+internal data class OutDev(
+  val type: Int,
+  val address: String? = null,
+  val kind: BtKind? = null,
+  val guessedHeadphones: Boolean = false,
 )
 
 /** Gravity mostly along −z: the screen faces the table. */
@@ -203,23 +241,35 @@ internal fun isNear(distanceCm: Float, maxRange: Float): Boolean = distanceCm < 
 /** Near, and dark (or no light reading). */
 internal fun isInPocket(proximityNear: Boolean, lux: Float?): Boolean = proximityNear && (lux == null || lux < DARK_LUX)
 
-/** Wired/USB headsets → WIRED. A Bluetooth output → the confirmed kind's route; unconfirmed → at most
- *  BT_HEADPHONES_UNCONFIRMED (if the class guess says headphones), else BT_UNKNOWN. Nothing else → SPEAKER. */
-internal fun routeFor(types: List<Int>, btAddress: String?, kind: BtKind?, guessedHeadphones: Boolean = false): Route {
-  if (types.any { it in WIRED_TYPES }) return Route.WIRED
-  if (types.none { it in BT_TYPES }) return Route.SPEAKER
-  return when (kind) {
+/** The route of one output: wired/USB headsets → WIRED; Bluetooth → the confirmed kind's route, or at most
+ *  BT_HEADPHONES_UNCONFIRMED (class guess says headphones) else BT_UNKNOWN; built-in → null (the phone itself);
+ *  anything else (USB/HDMI/dock/line out, hearing aid, broadcast, unknown types) → BT_UNKNOWN. */
+internal fun deviceRoute(d: OutDev): Route? = when (d.type) {
+  in WIRED_TYPES -> Route.WIRED
+  in BUILTIN_TYPES -> null
+  in BT_TYPES -> when (d.kind) {
     BtKind.HEADPHONES -> Route.BT_HEADPHONES
     BtKind.CAR -> Route.BT_CAR
     BtKind.SPEAKER -> Route.BT_SPEAKER
-    null -> if (btAddress != null && guessedHeadphones) Route.BT_HEADPHONES_UNCONFIRMED else Route.BT_UNKNOWN
+    null -> if (d.address != null && d.guessedHeadphones) Route.BT_HEADPHONES_UNCONFIRMED else Route.BT_UNKNOWN
   }
+  else -> Route.BT_UNKNOWN
 }
+
+/** SPEAKER only when every output is built in. Otherwise we can't be sure which output plays, so the safest
+ *  non-built-in route wins (wired does not beat a Bluetooth speaker next to it). */
+internal fun routeFor(outputs: List<OutDev>): Route {
+  val routes = outputs.mapNotNull(::deviceRoute)
+  return if (routes.isEmpty()) Route.SPEAKER else safestRoute(routes)
+}
+
+/** API 33+: the devices media actually routes to; fall back to every output when that's unknown. */
+internal fun <T> mediaDevices(forMedia: List<T>?, all: List<T>): List<T> = if (forMedia.isNullOrEmpty()) all else forMedia
 
 /** Several Bluetooth outputs and no way to know which one plays: take the one that allows the least sound. */
 internal fun safestRoute(routes: List<Route>): Route = routes.minBy {
   when (it) {
-    Route.BT_SPEAKER, Route.BT_UNKNOWN -> 0
+    Route.SPEAKER, Route.BT_SPEAKER, Route.BT_UNKNOWN -> 0
     Route.BT_HEADPHONES_UNCONFIRMED -> 1
     Route.BT_CAR -> 2 // Loud on Bold
     else -> 3
@@ -228,7 +278,8 @@ internal fun safestRoute(routes: List<Route>): Route = routes.minBy {
 
 /** A home BSSID → true. Otherwise the geofence verdict if younger than 6 h. Otherwise unknown. */
 internal fun atHome(bssid: String?, home: Home?, geofence: Boolean?, geofenceAgeMs: Long): Boolean? {
-  if (bssid != null && home != null && Prefs.normBssid(bssid) in home.bssids.map(Prefs::normBssid)) return true
+  if (home == null) return null
+  if (bssid != null && Prefs.normBssid(bssid) in home.bssids.map(Prefs::normBssid)) return true
   if (geofence != null && geofenceAgeMs in 0 until GEOFENCE_FRESH_MS) return geofence
   return null
 }
@@ -251,6 +302,15 @@ internal fun isInCall(mode: Int): Boolean = mode != AudioManager.MODE_NORMAL && 
   mode != AudioManager.MODE_CURRENT
 
 internal fun otherRecording(activeSessionIds: List<Int>, own: Set<Int>): Boolean = activeSessionIds.any { it !in own }
+
+/** Accelerometer samples from before registration are stale (a cached value from earlier); proximity and
+ *  light report on change, so their first (cached) value is the current one. */
+internal fun acceptSample(type: Int, eventNs: Long, registeredNs: Long): Boolean =
+  type != Sensor.TYPE_ACCELEROMETER || eventNs >= registeredNs
+
+/** "Talkie open on screen" (spec §6.2): resumed, focused, screen on and unlocked. */
+internal fun isAppVisible(resumed: Boolean, focused: Boolean, interactive: Boolean, keyguardLocked: Boolean): Boolean =
+  resumed && focused && interactive && !keyguardLocked
 
 /** Runs a system read; if it throws, logs and returns [quiet], the value that yields the quieter level. */
 internal inline fun <T> safeRead(name: String, quiet: T, block: () -> T): T = try {
