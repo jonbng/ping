@@ -12,6 +12,7 @@ import * as Walkie from "../../modules/expo-walkie-service/src";
 import { createApi } from "../api/client";
 import { connectEvents } from "../api/events";
 import { httpBase, RELAY_URL, SECRET } from "../config";
+import { clearPendingFocus } from "./deeplink";
 import { clearIdentity } from "./identity";
 import { useStore } from "./store";
 
@@ -32,6 +33,7 @@ export function stopWarmMode(): void {
 
 /** Back to a fresh, signed-out store (the relay no longer knows our token). */
 export function resetToOnboarding(): void {
+  clearPendingFocus();
   useStore.getState().setFriends([]);
   useStore.setState({ me: null, threads: {}, focusedId: null, mode: "name" });
 }

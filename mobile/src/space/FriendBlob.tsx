@@ -15,6 +15,7 @@ import { Blob } from "../blob/Blob";
 import type { Avatar } from "../blob/catalog";
 import type { Hold } from "../talk/hold";
 import type { Spot } from "./layout";
+import { UnheardDrop } from "./UnheardDrop";
 
 export const MOVE = { duration: 600, easing: Easing.bezier(0.22, 1, 0.36, 1) };
 const FADE = { duration: 350, easing: Easing.bezier(0.22, 1, 0.36, 1) };
@@ -42,6 +43,8 @@ type Props = {
   hold?: Hold;
   level?: SharedValue<number>;
   squeeze?: SharedValue<number>;
+  /** Messages from them you haven't heard: the droplet circles the blob. */
+  unheard?: boolean;
 };
 
 export function FriendBlob(p: Props) {
@@ -153,6 +156,17 @@ export function FriendBlob(p: Props) {
           </Pressable>
         )}
       </Animated.View>
+      {p.unheard !== undefined ? (
+        <UnheardDrop
+          visible={p.unheard && !!spot}
+          color={p.avatar.color}
+          x={x}
+          y={y}
+          size={size}
+          shown={shown}
+          z={p.z}
+        />
+      ) : null}
       {p.name ? (
         <Animated.View pointerEvents="none" style={[styles.name, { zIndex: p.z }, nameStyle]}>
           <Text style={styles.nameText} numberOfLines={1}>

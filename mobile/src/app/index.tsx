@@ -9,6 +9,7 @@ import { hideStatus, showStatus, StatusPill } from "../space/StatusPill";
 import { boot } from "../state/boot";
 import { clearIdentity, loadIdentity } from "../state/identity";
 import { isRetryableBootError } from "../state/retry";
+import { focusLinksReady } from "../state/deeplink";
 import { api, setApiToken, startSession, stopWarmMode } from "../state/session";
 import { useStore } from "../state/store";
 
@@ -54,6 +55,8 @@ export default function Index() {
           useStore.getState().setMode("name");
         }
         setBooted(true);
+        // A missed-message link that arrived during boot opens that friend now (or once they load).
+        focusLinksReady();
       } catch (e) {
         if (!live) return;
         if (isRetryableBootError(e)) {

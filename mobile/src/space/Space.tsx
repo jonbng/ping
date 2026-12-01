@@ -1,7 +1,7 @@
 // The one screen (spec §5.2). Every state is a layout of the same blobs; nothing navigates.
 import { router, useFocusEffect } from "expo-router";
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { BackHandler, Keyboard, Pressable, StyleSheet, Text, useWindowDimensions, View } from "react-native";
+import { AppState, BackHandler, Keyboard, Pressable, StyleSheet, Text, useWindowDimensions, View } from "react-native";
 import Animated, {
   Easing,
   useAnimatedKeyboard,
@@ -27,6 +27,8 @@ import { MeCard } from "./MeCard";
 import { NameStep } from "./NameStep";
 import { requestPermissions } from "./permissions";
 import { showStatus } from "./StatusPill";
+import { Thread } from "./Thread";
+import { stopReplay } from "../talk/replay";
 import { openFriend, useTalk, useTalkEvents } from "../talk/useTalk";
 import { levelFor, squeezeFor } from "../talk/values";
 import type { Friend } from "../api/client";
@@ -46,6 +48,9 @@ const RESTART_PILL = "something went wrong — restart Talkie to talk";
 const RESTART_PILL_MS = 4000;
 /** Clearance kept between a focused input and the top of the soft keyboard. */
 const KEYBOARD_GAP = 16;
+/** The thread's band in the 320 × 660 design space: under the focused blob, above the bottom row. */
+const THREAD_TOP = 236;
+const THREAD_BOTTOM = 660 - 92;
 /** Modes that settle back into the field on back / tapping empty space. */
 const AWAY: readonly Mode[] = ["focus", "me", "edit", "add"];
 
@@ -90,6 +95,7 @@ function TalkBlob(p: {
       onPress={() => openFriend(id)}
       level={levelFor(id)}
       squeeze={squeezeFor(id)}
+      unheard={p.friend.unheard > 0}
     />
   );
 }
@@ -112,6 +118,20 @@ export function Space() {
   const [gate] = useState(() => createBusyGate(setBusy));
   const making = mode === "make" || mode === "edit";
   useTalkEvents();
+
+  // The thread keeps showing the last focused friend while it fades out.
+  const [threadId, setThreadId] = useState(focusedId);
+  if (focusedId && focusedId !== threadId) setThreadId(focusedId);
+  const threadFriend = friends.find((f) => f.id === threadId);
+
+  // A replay stops when focus changes (another friend, or leaving focus) and when the app leaves the foreground.
+  useEffect(() => () => stopReplay(), [focusedId, mode]);
+  useEffect(() => {
+    const sub = AppState.addEventListener("change", (st) => {
+      if (st !== "active") stopReplay();
+    });
+    return () => sub.remove();
+  }, []);
 
   // 380 ms wobble as feedback for each pick (the blob's `level`: wobble above 0.02).
   const level = useSharedValue(0);
@@ -331,6 +351,17 @@ export function Space() {
           delayLongPress={600}
           level={level}
         />
+
+        {threadFriend ? (
+          <Thread
+            key={threadFriend.id}
+            friend={threadFriend}
+            visible={mode === "focus" && focusedId === threadFriend.id}
+            top={y(THREAD_TOP)}
+            height={(THREAD_BOTTOM - THREAD_TOP) * sy}
+            onBackground={onBackground}
+          />
+        ) : null}
 
         <FadeIn
           visible={mode === "field" && friends.length === 0 && !!me}

@@ -67,6 +67,11 @@ const watch = createLevelWatch({
   },
 });
 
+/** A raw voice level for this blob through the live path (mapping + stale decay); replay uses it too. */
+export function showVoiceLevel(userId: string, raw: number): void {
+  watch.level(userId, raw);
+}
+
 const warn = (what: string) => (e: unknown) => console.warn(what, e);
 
 function nameOf(id: string): string {
