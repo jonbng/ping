@@ -6,7 +6,8 @@ export type ServerEvent =
   | { type: "transcript"; msgId: string; status: "done" | "failed" | "none"; text?: string }
   | { type: "friend"; friend: FriendSummary }
   | { type: "profile"; user: PublicUser }
-  | { type: "heard"; msgId: string; from: string };
+  | { type: "heard"; msgId: string; from: string }
+  | { type: "held"; msgId: string; from: string; to: string };
 
 export class EventHub {
   private subs = new Map<string, Set<(e: ServerEvent) => void>>();

@@ -539,11 +539,127 @@ describe("message history", () => {
       expect(r.marked).toEqual(["na2"]);
     });
 
+    // Receiver connects, the message ends, the phone holds it and posts /held (or not).
+    const heldFlow = async (id: string, opts: { held?: "before_fallback" | "after_fallback"; playedAfter?: boolean }) => {
+      const b = boot({ endAckFallbackMs: 40, missedGraceMs: 250, log: () => {} }, { via: "control" });
+      const { base, http, A, B, tA, tB } = b;
+      const evA = await evsM(base, tA);
+      const evB = await evsM(base, tB);
+      const tx = await open(`${base}/tx?deviceId=${A}&token=${tA}&secret=${SECRET}`);
+      tx.send(start(id, A, B));
+      tx.send(frame(0));
+      const rx = await open(`${base}/rx/${id}?deviceId=${B}&token=${tB}&secret=${SECRET}`);
+      collect(rx);
+      tx.send(JSON.stringify({ type: "end" }));
+      await Bun.sleep(opts.held === "after_fallback" ? 120 : 20);
+      const post = (path: string, token: string, body: unknown) =>
+        fetch(`${http}${path}`, {
+          method: "POST",
+          headers: { "x-talkie-secret": SECRET, authorization: `Bearer ${token}`, "content-type": "application/json" },
+          body: JSON.stringify(body),
+        });
+      if (opts.held) expect((await post("/held", tB, { deviceId: B, msgId: id })).status).toBe(204);
+      if (opts.playedAfter) expect((await post("/played", tB, { deviceId: B, msgId: id })).status).toBe(204);
+      await Bun.sleep(350); // past fallback + grace
+      const unheard = ((await (await fetch(`${http}/friends`, { headers: { "x-talkie-secret": SECRET, authorization: `Bearer ${tB}` } })).json()) as any[])[0].unheard;
+      tx.close();
+      evA.ws.close();
+      evB.ws.close();
+      return { ...b, post, unheard, evA: evA.got, evB: evB.got };
+    };
+    const evsM = async (base: string, token: string) => {
+      const got: any[] = [];
+      const ws = new WebSocket(`${base}/events?token=${token}&secret=${SECRET}`);
+      ws.onmessage = (e) => got.push(JSON.parse(String(e.data)));
+      await new Promise((r) => (ws.onopen = r));
+      return { got, ws };
+    };
+
+    test("/held sends no missed push and leaves the message unheard", async () => {
+      const r = await heldFlow("hd1", { held: "before_fallback" });
+      expect(r.missed).toEqual([]);
+      expect(r.unheard).toBe(1);
+      expect(relay!.messages.get("hd1")?.heard).toBe(false);
+      expect(relay!.queue.current(r.B)).toBeUndefined();
+    });
+
+    test("/held after the end-ack fallback still cancels the pending missed push", async () => {
+      const r = await heldFlow("hd2", { held: "after_fallback" });
+      expect(r.missed).toEqual([]);
+      expect(r.unheard).toBe(1);
+    });
+
+    test("/held emits a held event to sender and receiver", async () => {
+      const r = await heldFlow("hd3", { held: "before_fallback" });
+      const ev = { type: "held", msgId: "hd3", from: r.A, to: r.B };
+      expect(r.evA.filter((e) => e.type === "held")).toEqual([ev]);
+      expect(r.evB.filter((e) => e.type === "held")).toEqual([ev]);
+    });
+
+    test("/played after /held still marks the message heard", async () => {
+      const r = await heldFlow("hd4", { held: "before_fallback", playedAfter: true });
+      expect(r.unheard).toBe(0);
+      expect(r.missed).toEqual([]);
+      expect(r.evB.filter((e) => e.type === "heard")).toEqual([{ type: "heard", msgId: "hd4", from: r.A }]);
+    });
+
+    test("/held from another user is 403; bad body is 400; unknown message is a no-op 204", async () => {
+      const r = await heldFlow("hd5", {});
+      expect((await r.post("/held", r.tA, { deviceId: r.B, msgId: "hd5" })).status).toBe(403);
+      expect((await r.post("/held", r.tB, { deviceId: r.B })).status).toBe(400);
+      expect((await r.post("/held", r.tB, { deviceId: r.B, msgId: "nope" })).status).toBe(204);
+      // The sender can't hold its own message: no-op, no event, still unheard.
+      expect((await r.post("/held", r.tA, { deviceId: r.A, msgId: "hd5" })).status).toBe(204);
+      expect(relay!.messages.get("hd5")?.heard).toBe(false);
+    });
+
     test("a discarded (zero-frame) message never triggers a missed push", async () => {
       const { base, missed, A, B, tA } = boot();
       await sendMsg(base, A, B, tA, "z1", 0);
       expect(relay!.messages.get("z1")).toBeUndefined();
       expect(missed).toEqual([]);
     });
+  });
+});
+
+describe("decision log", () => {
+  const { mkdtempSync, readFileSync, existsSync } = require("node:fs") as typeof import("node:fs");
+  const { tmpdir } = require("node:os") as typeof import("node:os");
+  const post = (http: string, token: string, body: string) =>
+    fetch(`${http}/metrics/decision`, {
+      method: "POST",
+      headers: { "x-talkie-secret": SECRET, authorization: `Bearer ${token}`, "content-type": "application/json" },
+      body,
+    });
+
+  test("/metrics/decision appends a line", async () => {
+    const file = `${mkdtempSync(`${tmpdir()}/talkie-dec-`)}/decisions.jsonl`;
+    const { http, B, tB } = boot({ decisionsFile: file, log: () => {} });
+    const decision = { level: "BUZZ", rule: "ringer", inputs: { ringer: "vibrate" } };
+    expect((await post(http, tB, JSON.stringify({ deviceId: B, msgId: "d1", decision }))).status).toBe(204);
+    expect((await post(http, tB, JSON.stringify({ deviceId: B, msgId: "d2", decision: { level: "LOUD" } }))).status).toBe(204);
+    const lines = readFileSync(file, "utf8").trimEnd().split("\n").map((l) => JSON.parse(l));
+    expect(lines.length).toBe(2);
+    expect(lines[0]).toMatchObject({ deviceId: B, msgId: "d1", level: "BUZZ", rule: "ringer", inputs: { ringer: "vibrate" } });
+    expect(typeof lines[0].at).toBe("string");
+    expect(lines[1]).toMatchObject({ deviceId: B, msgId: "d2", level: "LOUD" });
+  });
+
+  test("/metrics/decision validates auth, owner, body shape and size", async () => {
+    const file = `${mkdtempSync(`${tmpdir()}/talkie-dec-`)}/decisions.jsonl`;
+    const { http, A, B, tA, tB } = boot({ decisionsFile: file, log: () => {} });
+    const ok = (deviceId: string) => JSON.stringify({ deviceId, msgId: "d", decision: { level: "LOUD" } });
+    const noBearer = await fetch(`${http}/metrics/decision`, { method: "POST", headers: { "x-talkie-secret": SECRET }, body: ok(B) });
+    expect(noBearer.status).toBe(401);
+    expect((await post(http, tA, ok(B))).status).toBe(403);
+    expect((await post(http, tB, JSON.stringify({ deviceId: B, msgId: 3, decision: {} }))).status).toBe(400);
+    expect((await post(http, tB, JSON.stringify({ deviceId: B, msgId: "d", decision: "x" }))).status).toBe(400);
+    expect((await post(http, tB, JSON.stringify({ deviceId: B, msgId: "d", decision: [1] }))).status).toBe(400);
+    expect((await post(http, tB, JSON.stringify({ deviceId: B, msgId: "d", decision: null }))).status).toBe(400);
+    expect((await post(http, tB, "not json")).status).toBe(400);
+    const big = JSON.stringify({ deviceId: B, msgId: "d", decision: { pad: "x".repeat(17_000) } });
+    expect((await post(http, tB, big)).status).toBe(413);
+    expect(existsSync(file)).toBe(false);
+    expect(A).not.toBe(B);
   });
 });
