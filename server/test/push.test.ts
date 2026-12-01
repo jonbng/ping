@@ -151,6 +151,38 @@ describe("PushRouter", () => {
     expect(reg.get("B")).toBeUndefined();
   });
 
+  test("notifyMissed sends type=missed, NORMAL priority, 24h ttl, count as string", async () => {
+    const reg = new Registry();
+    reg.upsert({ deviceId: "B", platform: "android", token: "tokB" });
+    const f = fakeFetch();
+    const fcm = new FcmSender({ serviceAccount: { client_email: "x@y", private_key: privateKey, project_id: "p" }, fetch: f.fn });
+    const r = new PushRouter({ registry: reg, fcm, relayUrl: "wss://relay" });
+    r.attachControl("B", { send: () => {} }); // warm socket must not be used for missed pushes
+    await r.notifyMissed("B", { from: "A", senderName: "Alice", count: 3 });
+    const send = f.calls.find((c) => c.url.endsWith("messages:send"))!;
+    const m = JSON.parse(send.body).message;
+    expect(m.token).toBe("tokB");
+    expect(m.data).toEqual({ type: "missed", senderId: "A", senderName: "Alice", count: "3" });
+    expect(m.android).toEqual({ priority: "NORMAL", ttl: "86400s" });
+  });
+
+  test("notifyMissed without an android registration is a no-op; dead token is dropped", async () => {
+    const f = fakeFetch();
+    const fcm = new FcmSender({ serviceAccount: { client_email: "x@y", private_key: privateKey, project_id: "p" }, fetch: f.fn });
+    const r = new PushRouter({ registry: new Registry(), fcm, relayUrl: "wss://relay" });
+    await r.notifyMissed("Z", { from: "A", senderName: "Alice", count: 1 });
+    expect(f.calls.length).toBe(0);
+    const reg = new Registry();
+    reg.upsert({ deviceId: "B", platform: "android", token: "stale" });
+    const fn = (async (url: string | URL) =>
+      String(url).includes("oauth2")
+        ? Response.json({ access_token: "tok", expires_in: 3600 })
+        : new Response("UNREGISTERED", { status: 404 })) as unknown as typeof fetch;
+    const fcm2 = new FcmSender({ serviceAccount: { client_email: "x@y", private_key: privateKey, project_id: "p" }, fetch: fn });
+    await new PushRouter({ registry: reg, fcm: fcm2, relayUrl: "wss://relay" }).notifyMissed("B", { from: "A", senderName: "Alice", count: 1 });
+    expect(reg.get("B")).toBeUndefined();
+  });
+
   test("unregistered device gets via none", async () => {
     const r = new PushRouter({ registry: new Registry(), relayUrl: "wss://relay" });
     expect((await r.wake("Z", msg)).via).toBe("none");

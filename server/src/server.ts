@@ -19,6 +19,7 @@ import { TranscriptionQueue, type Transcriber } from "./transcribe";
 
 export interface Waker {
   wake(receiverId: string, m: StoredMessage): Promise<WakeResult>;
+  notifyMissed(receiverId: string, n: { from: string; senderName: string; count: number }): Promise<void>;
   attachControl(deviceId: string, ch: ControlChannel): () => void;
 }
 
@@ -94,7 +95,28 @@ export function startRelay(opts: RelayOptions): Relay {
   const registry = opts.registry ?? new Registry();
   const metrics = new MetricsBook(opts.metricsFile, log);
 
+  // Messages whose delivery failed before the relay knew whether they have any audio. A missed push is only
+  // sent once the message turns out to be kept (a zero-frame message is discarded and must never notify).
+  const missedCandidates = new Set<string>();
+  const notifyMissed = (msgId: string) => {
+    const row = messages.get(msgId);
+    if (!row || row.endedAt === null || row.heard) return;
+    messages.markMissed(msgId);
+    const senderName = users.byId(row.from)?.name ?? store.get(msgId)?.senderName ?? row.from;
+    const count = messages.unheardFrom(row.to, row.from);
+    Promise.resolve()
+      .then(() => opts.router.notifyMissed(row.to, { from: row.from, senderName, count }))
+      .catch((e) => log(`[missed] ${msgId} FAILED ${e}`));
+  };
+
   const queue = new DeliveryQueue({
+    onFinished: (_receiverId, msgId, reason) => {
+      if (reason === "played") return;
+      const row = messages.get(msgId);
+      if (!row) return;
+      if (row.endedAt === null) missedCandidates.add(msgId);
+      else notifyMissed(msgId);
+    },
     deliver: (receiverId, msgId) => {
       const m = store.get(msgId);
       if (!m) return;
@@ -130,6 +152,7 @@ export function startRelay(opts: RelayOptions): Relay {
     messages
       .ended(m)
       .then(({ kept, durationMs }) => {
+        if (missedCandidates.delete(msgId) && kept) notifyMissed(msgId);
         const e: ServerEvent = kept
           ? { type: "message", phase: "ended", msgId, from: m.from, to: m.to, at: Date.now(), durationMs }
           : { type: "message", phase: "discarded", msgId, from: m.from, to: m.to, at: Date.now() };
@@ -137,7 +160,10 @@ export function startRelay(opts: RelayOptions): Relay {
         hub.emit(m.to, e);
         if (kept && messages.get(msgId)?.transcriptStatus === "pending") transcriptions.enqueue(msgId);
       })
-      .catch((err) => log(`[history] ${msgId} FAILED ${err}`));
+      .catch((err) => {
+        missedCandidates.delete(msgId);
+        log(`[history] ${msgId} FAILED ${err}`);
+      });
   };
 
   // The sender's mic produces a frame every 20 ms, so silence on the socket means the network is gone.

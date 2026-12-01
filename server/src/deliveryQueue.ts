@@ -5,8 +5,12 @@
 
 type Timer = unknown;
 
+export type FinishReason = "played" | "undeliverable" | "connect_timeout" | "no_ack";
+
 export interface DeliveryQueueOptions {
   deliver: (receiverId: string, msgId: string) => void;
+  /** Called when the current message leaves the queue, with why. */
+  onFinished?: (receiverId: string, msgId: string, reason: FinishReason) => void;
   setTimer?: (fn: () => void, ms: number) => Timer;
   clearTimer?: (h: Timer) => void;
   endAckFallbackMs?: number;
@@ -66,12 +70,12 @@ export class DeliveryQueue {
   onPlayed(receiverId: string, msgId: string): void {
     const cur = this.currents.get(receiverId);
     if (cur?.msgId !== msgId) return;
-    this.finish(receiverId);
+    this.finish(receiverId, "played");
   }
 
   /** The wake could not be sent at all (no registration, FCM error): don't make the queue wait 30 s. */
   onUndeliverable(receiverId: string, msgId: string): void {
-    if (this.currents.get(receiverId)?.msgId === msgId) this.finish(receiverId);
+    if (this.currents.get(receiverId)?.msgId === msgId) this.finish(receiverId, "undeliverable");
   }
 
   setTransmitting(deviceId: string, on: boolean): void {
@@ -98,16 +102,17 @@ export class DeliveryQueue {
 
   private armEndFallback(receiverId: string, cur: Current) {
     this.clearTimer(cur.timer);
-    cur.timer = this.setTimer(() => this.finish(receiverId), this.endAckFallbackMs);
+    cur.timer = this.setTimer(() => this.finish(receiverId, "no_ack"), this.endAckFallbackMs);
   }
 
-  private finish(receiverId: string) {
+  private finish(receiverId: string, reason: FinishReason) {
     const cur = this.currents.get(receiverId);
     if (!cur) return;
     this.clearTimer(cur.timer);
     this.currents.delete(receiverId);
     this.receiverOf.delete(cur.msgId);
     this.ended.delete(cur.msgId);
+    this.opts.onFinished?.(receiverId, cur.msgId, reason);
     this.pump(receiverId);
   }
 
@@ -119,7 +124,7 @@ export class DeliveryQueue {
     if (q!.length === 0) this.queues.delete(receiverId);
     const cur: Current = { msgId: next, connected: false };
     // Push lost / receiver never shows up: give up on this one so the queue doesn't stall.
-    cur.timer = this.setTimer(() => this.finish(receiverId), this.connectTimeoutMs);
+    cur.timer = this.setTimer(() => this.finish(receiverId, "connect_timeout"), this.connectTimeoutMs);
     this.currents.set(receiverId, cur);
     this.opts.deliver(receiverId, next);
   }
