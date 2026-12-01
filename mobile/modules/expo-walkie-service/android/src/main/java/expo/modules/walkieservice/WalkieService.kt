@@ -100,6 +100,7 @@ class WalkieService : Service() {
     val buffer get() = pipe.buffer
     val truncated get() = pipe.truncated
     val client get() = pipe.client
+    private val meter = LevelMeter { WalkieBus.emit("onLevel", mapOf("msgId" to msgId, "role" to "receiver", "level" to it.toDouble())) }
     val player = Player(
       buffer,
       onStarted = { marks.mark("audioActive") },
@@ -109,6 +110,7 @@ class WalkieService : Service() {
       },
       onDrained = { mainHandler.post { finishRx(this) } },
       onError = { msg -> WalkieBus.emit("onError", mapOf("code" to "E_PLAYBACK", "message" to msg)) },
+      onFrameWritten = { meter.push(it, SystemClock.elapsedRealtime()) },
     )
   }
 
@@ -159,6 +161,7 @@ class WalkieService : Service() {
 
   private fun teardownRx(s: RxSession) {
     s.player.stop()
+    emitLevelZero(s.msgId, "receiver") // after the player thread is joined: nothing can follow it
     s.pipe.close()
     if (rx === s) rx = null
     releaseWakeLockIfIdle()
@@ -184,8 +187,12 @@ class WalkieService : Service() {
     }
     val s = TxSession(cfg, msgId, socket, marks)
     val micSource = Capture.sourceFor(prefs.micSource)
+    val meter = LevelMeter { WalkieBus.emit("onLevel", mapOf("msgId" to msgId, "role" to "sender", "level" to it.toDouble())) }
     s.capture = Capture(
-      onFrame = { socket.sendFrame(it) },
+      onFrame = {
+        socket.sendFrame(it)
+        try { meter.push(it.payload, SystemClock.elapsedRealtime()) } catch (_: Exception) {}
+      },
       onLive = {
         marks.mark("mic")
         haptic()
@@ -207,10 +214,15 @@ class WalkieService : Service() {
     WalkieLog.i("tx", "start $msgId → $to")
   }
 
+  private fun emitLevelZero(msgId: String, role: String) {
+    WalkieBus.emit("onLevel", mapOf("msgId" to msgId, "role" to role, "level" to 0.0))
+  }
+
   private fun stopTx() {
     val s = tx ?: return
     tx = null
     s.capture.stop()
+    emitLevelZero(s.msgId, "sender")
     s.socket.end()
     MicPrewarm.refresh() // the released recorder is gone: build the next one (only if the app is visible)
     val marks = s.marks.toMap()

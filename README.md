@@ -83,7 +83,7 @@ cd mobile/android && ./gradlew :expo-walkie-service:testDebugUnitTest
 A fake sender plays `scripts/count.wav` ("one, two, three…") in real time (from `server/`):
 
 ```bash
-bun run inject --to B --relay wss://talkie.jonathanb.dk --secret "$(cat ../secrets/relay-secret)"
+bun run inject --code <friend code> --relay wss://talkie.jonathanb.dk --secret "$(cat ../secrets/relay-secret)"
 ```
 
 ### Trial protocol (spec §7)

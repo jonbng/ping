@@ -134,4 +134,47 @@ describe("DeliveryQueue", () => {
     q.enqueue("C", "m2");
     expect(delivered).toEqual(["B:m1", "C:m2"]);
   });
+
+  test("onFinished reports played / undeliverable / connect_timeout / no_ack", () => {
+    const fin: string[] = [];
+    const t2 = fakeTimers();
+    const q2 = new DeliveryQueue({
+      deliver: () => {},
+      setTimer: t2.setTimer,
+      clearTimer: t2.clearTimer,
+      onFinished: (r, m, why) => fin.push(`${r}:${m}:${why}`),
+    });
+    q2.enqueue("B", "p1");
+    q2.onRxConnected("B", "p1");
+    q2.onPlayed("B", "p1");
+    q2.enqueue("B", "u1");
+    q2.onUndeliverable("B", "u1");
+    q2.enqueue("B", "c1");
+    t2.advance(30_000);
+    q2.enqueue("B", "n1");
+    q2.onRxConnected("B", "n1");
+    q2.onMessageEnded("n1");
+    t2.advance(5_000);
+    expect(fin).toEqual(["B:p1:played", "B:u1:undeliverable", "B:c1:connect_timeout", "B:n1:no_ack"]);
+  });
+
+  test("an onFinished that throws does not stall the next queued message", () => {
+    const got: string[] = [];
+    const logs: string[] = [];
+    const t2 = fakeTimers();
+    const q2 = new DeliveryQueue({
+      deliver: (r, m) => got.push(`${r}:${m}`),
+      setTimer: t2.setTimer,
+      clearTimer: t2.clearTimer,
+      log: (l) => logs.push(l),
+      onFinished: () => {
+        throw new Error("db down");
+      },
+    });
+    q2.enqueue("B", "a");
+    q2.enqueue("B", "b");
+    q2.onUndeliverable("B", "a");
+    expect(got).toEqual(["B:a", "B:b"]);
+    expect(logs[0]).toMatch(/\[queue\] onFinished FAILED .*db down/);
+  });
 });

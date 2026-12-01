@@ -1,0 +1,404 @@
+// The one screen (spec §5.2). Every state is a layout of the same blobs; nothing navigates.
+import { router, useFocusEffect } from "expo-router";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { AppState, BackHandler, Keyboard, Pressable, StyleSheet, Text, useWindowDimensions, View } from "react-native";
+import Animated, {
+  Easing,
+  useAnimatedKeyboard,
+  useAnimatedStyle,
+  useSharedValue,
+  withSequence,
+  withTiming,
+} from "react-native-reanimated";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
+import * as Walkie from "../../modules/expo-walkie-service/src";
+import type { Avatar } from "../blob/catalog";
+import { RELAY_URL, SECRET } from "../config";
+import { loadIdentity, saveIdentity } from "../state/identity";
+import { api, startSession } from "../state/session";
+import { useStore, type Mode } from "../state/store";
+import { AddFriend } from "./AddFriend";
+import { BlobMaker } from "./BlobMaker";
+import { cleanName, errorCopy, profilePatch } from "./forms";
+import { FriendBlob } from "./FriendBlob";
+import { createBusyGate, retryOnce } from "./gate";
+import { layout, ME, type Spot } from "./layout";
+import { MeCard } from "./MeCard";
+import { NameStep } from "./NameStep";
+import { requestPermissions } from "./permissions";
+import { showStatus } from "./StatusPill";
+import { Thread } from "./Thread";
+import { stopReplay } from "../talk/replay";
+import { openFriend, useTalk, useTalkEvents } from "../talk/useTalk";
+import { levelFor, squeezeFor } from "../talk/values";
+import type { Friend } from "../api/client";
+
+export const BG = "#f6f5f2";
+const EASE = Easing.bezier(0.22, 1, 0.36, 1);
+/** Before you've made your blob: a small grey one with dot eyes. */
+const PLACEHOLDER: Avatar = { color: "#c9c8c3", eyes: "dots", shape: "round" };
+/** What the grey blob turns into when you start making yours (prototype). */
+const FIRST_BLOB: Avatar = { color: "#ff6b4a", eyes: "dots", shape: "pebble" };
+/** The "your code is …" pill after onboarding: shown once the blob has flown to its corner. */
+const CODE_PILL_DELAY_MS = 500;
+const CODE_PILL_MS = 2400;
+/** Native configure: one retry after this long, then the restart pill for RESTART_PILL_MS. */
+const CONFIGURE_RETRY_MS = 1000;
+const RESTART_PILL = "something went wrong — restart Talkie to talk";
+const RESTART_PILL_MS = 4000;
+/** Clearance kept between a focused input and the top of the soft keyboard. */
+const KEYBOARD_GAP = 16;
+/** The thread's band in the 320 × 660 design space: under the focused blob, above the bottom row. */
+const THREAD_TOP = 236;
+const THREAD_BOTTOM = 660 - 92;
+/** Modes that settle back into the field on back / tapping empty space. */
+const AWAY: readonly Mode[] = ["focus", "me", "edit", "add"];
+
+function toField() {
+  useStore.setState({ mode: "field", focusedId: null });
+}
+
+function FadeIn({ visible, style, children }: { visible: boolean; style: object; children: React.ReactNode }) {
+  const on = useSharedValue(0);
+  useEffect(() => {
+    on.value = withTiming(visible ? 1 : 0, { duration: 450, easing: EASE });
+  }, [visible, on]);
+  const a = useAnimatedStyle(() => ({ opacity: on.value, transform: [{ translateY: (1 - on.value) * 10 }] }));
+  return (
+    <Animated.View pointerEvents="none" style={[style, a]}>
+      {children}
+    </Animated.View>
+  );
+}
+
+/** A friend's blob: tap opens focus, hold talks; wobbles with whoever's voice is between you. */
+function TalkBlob(p: {
+  friend: Friend;
+  showName: boolean;
+  spot: Spot | undefined;
+  base: number;
+  z: number;
+  phase: number;
+}) {
+  const id = p.friend.id;
+  const hold = useTalk(id);
+  return (
+    <FriendBlob
+      avatar={p.friend}
+      name={p.friend.name}
+      showName={p.showName}
+      spot={p.spot}
+      base={p.base}
+      z={p.z}
+      phase={p.phase}
+      hold={hold}
+      onPress={() => openFriend(id)}
+      level={levelFor(id)}
+      squeeze={squeezeFor(id)}
+      unheard={p.friend.unheard > 0}
+    />
+  );
+}
+
+export function Space() {
+  const { width, height } = useWindowDimensions();
+  const insets = useSafeAreaInsets();
+  const me = useStore((s) => s.me);
+  const friends = useStore((s) => s.friends);
+  const order = useStore((s) => s.order);
+  const mode = useStore((s) => s.mode);
+  const focusedId = useStore((s) => s.focusedId);
+
+  // The blob being made / edited (states 2 and "edit"); your `me` blob draws from it meanwhile.
+  const [draftName, setDraftName] = useState("");
+  const [draft, setDraft] = useState<Avatar>(FIRST_BLOB);
+  // One request at a time. The gate's flag flips synchronously, so a second tap that lands before
+  // React re-renders is ignored; `busy` (state) only drives the disabled buttons.
+  const [busy, setBusy] = useState(false);
+  const [gate] = useState(() => createBusyGate(setBusy));
+  const making = mode === "make" || mode === "edit";
+  useTalkEvents();
+
+  // The thread keeps showing the last focused friend while it fades out.
+  const [threadId, setThreadId] = useState(focusedId);
+  if (focusedId && focusedId !== threadId) setThreadId(focusedId);
+  const threadFriend = friends.find((f) => f.id === threadId);
+
+  // A replay stops when focus changes (another friend, or leaving focus) and when the app leaves the foreground.
+  useEffect(() => () => stopReplay(), [focusedId, mode]);
+  useEffect(() => {
+    const sub = AppState.addEventListener("change", (st) => {
+      if (st !== "active") stopReplay();
+    });
+    return () => sub.remove();
+  }, []);
+
+  // 380 ms wobble as feedback for each pick (the blob's `level`: wobble above 0.02).
+  const level = useSharedValue(0);
+  const wobble = () => {
+    level.value = withSequence(
+      withTiming(0.8, { duration: 60 }),
+      withTiming(0.8, { duration: 200 }),
+      withTiming(0, { duration: 120 }),
+    );
+  };
+
+  const area = { w: width, h: height - insets.top - insets.bottom };
+  const sx = area.w / 320;
+  const sy = area.h / 660;
+  const base = 150 * sx; // largest any blob gets (you, in the "me" state)
+
+  const spots = useMemo(
+    () => layout(mode, order, focusedId, { w: area.w, h: area.h }),
+    [mode, order, focusedId, area.w, area.h],
+  );
+  const at = (s: Spot | undefined): Spot | undefined => (s ? { ...s, y: s.y + insets.top } : undefined);
+  const y = (designY: number) => insets.top + designY * sy;
+
+  // Keep the low inputs (name, friend code) above the soft keyboard: lift the whole space just enough.
+  const [rootH, setRootH] = useState(height);
+  const inputBottom =
+    mode === "name" ? y(386) + 44 : mode === "add" ? y(300) + 44 : making ? y(236) + 32 : 0;
+  const keyboard = useAnimatedKeyboard();
+  const liftStyle = useAnimatedStyle(() => {
+    const kb = keyboard.height.value;
+    const lift = inputBottom > 0 && kb > 0 ? Math.max(0, inputBottom + KEYBOARD_GAP - (rootH - kb)) : 0;
+    return { transform: [{ translateY: -lift }] };
+  });
+
+  // A state change takes the keyboard with it.
+  useEffect(() => {
+    Keyboard.dismiss();
+  }, [mode]);
+
+  // Android back: focus / you / edit / add → field. On the field, the default (leave the app).
+  useFocusEffect(
+    useCallback(() => {
+      const sub = BackHandler.addEventListener("hardwareBackPress", () => {
+        const m = useStore.getState().mode;
+        if (m === "make") {
+          if (gate.isBusy()) return true; // creating you: stay put
+          useStore.getState().setMode("name");
+          return true;
+        }
+        if (!AWAY.includes(m)) return false;
+        toField();
+        return true;
+      });
+      return () => sub.remove();
+    }, [gate]),
+  );
+
+  const onBackground = () => {
+    Keyboard.dismiss();
+    if (AWAY.includes(mode)) toField();
+  };
+  const onMe = () => {
+    if (mode === "field" || mode === "focus") useStore.setState({ mode: "me", focusedId: null });
+  };
+
+  // ---- name → make → field (state 1–3) ----
+  const onName = (name: string) => {
+    setDraftName(name);
+    setDraft(FIRST_BLOB);
+    useStore.getState().setMode("make");
+  };
+
+  const onPick = (patch: Partial<Avatar>) => {
+    setDraft((d) => ({ ...d, ...patch }));
+    wobble();
+  };
+
+  const finishMake = () => {
+    const name = cleanName(draftName);
+    if (!name) return;
+    void gate.run(async () => {
+      // Nothing is kept unless both the relay user and the stored identity exist.
+      let created;
+      try {
+        created = await api.createUser({ name, ...draft });
+        await saveIdentity({ id: created.id, token: created.token });
+      } catch (e) {
+        showStatus(errorCopy(e));
+        return;
+      }
+      let configured = true;
+      try {
+        await retryOnce(
+          () =>
+            Walkie.configure({
+              relayUrl: RELAY_URL,
+              deviceId: created.id,
+              secret: SECRET,
+              displayName: created.user.name,
+              token: created.token,
+            }),
+          CONFIGURE_RETRY_MS,
+        );
+      } catch (e) {
+        // The field still works (boot configures again on the next launch); talking doesn't until then.
+        console.warn("native configure failed twice", e);
+        configured = false;
+      }
+      startSession(created.token);
+      useStore.getState().setMe({ ...created.user, code: created.code });
+      // Pills in sequence: your code, then (if configure failed) the restart line, then the battery offer.
+      const restartAt = CODE_PILL_DELAY_MS + CODE_PILL_MS + 300;
+      const batteryAt = (configured ? restartAt : restartAt + RESTART_PILL_MS + 300) + 100;
+      await requestPermissions({ batteryOfferAfterMs: batteryAt });
+      useStore.setState({ mode: "field", focusedId: null });
+      const code = created.code;
+      setTimeout(() => showStatus(`your code is ${code}`, CODE_PILL_MS), CODE_PILL_DELAY_MS);
+      if (!configured) setTimeout(() => showStatus(RESTART_PILL, RESTART_PILL_MS), restartAt);
+    });
+  };
+
+  // ---- edit my blob ----
+  const onEdit = () => {
+    if (!me) return;
+    setDraftName(me.name);
+    setDraft({ color: me.color, eyes: me.eyes, shape: me.shape });
+    useStore.getState().setMode("edit");
+  };
+
+  const finishEdit = () => {
+    const name = cleanName(draftName);
+    if (!me || !name || gate.isBusy()) return;
+    const patch = profilePatch(me, { name, ...draft });
+    if (Object.keys(patch).length === 0) {
+      useStore.getState().setMode("me");
+      return;
+    }
+    void gate.run(async () => {
+      let updated;
+      try {
+        updated = await api.updateMe(patch);
+      } catch (e) {
+        showStatus(errorCopy(e));
+        return;
+      }
+      useStore.getState().setMe(updated);
+      if (useStore.getState().mode === "edit") useStore.getState().setMode("me");
+      if (patch.name !== undefined) {
+        // The native service announces you by this name ("{name} is talking"). In the background:
+        // the edit is already saved; only a second failure is worth a pill.
+        const displayName = updated.name;
+        loadIdentity()
+          .then((id) => {
+            if (!id) return;
+            return retryOnce(
+              () => Walkie.configure({ relayUrl: RELAY_URL, deviceId: id.id, secret: SECRET, displayName, token: id.token }),
+              CONFIGURE_RETRY_MS,
+            );
+          })
+          .catch((e) => {
+            console.warn("native configure failed twice", e);
+            showStatus(RESTART_PILL, RESTART_PILL_MS);
+          });
+      }
+    });
+  };
+
+  // ---- add a friend ----
+  const onAddFriend = async (code: string): Promise<boolean> => {
+    const added = await gate.run(async () => {
+      try {
+        const friend = await api.addFriend(code);
+        useStore.getState().applyEvent({ type: "friend", friend });
+        toField();
+        return true;
+      } catch (e) {
+        showStatus(errorCopy(e));
+        return false;
+      }
+    });
+    return added === true;
+  };
+
+  const rowZ = (id: string) => {
+    if (mode === "focus" && id === focusedId) return 15;
+    if (mode === "field") return Math.max(1, 10 - order.indexOf(id));
+    return 5;
+  };
+
+  const meSpot = at(spots[ME]);
+
+  return (
+    <View style={styles.root} onLayout={(e) => setRootH(e.nativeEvent.layout.height)}>
+      <Animated.View style={[StyleSheet.absoluteFill, liftStyle]}>
+        <Pressable style={StyleSheet.absoluteFill} onPress={onBackground} accessible={false} />
+
+        {friends.map((f, i) => (
+          <TalkBlob
+            key={f.id}
+            friend={f}
+            showName={mode === "field"}
+            spot={at(spots[f.id])}
+            base={base}
+            z={rowZ(f.id)}
+            phase={-(i + 1) * 1.7}
+          />
+        ))}
+
+        <FriendBlob
+          avatar={making ? draft : (me ?? PLACEHOLDER)}
+          spot={meSpot}
+          base={base}
+          z={20}
+          phase={0}
+          onPress={onMe}
+          onLongPress={() => router.push("/debug")}
+          delayLongPress={600}
+          level={level}
+        />
+
+        {threadFriend ? (
+          <Thread
+            key={threadFriend.id}
+            friend={threadFriend}
+            visible={mode === "focus" && focusedId === threadFriend.id}
+            top={y(THREAD_TOP)}
+            height={(THREAD_BOTTOM - THREAD_TOP) * sy}
+            onBackground={onBackground}
+          />
+        ) : null}
+
+        <FadeIn
+          visible={mode === "field" && friends.length === 0 && !!me}
+          style={[styles.emptyHint, { top: (meSpot?.y ?? 0) + (meSpot?.size ?? 0) / 2 + 8 }]}
+        >
+          <Text style={styles.hintText}>tap yourself to add a friend</Text>
+        </FadeIn>
+
+        <NameStep visible={mode === "name"} titleTop={y(340)} formTop={y(386)} onSubmit={onName} />
+
+        <BlobMaker
+          visible={making}
+          top={y(236)}
+          name={draftName}
+          avatar={draft}
+          busy={busy}
+          onName={setDraftName}
+          onPick={onPick}
+          onDone={mode === "edit" ? finishEdit : finishMake}
+        />
+
+        <MeCard
+          visible={mode === "me"}
+          code={me?.code ?? ""}
+          top={y(300)}
+          onEdit={onEdit}
+          onAdd={() => useStore.getState().setMode("add")}
+        />
+
+        <AddFriend visible={mode === "add"} top={y(300)} busy={busy} onAdd={onAddFriend} />
+      </Animated.View>
+    </View>
+  );
+}
+
+const styles = StyleSheet.create({
+  root: { flex: 1, backgroundColor: BG },
+  emptyHint: { position: "absolute", right: 16, zIndex: 21 },
+  hintText: { fontSize: 12.5, color: "#8d8e93" },
+});

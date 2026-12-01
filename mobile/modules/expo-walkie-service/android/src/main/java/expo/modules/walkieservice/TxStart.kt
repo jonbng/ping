@@ -79,5 +79,8 @@ object SpareTx {
     return null
   }
 
+  /** Touch-down: reconnect only if the spare is missing or dead. */
+  fun ensure() = slot.ensure()
+
   fun onNetworkChanged() = slot.replace()
 }

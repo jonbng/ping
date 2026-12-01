@@ -1,15 +1,25 @@
 // Relay HTTP + WebSocket server (spec §5.1). All routes require the shared dev secret.
 import type { ServerWebSocket } from "bun";
 import { timingSafeEqual } from "node:crypto";
+import { createApi } from "./api";
+import { openDb } from "./db";
+import { MessageLog } from "./history";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { EventHub, type ServerEvent } from "./events";
+import { UserStore, type User } from "./users";
 import { DeliveryQueue } from "./deliveryQueue";
-import { MessageStore, type StoredMessage } from "./messageStore";
+import { ForbiddenError, MessageStore, type StoredMessage } from "./messageStore";
 import { MetricsBook } from "./metrics";
 import { FRAME_HEADER_BYTES, parseControl, type ServerControl } from "./protocol";
 import type { ControlChannel, WakeResult } from "./push/router";
 import { Registry } from "./registry";
+import { TranscriptionQueue, type Transcriber } from "./transcribe";
 
 export interface Waker {
   wake(receiverId: string, m: StoredMessage): Promise<WakeResult>;
+  notifyMissed(receiverId: string, n: { from: string; senderName: string; count: number }): Promise<void>;
   attachControl(deviceId: string, ch: ControlChannel): () => void;
 }
 
@@ -23,6 +33,16 @@ export interface RelayOptions {
   waitForStartMs?: number;
   /** End a message as truncated when its sender sends nothing for this long (half-open socket). Default 5000. */
   txIdleMs?: number;
+  /** After a message ends without a played ack, wait this long for a late /played before sending a missed push. Default 30000. */
+  missedGraceMs?: number;
+  /** Delivery-queue end-ack fallback (ms). Default 5000. */
+  endAckFallbackMs?: number;
+  /** SQLite file for users/friends/messages. Default ":memory:". */
+  dbPath?: string;
+  /** Where audio files are kept. Default a fresh temp dir. */
+  audioDir?: string;
+  /** Speech-to-text backend. Without one, transcripts are saved as "none". */
+  transcriber?: Transcriber;
   log?: (line: string) => void;
 }
 
@@ -30,13 +50,20 @@ export interface Relay {
   port: number;
   store: MessageStore;
   queue: DeliveryQueue;
+  users: UserStore;
+  hub: EventHub;
+  messages: MessageLog;
+  transcriptions: TranscriptionQueue;
   stop(): void;
 }
 
 type WsData =
   | { kind: "tx"; deviceId: string; msgId?: string; ended?: boolean; idle?: ReturnType<typeof setTimeout> }
   | { kind: "rx"; deviceId: string; msgId: string; unsubscribe?: () => void; closed?: boolean }
-  | { kind: "ctl"; deviceId: string; detach?: () => void };
+  | { kind: "ctl"; deviceId: string; detach?: () => void }
+  | { kind: "events"; userId?: string; unsubscribe?: () => void };
+
+const jerr = (status: number, error: string) => Response.json({ error }, { status });
 
 const sendJson = (ws: ServerWebSocket<WsData>, m: ServerControl): void => {
   ws.send(JSON.stringify(m));
@@ -45,10 +72,79 @@ const sendJson = (ws: ServerWebSocket<WsData>, m: ServerControl): void => {
 export function startRelay(opts: RelayOptions): Relay {
   const log = opts.log ?? console.log;
   const store = new MessageStore({ waitForStartMs: opts.waitForStartMs });
+  const db = openDb(opts.dbPath ?? ":memory:");
+  const users = new UserStore(db);
+  const hub = new EventHub();
+  const messages = new MessageLog(db, opts.audioDir ?? mkdtempSync(join(tmpdir(), "talkie-audio-")));
+  const api = createApi({ users, hub, messages });
+  const transcriptions = new TranscriptionQueue({
+    transcriber: opts.transcriber,
+    log,
+    load: async (id) => {
+      const path = messages.audioPath(id);
+      if (!path) return undefined;
+      const f = Bun.file(path);
+      if (!(await f.exists())) return undefined;
+      return { bytes: await f.bytes(), mime: "audio/wav" };
+    },
+    save: (id, status, text) => {
+      messages.setTranscript(id, status, text);
+      const row = messages.get(id);
+      if (!row) return;
+      const e: ServerEvent = { type: "transcript", msgId: id, status, text };
+      hub.emit(row.from, e);
+      hub.emit(row.to, e);
+    },
+  });
   const registry = opts.registry ?? new Registry();
   const metrics = new MetricsBook(opts.metricsFile, log);
 
+  // Messages whose delivery failed before the relay knew whether they have any audio. A missed push is only
+  // sent once the message turns out to be kept (a zero-frame message is discarded and must never notify).
+  const missedCandidates = new Set<string>();
+  const graceTimers = new Set<ReturnType<typeof setTimeout>>();
+  const missedGraceMs = opts.missedGraceMs ?? 30_000;
+  const notifyMissed = (msgId: string) => {
+    try {
+      const row = messages.get(msgId);
+      if (!row || row.endedAt === null || row.heard) return;
+      messages.markMissed(msgId);
+      const senderName = users.byId(row.from)?.name ?? store.get(msgId)?.senderName ?? row.from;
+      const count = messages.unheardFrom(row.to, row.from);
+      Promise.resolve()
+        .then(() => opts.router.notifyMissed(row.to, { from: row.from, senderName, count }))
+        .catch((e) => log(`[missed] ${msgId} FAILED ${e}`));
+    } catch (e) {
+      log(`[missed] ${msgId} FAILED ${e}`);
+    }
+  };
+  const considerMissed = (msgId: string) => {
+    const row = messages.get(msgId);
+    if (!row) return;
+    if (row.endedAt === null) missedCandidates.add(msgId);
+    else notifyMissed(msgId);
+  };
+
   const queue = new DeliveryQueue({
+    log,
+    endAckFallbackMs: opts.endAckFallbackMs,
+    onFinished: (_receiverId, msgId, reason) => {
+      if (reason === "played") return;
+      if (reason === "no_ack") {
+        // The receiver was connected: give a slow player time to report /played before calling it missed.
+        const t = setTimeout(() => {
+          graceTimers.delete(t);
+          try {
+            considerMissed(msgId);
+          } catch (e) {
+            log(`[missed] ${msgId} FAILED ${e}`);
+          }
+        }, missedGraceMs);
+        graceTimers.add(t);
+        return;
+      }
+      considerMissed(msgId);
+    },
     deliver: (receiverId, msgId) => {
       const m = store.get(msgId);
       if (!m) return;
@@ -73,10 +169,29 @@ export function startRelay(opts: RelayOptions): Relay {
     clearTimeout(data.idle);
     if (!data.msgId || data.ended) return;
     data.ended = true;
-    store.end(data.msgId, truncated);
-    queue.onMessageEnded(data.msgId);
+    const msgId = data.msgId;
+    store.end(msgId, truncated);
+    queue.onMessageEnded(msgId);
     queue.setTransmitting(data.deviceId, false);
-    log(`[tx] ${data.msgId} end${truncated ? " (truncated)" : ""} frames=${store.get(data.msgId)?.frames.length}`);
+    const m = store.get(msgId);
+    log(`[tx] ${msgId} end${truncated ? " (truncated)" : ""} frames=${m?.frames.length}`);
+    if (!m) return;
+    // Persisting is async; the delivery queue above must not wait for it.
+    messages
+      .ended(m)
+      .then(({ kept, durationMs }) => {
+        if (missedCandidates.delete(msgId) && kept) notifyMissed(msgId);
+        const e: ServerEvent = kept
+          ? { type: "message", phase: "ended", msgId, from: m.from, to: m.to, at: Date.now(), durationMs }
+          : { type: "message", phase: "discarded", msgId, from: m.from, to: m.to, at: Date.now() };
+        hub.emit(m.from, e);
+        hub.emit(m.to, e);
+        if (kept && messages.get(msgId)?.transcriptStatus === "pending") transcriptions.enqueue(msgId);
+      })
+      .catch((err) => {
+        missedCandidates.delete(msgId);
+        log(`[history] ${msgId} FAILED ${err}`);
+      });
   };
 
   // The sender's mic produces a frame every 20 ms, so silence on the socket means the network is gone.
@@ -95,6 +210,12 @@ export function startRelay(opts: RelayOptions): Relay {
     return given.length === expected.length && timingSafeEqual(given, expected);
   };
 
+  const bearer = (req: Request, url: URL): User | undefined => {
+    const h = req.headers.get("authorization");
+    const t = h?.startsWith("Bearer ") ? h.slice(7).trim() : (url.searchParams.get("token") ?? "");
+    return t ? users.byToken(t) : undefined;
+  };
+
   const body = async (req: Request) => {
     try {
       return (await req.json()) as Record<string, unknown>;
@@ -110,67 +231,113 @@ export function startRelay(opts: RelayOptions): Relay {
     async fetch(req, srv) {
       const url = new URL(req.url);
       if (url.pathname === "/health") return new Response("ok");
-      if (!authed(req, url)) return new Response("unauthorized", { status: 401 });
-      const deviceId = url.searchParams.get("deviceId") ?? "";
+      if (!authed(req, url)) return jerr(401, "unauthorized");
+      const me = bearer(req, url);
+      const unauthorized = () => jerr(401, "unauthorized");
+
+      if (url.pathname === "/events") {
+        return srv.upgrade(req, { data: { kind: "events", userId: me?.id } })
+          ? undefined
+          : jerr(400, "upgrade_failed");
+      }
 
       if (url.pathname === "/tx" || url.pathname === "/ctl" || url.pathname.startsWith("/rx/")) {
-        if (!deviceId) return new Response("deviceId required", { status: 400 });
+        if (!me) return unauthorized();
+        const deviceId = url.searchParams.get("deviceId") ?? me.id;
+        if (deviceId !== me.id) return unauthorized();
+        let rxId = "";
+        if (url.pathname.startsWith("/rx/")) {
+          try {
+            rxId = decodeURIComponent(url.pathname.slice(4));
+          } catch {
+            return jerr(404, "not_found");
+          }
+        }
         const data: WsData =
           url.pathname === "/tx"
             ? { kind: "tx", deviceId }
             : url.pathname === "/ctl"
               ? { kind: "ctl", deviceId }
-              : { kind: "rx", deviceId, msgId: decodeURIComponent(url.pathname.slice(4)) };
-        return srv.upgrade(req, { data }) ? undefined : new Response("upgrade failed", { status: 400 });
+              : { kind: "rx", deviceId, msgId: rxId };
+        return srv.upgrade(req, { data }) ? undefined : jerr(400, "upgrade_failed");
       }
+
+      const apiRes = await api(req, url, me);
+      if (apiRes) return apiRes;
 
       if (req.method === "GET" && url.pathname === "/metrics/recent")
         return Response.json(metrics.recent(Number(url.searchParams.get("n") ?? 20) || 20));
-      if (req.method !== "POST") return new Response("not found", { status: 404 });
+      if (req.method !== "POST") return jerr(404, "not_found");
       const b = await body(req);
       switch (url.pathname) {
         case "/register":
+          if (!me) return unauthorized();
           if (!str(b.deviceId) || !str(b.token) || (b.platform !== "android" && b.platform !== "ios"))
-            return new Response("bad request", { status: 400 });
+            return jerr(400, "bad_request");
+          if (b.deviceId !== me.id) return jerr(403, "forbidden");
           registry.upsert({ deviceId: b.deviceId, platform: b.platform, token: b.token });
           log(`[register] ${b.deviceId} (${b.platform})`);
           return new Response(null, { status: 204 });
         case "/played":
-          if (!str(b.deviceId) || !str(b.msgId)) return new Response("bad request", { status: 400 });
+          if (!me) return unauthorized();
+          if (!str(b.deviceId) || !str(b.msgId)) return jerr(400, "bad_request");
+          if (b.deviceId !== me.id) return jerr(403, "forbidden");
           queue.onPlayed(b.deviceId, b.msgId);
+          if (messages.markHeard(b.msgId, b.deviceId)) {
+            const row = messages.get(b.msgId);
+            if (row) hub.emit(b.deviceId, { type: "heard", msgId: row.id, from: row.from });
+          }
           return new Response(null, { status: 204 });
         case "/metrics":
           if (!str(b.msgId) || (b.role !== "sender" && b.role !== "receiver") || typeof b.marks !== "object")
-            return new Response("bad request", { status: 400 });
+            return jerr(400, "bad_request");
           metrics.report(b.msgId, b.role, { rttMs: Number(b.rttMs ?? 0), marks: b.marks as Record<string, number> });
           return new Response(null, { status: 204 });
         default:
-          return new Response("not found", { status: 404 });
+          return jerr(404, "not_found");
       }
     },
     websocket: {
       open(ws) {
         const d = ws.data;
-        if (d.kind === "ctl") {
+        if (d.kind === "events") {
+          if (!d.userId) return ws.close(4401);
+          d.unsubscribe = hub.subscribe(d.userId, (e) => ws.send(JSON.stringify(e)));
+        } else if (d.kind === "ctl") {
           d.detach = opts.router.attachControl(d.deviceId, { send: (m) => sendJson(ws, m) });
           log(`[ctl] ${d.deviceId} attached (warm)`);
         } else if (d.kind === "rx") {
-          metrics.server(d.msgId, { rxAccepted: Date.now() });
-          queue.onRxConnected(d.deviceId, d.msgId);
           store
-            .subscribe(d.msgId, {
-              onFrame: (f) => ws.send(f),
-              onEnd: (truncated) => {
-                sendJson(ws, { type: "end", truncated });
-                ws.close(1000);
+            .subscribe(
+              d.msgId,
+              {
+                onFrame: (f) => ws.send(f),
+                onEnd: (truncated) => {
+                  sendJson(ws, { type: "end", truncated });
+                  ws.close(1000);
+                },
               },
-            })
+              // Only the sender or recipient may listen. Checked once the message exists (rx may connect first).
+              (m) => {
+                if (m.from !== d.deviceId && m.to !== d.deviceId) return false;
+                if (m.to === d.deviceId) {
+                  metrics.server(d.msgId, { rxAccepted: Date.now() });
+                  queue.onRxConnected(d.deviceId, d.msgId);
+                }
+                return true;
+              },
+            )
             .then((off) => {
               // The socket may have closed while we waited for "start": don't leave a subscriber behind.
               if (d.closed) off();
               else d.unsubscribe = off;
             })
-            .catch(() => {
+            .catch((e) => {
+              if (e instanceof ForbiddenError) {
+                sendJson(ws, { type: "error", code: "forbidden", message: "not_yours" });
+                ws.close(4403);
+                return;
+              }
               sendJson(ws, { type: "error", code: "unknown_msg" });
               ws.close(4404);
             });
@@ -178,6 +345,7 @@ export function startRelay(opts: RelayOptions): Relay {
       },
       message(ws, raw) {
         const d = ws.data;
+        if (d.kind === "events") return;
         if (typeof raw !== "string") {
           if (d.kind !== "tx" || !d.msgId || d.ended) return;
           const bytes = new Uint8Array(raw);
@@ -196,8 +364,12 @@ export function startRelay(opts: RelayOptions): Relay {
         if (d.kind !== "tx") return;
         if (c.type === "start") {
           if (d.msgId) return sendJson(ws, { type: "error", code: "bad_request", message: "already started" });
-          if (c.from !== d.deviceId)
-            return sendJson(ws, { type: "error", code: "bad_request", message: "from must equal deviceId" });
+          const refuse = (message: string) => {
+            sendJson(ws, { type: "error", code: "bad_request", message });
+            ws.close(4403);
+          };
+          if (c.from !== d.deviceId) return refuse("from must equal deviceId");
+          if (c.to === c.from || !users.areFriends(c.from, c.to)) return refuse("not_friends");
           try {
             store.start({
               msgId: c.msgId,
@@ -214,8 +386,12 @@ export function startRelay(opts: RelayOptions): Relay {
           armTxIdle(d);
           metrics.server(c.msgId, { relayStart: Date.now() });
           log(`[tx] ${c.msgId} start ${c.from} → ${c.to}`);
+          messages.started({ msgId: c.msgId, from: c.from, to: c.to, codec: c.codec, startedAt: Date.now() });
           queue.setTransmitting(c.from, true);
           queue.enqueue(c.to, c.msgId);
+          const started: ServerEvent = { type: "message", phase: "started", msgId: c.msgId, from: c.from, to: c.to, at: Date.now() };
+          hub.emit(c.from, started);
+          hub.emit(c.to, started);
         } else if (c.type === "end") {
           endTx(d, false);
         }
@@ -223,6 +399,7 @@ export function startRelay(opts: RelayOptions): Relay {
       close(ws) {
         const d = ws.data;
         if (d.kind === "tx") endTx(d, true);
+        else if (d.kind === "events") d.unsubscribe?.();
         else if (d.kind === "rx") {
           d.closed = true;
           d.unsubscribe?.();
@@ -239,12 +416,19 @@ export function startRelay(opts: RelayOptions): Relay {
     store.sweep();
     metrics.sweep(600_000);
   }, 60_000);
+  for (const id of messages.pendingTranscripts()) transcriptions.enqueue(id);
   return {
     port: server.port!,
     store,
     queue,
+    users,
+    hub,
+    messages,
+    transcriptions,
     stop() {
       clearInterval(sweeper);
+      for (const t of graceTimers) clearTimeout(t);
+      graceTimers.clear();
       server.stop(true);
     },
   };
