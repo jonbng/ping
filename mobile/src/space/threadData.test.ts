@@ -35,6 +35,14 @@ function row(id: string, startedAt: number, over: Partial<MessageRow> = {}): Mes
   };
 }
 
+test("mergeThread keeps streamed text while the relay still says pending", () => {
+  const have = row("a", 0, { transcriptStatus: "partial", transcript: "so far" });
+  const [out] = mergeThread([have], [row("a", 0, { transcriptStatus: "pending", transcript: null })]);
+  expect([out!.transcriptStatus, out!.transcript]).toEqual(["partial", "so far"]);
+  const [done] = mergeThread([have], [row("a", 0, { transcriptStatus: "done", transcript: "final" })]);
+  expect([done!.transcriptStatus, done!.transcript]).toEqual(["done", "final"]);
+});
+
 test("mergeThread keeps placeholder/live rows the fetch didn't return", () => {
   const placeholder = row("p", 9000, { from: ME, to: F, endedAt: null, durationMs: null, transcriptStatus: "pending", levels: "" });
   const out = mergeThread([placeholder], [row("b", 5000), row("a", 1000)]);
@@ -100,6 +108,9 @@ test("transcriptLabel: … while pending or live, 'no transcript' for none/faile
   expect(transcriptLabel(row("a", 0, { transcriptStatus: "done", transcript: "  " }))).toBe("no transcript");
   expect(transcriptLabel(row("a", 0, { transcriptStatus: "done", transcript: " hey there " }))).toBe("hey there");
   expect(transcriptLabel(row("a", 0, { endedAt: null, transcriptStatus: "done", transcript: "x" }))).toBe("…");
+  // Streamed text shows as it comes, while it's still being said too.
+  expect(transcriptLabel(row("a", 0, { endedAt: null, transcriptStatus: "partial", transcript: " so I was " }))).toBe("so I was");
+  expect(transcriptLabel(row("a", 0, { transcriptStatus: "partial", transcript: "" }))).toBe("…");
 });
 
 test("durationLabel: finished, live (running), and ' · you' on mine", () => {

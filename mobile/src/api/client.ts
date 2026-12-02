@@ -43,7 +43,8 @@ export type MessageRow = {
   durationMs: number | null;
   truncated: boolean;
   transcript: string | null;
-  transcriptStatus: "pending" | "done" | "failed" | "none" | null;
+  /** "partial": the text so far, streamed while it's still being said. */
+  transcriptStatus: "pending" | "partial" | "done" | "failed" | "none" | null;
   heard: boolean;
   /** The receiver's phone held it (playback safety): set by the `held` event, not by the relay's rows. */
   held?: boolean;
@@ -60,14 +61,16 @@ export type ServerEvent =
       at: number;
       durationMs?: number;
     }
-  | { type: "transcript"; msgId: string; status: "done" | "failed" | "none"; text?: string }
+  | { type: "transcript"; msgId: string; status: "partial" | "done" | "failed" | "none"; text?: string }
   | { type: "friend"; friend: FriendSummary }
   | { type: "profile"; user: PublicUser }
   | { type: "heard"; msgId: string; from: string }
   | { type: "held"; msgId: string; from: string; to: string }
   | { type: "presence"; friendId: string; here: boolean }
   | { type: "latch"; by: string; with: string; on: boolean }
-  | { type: "live"; stretch: Stretch };
+  | { type: "live"; stretch: Stretch }
+  /** An utterance of an open stretch: its text so far while it's said ("pending"), then its final state. */
+  | { type: "utterance"; stretchId: string; utterance: Utterance };
 
 export class ApiError extends Error {
   constructor(

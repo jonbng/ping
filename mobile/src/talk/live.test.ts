@@ -7,6 +7,7 @@ import {
   stretchBody,
   threadItems,
   upsertStretch,
+  upsertUtterance,
 } from "./live";
 
 const stretch = (o: Partial<Stretch> = {}): Stretch => ({
@@ -55,9 +56,19 @@ describe("stretch pill", () => {
     expect(lengthLabel(200)).toBe("talked live · 0:01");
   });
 
-  test("pending until done", () => {
-    expect(stretchBody(stretch({ status: "pending" }))).toEqual({ kind: "pending" });
-    expect(stretchBody(stretch({ status: "open", endedAt: null }))).toEqual({ kind: "pending" });
+  test("while it's going: the lines so far (streamed ones too), … before the first", () => {
+    expect(stretchBody(stretch({ status: "open", endedAt: null, utterances: [] }))).toEqual({ kind: "pending" });
+    const going = stretch({
+      status: "open",
+      endedAt: null,
+      utterances: [
+        { id: "u1", speaker: "mia", startedAt: 1, endedAt: 2, text: "hey", status: "done" },
+        { id: "u2", speaker: "me", startedAt: 3, endedAt: 4, text: "so I was", status: "pending" },
+        { id: "u3", speaker: "mia", startedAt: 5, endedAt: 6, text: null, status: "pending" },
+      ],
+    });
+    expect(stretchBody(going)).toEqual({ kind: "lines", lines: [{ speaker: "mia", text: "hey" }, { speaker: "me", text: "so I was" }] });
+    expect(stretchBody({ ...going, status: "pending" }).kind).toBe("lines");
   });
 
   test("short: transcript lines (failed ones left out)", () => {
@@ -97,5 +108,22 @@ describe("thread items", () => {
     const done = stretch({ id: "x", status: "done" });
     const merged = mergeStretches([done], [stretch({ id: "x", status: "pending" })]);
     expect(merged[0]!.status).toBe("done");
+  });
+
+  test("streamed utterances: upserted in order, never over a final one, kept when the relay's copy lacks them", () => {
+    const open = stretch({ status: "open", endedAt: null, utterances: [] });
+    const u = (id: string, startedAt: number, text: string | null, status: "pending" | "done") => ({ id, speaker: "me", startedAt, endedAt: startedAt, text, status });
+    let s = upsertUtterance(open, u("b", 5, "later", "pending"));
+    s = upsertUtterance(s, u("a", 1, "first", "pending"));
+    s = upsertUtterance(s, u("a", 1, "first words", "done"));
+    s = upsertUtterance(s, u("a", 1, "late piece", "pending"));
+    expect(s.utterances.map((x) => [x.id, x.text, x.status])).toEqual([["a", "first words", "done"], ["b", "later", "pending"]]);
+    // The relay's open stretch knows "a" as pending without text, and doesn't have "b" yet.
+    const relay = { ...open, utterances: [u("a", 1, null, "pending")] };
+    const [kept] = upsertStretch([s], relay);
+    expect(kept!.utterances.map((x) => [x.id, x.text, x.status])).toEqual([["a", "first words", "done"], ["b", "later", "pending"]]);
+    // Once done, the relay's copy is the truth.
+    const final = { ...open, status: "done" as const, utterances: [u("a", 1, "first words", "done")] };
+    expect(upsertStretch([s], final)[0]!.utterances.map((x) => x.id)).toEqual(["a"]);
   });
 });

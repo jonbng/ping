@@ -1,6 +1,7 @@
 // Relay entry point. Env: PORT (8787), HOST (all interfaces), TALKIE_SECRET (required), PUBLIC_RELAY_URL,
 // FCM_SERVICE_ACCOUNT (path; default ../secrets/fcm-service-account.json; FCM disabled if missing),
-// OPENAI_API_KEY (enables transcripts via gpt-4o-mini-transcribe; transcripts are "none" without it),
+// OPENAI_API_KEY (enables transcripts: streamed while people talk via gpt-realtime-whisper, with
+// gpt-4o-mini-transcribe on the saved audio as the fallback; transcripts are "none" without it),
 // DEEPINFRA_API_KEY (enables summaries of long live stretches; none without it), DEEPINFRA_SUMMARY_MODEL
 // (default deepseek-ai/DeepSeek-V4.1-Flash-1017).
 import { existsSync, mkdirSync, readFileSync } from "node:fs";
@@ -10,6 +11,7 @@ import { PushRouter } from "./push/router";
 import { Registry } from "./registry";
 import { startRelay } from "./server";
 import { DeepInfraSummarizer } from "./summarize";
+import { OpenAiRealtimeTranscriber } from "./realtime";
 import { OpenAiTranscriber } from "./transcribe";
 
 const port = Number(process.env.PORT ?? 8787);
@@ -54,6 +56,7 @@ const relay = startRelay({
   dbPath: `${dataDir}/talkie.sqlite`,
   audioDir: `${dataDir}/audio`,
   transcriber: openAiKey ? new OpenAiTranscriber(openAiKey) : undefined,
+  streamingTranscriber: openAiKey ? new OpenAiRealtimeTranscriber(openAiKey) : undefined,
   summarizer: deepInfraKey
     ? new DeepInfraSummarizer(deepInfraKey, process.env.DEEPINFRA_SUMMARY_MODEL || undefined)
     : undefined,

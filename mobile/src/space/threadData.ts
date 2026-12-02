@@ -13,7 +13,10 @@ function newestFirst(a: MessageRow, b: MessageRow): number {
 
 /** A fetched row over what the store already has: the relay wins, but it can't un-know an event. */
 function combine(have: MessageRow, got: MessageRow): MessageRow {
-  const keepTranscript = !FINAL.has(got.transcriptStatus ?? "") && FINAL.has(have.transcriptStatus ?? "");
+  // A page can't un-know a final transcript, nor the streamed text-so-far while the relay still says pending.
+  const keepTranscript =
+    !FINAL.has(got.transcriptStatus ?? "") &&
+    (FINAL.has(have.transcriptStatus ?? "") || (have.transcriptStatus === "partial" && got.transcriptStatus !== "partial"));
   return {
     ...got,
     endedAt: got.endedAt ?? have.endedAt,
@@ -57,6 +60,8 @@ export function fmtDuration(ms: number): string {
 }
 
 export function transcriptLabel(r: MessageRow): string {
+  // Streamed text shows as it comes, while it's still being said too.
+  if (r.transcriptStatus === "partial") return r.transcript?.trim() || "…";
   if (isLive(r)) return "…";
   switch (r.transcriptStatus) {
     case "done":
