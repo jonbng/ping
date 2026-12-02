@@ -44,6 +44,7 @@ const relay = startRelay({
   registry,
   router: new PushRouter({ registry, fcm, relayUrl }),
   metricsFile: `${dataDir}/metrics.jsonl`,
+  decisionsFile: `${dataDir}/decisions.jsonl`,
   dbPath: `${dataDir}/talkie.sqlite`,
   audioDir: `${dataDir}/audio`,
   transcriber: openAiKey ? new OpenAiTranscriber(openAiKey) : undefined,

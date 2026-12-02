@@ -35,6 +35,7 @@ class Capture(
         check(rec.state == AudioRecord.STATE_INITIALIZED) { "microphone unavailable (AudioRecord not initialized)" }
         rec.startRecording()
         check(rec.recordingState == AudioRecord.RECORDSTATE_RECORDING) { "microphone busy (recording did not start)" }
+        OwnRecording.add(rec.audioSessionId)
         onStarted()
         onLive() // Tmic, the talk cue
         var seq = 0L
@@ -54,6 +55,7 @@ class Capture(
         WalkieLog.i("capture", "error: ${e.message}")
         if (running) onError(e.message ?: e.toString())
       } finally {
+        OwnRecording.remove(rec.audioSessionId)
         try { rec.stop() } catch (_: Exception) {}
         rec.release()
       }

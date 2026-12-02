@@ -19,6 +19,9 @@ import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import org.json.JSONObject
 import java.io.Closeable
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 
 /** Process-local event bus from the service to the JS module. Events are dropped when JS isn't running. */
 object WalkieBus {
@@ -42,6 +45,8 @@ class WalkieService : Service() {
   private var controlCfg: WalkieConfig? = null
   private val rxScheduler = RxScheduler<RxRequest>()
   private var wakeLock: PowerManager.WakeLock? = null
+  /** Route re-reads during a LOUD message: binder calls, kept off the main thread, one at a time. */
+  private val routeExec: ExecutorService = Executors.newSingleThreadExecutor { r -> Thread(r, "walkie-route").apply { isDaemon = true } }
 
   override fun onBind(intent: Intent?): IBinder? = null
 
@@ -50,6 +55,8 @@ class WalkieService : Service() {
     WalkieLog.init(this)
     prefs = Prefs.of(this)
     ensureChannel(this)
+    // Before any playback: a previous process may have died with the volume lowered (VolumeSession).
+    try { VolumeSession.reconcile(this) } catch (e: Exception) { WalkieLog.i("volume", "reconcile failed: ${e.message}") }
   }
 
   override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -100,18 +107,60 @@ class WalkieService : Service() {
     val buffer get() = pipe.buffer
     val truncated get() = pipe.truncated
     val client get() = pipe.client
+    /** Talkie's hold on the volume while this message plays out loud. Released on every end path. */
+    @Volatile var lease: VolumeArbiter.Lease? = null
+    /** Set once audio was actually written to the track. */
+    @Volatile var firstAudio = false
+    /** What the LOUD decision saw; playback stops if the output changes from it (see routeObsStops). */
+    @Volatile var decidedObs: RouteObs? = null
+    val decidedRoute: Route? get() = decidedObs?.route
+    /** The device the track actually plays on, as last reported by the Player (null until routed). */
+    @Volatile var routed: android.media.AudioDeviceInfo? = null
+    var routeWatch: RouteWatch? = null
+    /** A route check is queued on routeExec (coalesces triggers). */
+    val routeCheckPending = AtomicBoolean(false)
+    var routeTicker: Runnable? = null
+    /** Set once the message is held instead of played (decided below LOUD, or switched to held later). */
+    var held: Level? = null
+    var heldSince = 0L
+    /** Overrides the held outcome in the log (e.g. "route-changed"), and why it was held after a LOUD decision. */
+    var forcedOutcome: String? = null
+    var why: String? = null
+    /** /played or /held was posted. */
+    var acked = false
     private val meter = LevelMeter { WalkieBus.emit("onLevel", mapOf("msgId" to msgId, "role" to "receiver", "level" to it.toDouble())) }
     val player = Player(
       buffer,
       onStarted = { marks.mark("audioActive") },
       onFirstAudio = { seq ->
+        firstAudio = true
         marks.mark("firstAudioOut")
         marks.set("firstWordSeq0Played", if (seq == 0L) 1 else 0)
       },
       onDrained = { mainHandler.post { finishRx(this) } },
-      onError = { msg -> WalkieBus.emit("onError", mapOf("code" to "E_PLAYBACK", "message" to msg)) },
+      onError = { msg ->
+        releaseLease()
+        WalkieBus.emit("onError", mapOf("code" to "E_PLAYBACK", "message" to msg))
+      },
       onFrameWritten = { meter.push(it, SystemClock.elapsedRealtime()) },
+      onRouted = { dev ->
+        routed = dev
+        requestRouteCheck(this)
+      },
     )
+
+    /** Idempotent: the lease's own release is, and the field is cleared. */
+    fun releaseLease() {
+      lease?.release()
+      lease = null
+    }
+
+    fun stopRouteWatch() {
+      routeWatch?.stop()
+      routeWatch = null
+      routeTicker?.let(mainHandler::removeCallbacks)
+      routeTicker = null
+    }
   }
 
   /** Plays now, queues behind the current message, or drops a duplicate/late wake (see RxScheduler). */
@@ -139,17 +188,212 @@ class WalkieService : Service() {
     WalkieBus.emit("onIncomingTransmission", mapOf("msgId" to msgId, "from" to from, "senderName" to senderName))
     updateForeground()
     if (early == null) pipe.open()
-    s.player.start()
+    // The socket keeps opening (and buffering) while the gate decides; the player waits for the decision.
+    decideThenPlay(s)
+  }
+
+  /**
+   * Off the main thread (InputsReader blocks for up to ~150 ms): reads the inputs, decides the level and, for
+   * LOUD, takes the volume lease. Then back on the main thread it plays or holds. Anything that throws is
+   * SILENT (held), never LOUD: decideSafely covers reading and deciding, the finally block everything else.
+   */
+  private fun decideThenPlay(s: RxSession) {
+    val app = applicationContext
+    val work = Runnable {
+      var lease: VolumeArbiter.Lease? = null
+      var handedOff = false
+      try {
+        val t0 = SystemClock.elapsedRealtime()
+        var detail: ReadDetail? = null
+        val (inputs, first) = decideSafely { InputsReader(app, prefs).readDetailed().also { detail = it.detail }.inputs }
+        val readMs = SystemClock.elapsedRealtime() - t0
+        if (inputs != null && inputs.atHome == true) clearQuietUntilHome(app, "home at wake")
+        val d = if (first.level != Level.LOUD) first else {
+          val fraction = if (inputs?.route == Route.WIRED || inputs?.route == Route.BT_HEADPHONES) VolumeLevels.HEADPHONES else VolumeLevels.SPEAKER
+          val l = try { VolumeSession.acquire(app, fraction) } catch (e: Exception) {
+            WalkieLog.i("volume", "acquire failed: ${e.message}")
+            null
+          }
+          if (l?.ok == true) lease = l else l?.release()
+          afterVolume(first, leaseOk = l?.ok == true)
+        }
+        val reason = heldReason(d, inputsOk = inputs != null)
+        WalkieLog.i("gate", "${s.msgId}: ${d.level} rule=${d.rule} caps=${d.caps} read=${readMs}ms" + (reason?.let { " held=$it" } ?: ""))
+        DecisionLog.record(app, s.client, s.cfg.deviceId, decisionJson(s.msgId, inputs, d, readMs, reason, detail))
+        val l = lease
+        val obs = if (inputs != null) observeRoute(detail?.outputs ?: emptyList()) else null
+        handedOff = mainHandler.post { onDecided(s, d, l, obs) }
+      } catch (t: Throwable) {
+        WalkieLog.i("gate", "gate failed: ${t.javaClass.simpleName}: ${t.message}")
+      } finally {
+        if (!handedOff) {
+          lease?.release()
+          val err = Decision(Level.SILENT, "error:gate", emptyList())
+          try { DecisionLog.record(app, s.client, s.cfg.deviceId, decisionJson(s.msgId, null, err, 0, "error")) } catch (_: Throwable) {}
+          mainHandler.post { onDecided(s, err, null, null) }
+        }
+      }
+    }
+    try {
+      Thread(work, "walkie-gate").apply { priority = Thread.MAX_PRIORITY }.start()
+    } catch (e: Exception) {
+      WalkieLog.i("gate", "gate thread failed: ${e.message}")
+      onDecided(s, Decision(Level.SILENT, "error:thread", emptyList()), null, null)
+    }
+  }
+
+  /** "Quiet until I'm home" is over: the phone is home. Compare-and-set: only if it's still that override. */
+  private fun clearQuietUntilHome(ctx: Context, why: String) {
+    if (!prefs.clearOverrideIf { clearsQuietUntilHome(it, atHome = true) }) return
+    WalkieLog.i("override", "quiet until home cleared ($why)")
+    OverrideTile.requestUpdate(ctx)
+  }
+
+  private fun onDecided(s: RxSession, d: Decision, lease: VolumeArbiter.Lease?, obs: RouteObs?) {
+    if (rx !== s) { // torn down while deciding (e.g. the service is being destroyed)
+      lease?.release()
+      return
+    }
+    if (d.level == Level.LOUD && lease != null && obs != null) {
+      s.lease = lease
+      s.decidedObs = obs
+      // Extra triggers besides the track's own routing reports: device changes, becoming noisy, and a
+      // periodic recheck for the whole message. The first check runs once the track has started (onRouted).
+      s.routeWatch = RouteWatch(this, mainHandler) { noisy -> onRouteEvent(s, noisy) }.also { it.start() }
+      val ticker = object : Runnable {
+        override fun run() {
+          if (rx !== s || s.held != null || s.routeTicker !== this) return
+          requestRouteCheck(s)
+          mainHandler.postDelayed(this, ROUTE_TICK_MS)
+        }
+      }
+      s.routeTicker = ticker
+      mainHandler.postDelayed(ticker, ROUTE_TICK_MS)
+      s.player.start()
+    } else {
+      lease?.release()
+      holdRx(s, if (d.level == Level.LOUD) Level.BUZZ else d.level)
+    }
+  }
+
+  /** A device change or "becoming noisy" during a LOUD message. Noisy (headphones → speaker) stops at once
+   *  unless the message was already on the speaker; anything else re-reads the route. */
+  private fun onRouteEvent(s: RxSession, noisy: Boolean) {
+    val decided = s.decidedRoute ?: return
+    if (noisy && noisyStops(decided)) stopForRoute(s, "noisy") else requestRouteCheck(s)
+  }
+
+  /**
+   * Queues one route check on routeExec (coalesced: triggers while one is queued are merged). It compares the
+   * track's routed device, or the media route read when the track hasn't reported one, against the decision.
+   * Callable from any thread.
+   */
+  private fun requestRouteCheck(s: RxSession) {
+    if (s.held != null || s.decidedObs == null) return
+    if (!s.routeCheckPending.compareAndSet(false, true)) return
+    val app = applicationContext
+    try {
+      routeExec.execute {
+        s.routeCheckPending.set(false)
+        val decided = s.decidedObs
+        if (s.held != null || decided == null) return@execute
+        val now = try { InputsReader(app, prefs).observe(s.routed) } catch (e: Exception) { null } ?: return@execute
+        if (routeObsStops(decided, now)) mainHandler.post { stopForRoute(s, "${now.route}/${now.category}") }
+      }
+    } catch (e: Exception) {
+      s.routeCheckPending.set(false) // executor shut down: the service is going away
+    }
+  }
+
+  private fun stopForRoute(s: RxSession, now: String) {
+    if (rx !== s || s.held != null) return
+    WalkieLog.i("route", "${s.msgId}: output changed ${s.decidedObs} → $now; stopping playback")
+    switchToHeld(s, Level.SILENT, forcedOutcome = "route-changed", why = now, knock = false)
+  }
+
+  // ---------- held messages (spec §6.4) ----------
+
+  /**
+   * The message isn't played here: knock or buzz (at most once per friend per 60 s), count it in the held
+   * notification, then keep the socket until the message ends so the relay sees it was delivered, and ack
+   * with /held instead of /played.
+   */
+  private fun holdRx(s: RxSession, level: Level) = switchToHeld(s, level, forcedOutcome = null, why = null, knock = true)
+
+  /**
+   * Also used when a LOUD message can't go on (the route changed) or never made a sound: stops the player at
+   * once (no tail), releases the volume, drops the rest of the audio and finishes like any held message.
+   */
+  private fun switchToHeld(s: RxSession, level: Level, forcedOutcome: String?, why: String?, knock: Boolean, notify: Boolean = true) {
+    if (s.held != null) return
+    s.held = level
+    s.forcedOutcome = forcedOutcome
+    s.why = why
+    s.heldSince = SystemClock.elapsedRealtime()
+    s.stopRouteWatch()
+    if (s.decidedRoute != null) {
+      // Doesn't wait for the player thread. The volume is given back only once the track is silent.
+      s.player.abort { s.releaseLease() }
+      emitLevelZero(s.msgId, "receiver")
+    } else {
+      s.releaseLease()
+    }
+    s.buffer.discard() // nothing more is played: don't keep the audio (it's in the relay's history)
+    if (notify) {
+      if (knock) try { Knock.playThrottled(this, prefs, s.from, level) } catch (e: Exception) { WalkieLog.i("held", "knock failed: ${e.message}") }
+      try { HeldNotifier.onHeld(this, prefs, s.from, s.senderName) } catch (e: Exception) { WalkieLog.i("held", "notify failed: ${e.message}") }
+      WalkieBus.emit("onTransmissionHeld", mapOf("msgId" to s.msgId, "from" to s.from, "level" to levelName(level)))
+    }
+    pollHeld(s)
+  }
+
+  private fun pollHeld(s: RxSession) {
+    mainHandler.postDelayed({
+      if (rx !== s) return@postDelayed // torn down
+      val waited = SystemClock.elapsedRealtime() - s.heldSince
+      if (s.buffer.isEnded() || waited >= HELD_MAX_WAIT_MS) finishHeld(s, gaveUp = !s.buffer.isEnded())
+      else pollHeld(s)
+    }, HELD_POLL_MS)
+  }
+
+  private fun postHeld(s: RxSession, outcome: String) {
+    if (s.acked) return
+    s.acked = true
+    s.client.post("/held", JSONObject().put("deviceId", s.cfg.deviceId).put("msgId", s.msgId))
+    DecisionLog.outcome(this, s.client, s.cfg.deviceId, s.msgId, outcome, s.why)
+  }
+
+  private fun finishHeld(s: RxSession, gaveUp: Boolean) {
+    if (rx !== s) return
+    WalkieLog.i("rx", "held ${s.msgId} at ${s.held} ended=${!gaveUp} truncated=${s.truncated}")
+    postHeld(s, heldOutcome(s.forcedOutcome, gaveUp))
+    WalkieBus.emit("onTransmissionEnded", mapOf("msgId" to s.msgId, "truncated" to s.truncated))
+    teardownRx(s)
+    rxScheduler.finish(s.msgId)?.let { beginRx(it) }
+    updateForeground()
+    stopIfIdle()
   }
 
   private fun finishRx(s: RxSession) {
-    if (rx !== s) return
+    if (rx !== s || s.held != null) return // a held session finishes through finishHeld
+    if (endAck(s.firstAudio) == "held") {
+      // Never made a sound (track failed, gain refused, the socket died first): not heard, so not /played.
+      val frames = s.buffer.framesReceived()
+      WalkieLog.i("rx", "${s.msgId}: no audio was played ($frames frames received); holding it")
+      // An empty message (nothing ever arrived) is acked quietly: no notification for nothing to listen to.
+      val notify = noAudioNotifies(frames)
+      switchToHeld(s, Level.SILENT, forcedOutcome = null, why = if (notify) "no-audio" else "empty", knock = false, notify = notify)
+      return
+    }
+    s.stopRouteWatch()
     s.pipe.phases.durations().forEach { (k, v) -> s.marks.set(k, v) }
     s.marks.set("underruns", s.buffer.underruns.toLong())
     s.marks.set("catchUpMs", s.player.catchUpMs)
     val marks = s.marks.toMap()
     WalkieLog.i("rx", "done ${s.msgId} truncated=${s.truncated} skipped=${s.buffer.skippedFrames} marks=$marks")
+    s.acked = true
     s.client.post("/played", JSONObject().put("deviceId", s.cfg.deviceId).put("msgId", s.msgId))
+    DecisionLog.outcome(this, s.client, s.cfg.deviceId, s.msgId, "played")
     postMetrics(s.client, s.msgId, "receiver", marks)
     WalkieBus.emit("onTransmissionEnded", mapOf("msgId" to s.msgId, "truncated" to s.truncated))
     WalkieBus.emit("onLatencyMarks", mapOf("msgId" to s.msgId, "role" to "receiver", "marks" to marks))
@@ -160,11 +404,20 @@ class WalkieService : Service() {
   }
 
   private fun teardownRx(s: RxSession) {
+    s.stopRouteWatch()
     s.player.stop()
+    s.releaseLease() // after the player has stopped writing
     emitLevelZero(s.msgId, "receiver") // after the player thread is joined: nothing can follow it
     s.pipe.close()
     if (rx === s) rx = null
     releaseWakeLockIfIdle()
+  }
+
+  private fun levelName(l: Level) = when (l) {
+    Level.SILENT -> "silent"
+    Level.BUZZ -> "buzz"
+    Level.SOUND_ID -> "soundId"
+    Level.LOUD -> "loud"
   }
 
   // ---------- TX ----------
@@ -313,10 +566,18 @@ class WalkieService : Service() {
   }
 
   override fun onDestroy() {
-    rx?.let { teardownRx(it) }
+    rx?.let {
+      // Held but not acked yet: ack now (fire-and-forget) so the relay doesn't send a missed push for it.
+      if (it.held != null) {
+        if (it.why == null) it.why = "destroyed"
+        postHeld(it, heldOutcome(it.forcedOutcome, gaveUp = false))
+      }
+      teardownRx(it)
+    }
     tx?.let { stopTx() }
     control?.close()
     control = null
+    routeExec.shutdownNow()
     wakeLock?.let { if (it.isHeld) it.release() }
     super.onDestroy()
   }
@@ -364,6 +625,9 @@ class WalkieService : Service() {
     const val EXTRA_ON = "on"
     private const val CHANNEL_ID = "walkie"
     private const val NOTIFICATION_ID = 4242
+    private const val HELD_POLL_MS = 50L
+    private const val HELD_MAX_WAIT_MS = 120_000L
+    private const val ROUTE_TICK_MS = 500L
     private val mainHandler by lazy { android.os.Handler(android.os.Looper.getMainLooper()) }
 
     fun ensureChannel(ctx: Context) {

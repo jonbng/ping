@@ -10,6 +10,14 @@
   <uses-permission android:name="android.permission.WAKE_LOCK" />
   <uses-permission android:name="android.permission.VIBRATE" />
   <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
+  <!-- Playback safety (spec §6.2, §7): home Wi-Fi BSSID and geofence, Bluetooth device names and classes. -->
+  <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
+  <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
+  <uses-permission android:name="android.permission.ACCESS_BACKGROUND_LOCATION" />
+  <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
+  <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
+  <uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30" />
+  <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
 
   <application>
     <!-- mediaPlayback: receiving + warm mode; microphone: transmitting (only started while the app is visible). -->
@@ -25,5 +33,37 @@
         <action android:name="com.google.firebase.MESSAGING_EVENT" />
       </intent-filter>
     </service>
+
+    <!-- Playback safety. Internal PendingIntent targets: not exported. -->
+    <receiver android:name="expo.modules.walkieservice.HeldReset" android:exported="false" />
+    <receiver android:name="expo.modules.walkieservice.AnswerReceiver" android:exported="false" />
+    <receiver android:name="expo.modules.walkieservice.GeofenceReceiver" android:exported="false" />
+    <receiver android:name="expo.modules.walkieservice.NightCheckReceiver" android:exported="false" />
+    <!-- Sent by the system server, which reaches non-exported receivers. -->
+    <receiver android:name="expo.modules.walkieservice.BootReceiver" android:exported="false">
+      <intent-filter>
+        <action android:name="android.intent.action.BOOT_COMPLETED" />
+        <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+      </intent-filter>
+    </receiver>
+    <!-- The manual override tile (spec §6.6). TileService must be exported; only System UI holds the bind permission. -->
+    <service
+      android:name="expo.modules.walkieservice.OverrideTile"
+      android:exported="true"
+      android:label="Talkie"
+      android:icon="@android:drawable/ic_lock_silent_mode_off"
+      android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+      <intent-filter>
+        <action android:name="android.service.quicksettings.action.QS_TILE" />
+      </intent-filter>
+    </service>
+    <!-- Exported: these come from the Bluetooth process (not the system uid). Both actions are protected
+         broadcasts, and a spoofed one can at most post (or pre-empt) a question: it never sets a device kind. -->
+    <receiver android:name="expo.modules.walkieservice.BtWatcher" android:exported="true">
+      <intent-filter>
+        <action android:name="android.bluetooth.a2dp.profile.action.CONNECTION_STATE_CHANGED" />
+        <action android:name="android.bluetooth.device.action.ACL_CONNECTED" />
+      </intent-filter>
+    </receiver>
   </application>
 </manifest>

@@ -72,7 +72,7 @@ These cap the level at **Buzz** (no sound, vibration allowed), unless headphones
 - **Ringer set to silent or vibrate.** This reverses the v0 spec's §7 rule that the ringer doesn't affect playback. That rule was about testing delivery. For automatic playback, switching to silent is the clearest "I'm somewhere quiet" signal a person gives. With headphones, the ringer doesn't matter.
 - **Phone face down** (gravity mostly along −z, read at wake).
 - **Phone in a pocket or bag** (proximity sensor near and low light, read at wake).
-- **Media volume at 0.** The user chose quiet, so Talkie doesn't override it. *(Builder's-check call.)*
+- **Media volume at 0.** The user chose quiet, so Talkie doesn't override it. This cap applies **even with headphones**: Talkie never raises the volume from 0. *(Builder's-check and review calls.)*
 
 ### 6.2 Evidence that allows sound
 
@@ -84,7 +84,7 @@ Evaluated top to bottom. The first match sets the most the level can be, still c
 4. **A learned place and time bucket** (part 2) → Loud, Sound ID or Buzz depending on its counts (§6.3).
 5. **Anything else** → **Buzz**.
 
-**Talkie open on screen** (Jonathan, 2026-12-01): when the app is in the foreground with the screen on, Talkie treats it as if the user has already picked up the phone. The message plays **Loud** at the capped volume, through the earpiece if the phone is held to the ear (part 2). Only §6.1 still applies: the Silent blockers, and the ringer cap. Face down and pocket can't be true while the screen is in use.
+**Talkie open on screen** (Jonathan, 2026-12-01): when the app is in the foreground with the screen on, Talkie treats it as if the user has already picked up the phone. Over the phone's own speaker the message plays **Loud** at the capped volume, through the earpiece if the phone is held to the ear (part 2). Only §6.1 still applies: the Silent blockers, and the ringer cap. Face down and pocket can't be true while the screen is in use. A Bluetooth route keeps its own rule (rule 2): an open app doesn't make a speaker or unconfirmed earbuds Loud. *(Review call, 2026-12-01.)*
 
 A missing signal (permission denied, sensor unavailable, stale summary) never raises the level. If the location summary is older than its freshness limit, treat the place as unknown.
 
@@ -136,7 +136,7 @@ When Talkie plays out loud (message or sound ID), it sets its own level and igno
 - The phone sits somewhere new for two separate weekdays (part 2): "You're here a lot. Can Talkie play out loud here?" Yes / Only the knock / No.
 - The phone sits somewhere new overnight (part 2): "Is this home?"
 
-**Manual override** from a quick-settings tile and the app: "Loud OK for 1 h", "Quiet until I'm home", "Quiet for 1 h". The override beats the evidence rules but never §6.1, except that "Loud OK" lifts the ringer, face-down and pocket caps (the user has said so in words).
+**Manual override** from a quick-settings tile and the app: "Loud OK for 1 h", "Quiet until I'm home", "Quiet for 1 h". The override beats the evidence rules (a Quiet override also beats headphones) but never §6.1, except that "Loud OK" lifts the ringer, face-down and pocket caps (the user has said so in words).
 
 ### 6.7 Decision log
 
