@@ -1,14 +1,15 @@
 // Relay entry point. Env: PORT (8787), HOST (all interfaces), TALKIE_SECRET (required), PUBLIC_RELAY_URL,
 // FCM_SERVICE_ACCOUNT (path; default ../secrets/fcm-service-account.json; FCM disabled if missing),
 // OPENAI_API_KEY (enables transcripts via gpt-4o-mini-transcribe; transcripts are "none" without it),
-// ANTHROPIC_API_KEY (enables summaries of long live stretches; none without it).
+// DEEPINFRA_API_KEY (enables summaries of long live stretches; none without it), DEEPINFRA_SUMMARY_MODEL
+// (default google/gemma-4-31B-it-turbo).
 import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { FcmSender, parseServiceAccount } from "./push/fcm";
 import { PushRouter } from "./push/router";
 import { Registry } from "./registry";
 import { startRelay } from "./server";
-import { ClaudeSummarizer } from "./summarize";
+import { DeepInfraSummarizer } from "./summarize";
 import { OpenAiTranscriber } from "./transcribe";
 
 const port = Number(process.env.PORT ?? 8787);
@@ -37,8 +38,8 @@ if (existsSync(saPath)) {
 const openAiKey = process.env.OPENAI_API_KEY;
 if (!openAiKey) console.warn("[transcribe] DISABLED: no OPENAI_API_KEY");
 
-const anthropicKey = process.env.ANTHROPIC_API_KEY;
-if (!anthropicKey) console.warn("[summary] DISABLED: no ANTHROPIC_API_KEY");
+const deepInfraKey = process.env.DEEPINFRA_API_KEY;
+if (!deepInfraKey) console.warn("[summary] DISABLED: no DEEPINFRA_API_KEY");
 
 mkdirSync(dataDir, { recursive: true });
 const registry = new Registry(`${dataDir}/registry.json`);
@@ -53,6 +54,8 @@ const relay = startRelay({
   dbPath: `${dataDir}/talkie.sqlite`,
   audioDir: `${dataDir}/audio`,
   transcriber: openAiKey ? new OpenAiTranscriber(openAiKey) : undefined,
-  summarizer: anthropicKey ? new ClaudeSummarizer(anthropicKey) : undefined,
+  summarizer: deepInfraKey
+    ? new DeepInfraSummarizer(deepInfraKey, process.env.DEEPINFRA_SUMMARY_MODEL || undefined)
+    : undefined,
 });
 console.log(`[relay] listening on :${relay.port} (public ${relayUrl})`);
