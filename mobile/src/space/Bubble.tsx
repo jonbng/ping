@@ -1,29 +1,33 @@
 // One message in the thread (spec §5.1, prototype `.pill`): a quiet rounded pill, theirs tinted with
-// their color, mine neutral; the transcript (or "…" / "no transcript") and a small grey duration.
+// their color (deeper while unheard), mine neutral; the transcript (or "…" / "no transcript") and a small grey duration.
 // Tap replays it; while it plays a faint fill sweeps left to right over the message's duration.
 import { memo, useEffect, useState } from "react";
 import { Pressable, StyleSheet, Text } from "react-native";
 import Animated, {
   cancelAnimation,
   Easing,
+  interpolateColor,
   useAnimatedStyle,
   useSharedValue,
   withTiming,
 } from "react-native-reanimated";
 import type { MessageRow } from "../api/client";
 import { useReplaying } from "../talk/replay";
-import { canReplay, durationLabel, isLive, transcriptLabel } from "./threadData";
+import { canReplay, durationLabel, isLive, isUnheard, transcriptLabel } from "./threadData";
 
 export const MINE_BG = "#eae9e5";
 const EASE = Easing.bezier(0.22, 1, 0.36, 1);
 const ENTER = { duration: 400, easing: EASE };
 const FILL_OUT = { duration: 300, easing: EASE };
+const HEARD = { duration: 600, easing: EASE };
 
 type Props = {
   row: MessageRow;
   meId: string | null;
   /** Their bubble's tint: lighten(friend color, 0.82). */
   tint: string;
+  /** Their bubble while unheard: lighten(friend color, 0.6). */
+  unheardTint: string;
   onPress: (row: MessageRow) => void;
 };
 
@@ -38,7 +42,7 @@ function useNow(live: boolean): number {
   return now;
 }
 
-function BubbleView({ row, meId, tint, onPress }: Props) {
+function BubbleView({ row, meId, tint, unheardTint, onPress }: Props) {
   const mine = row.from === meId;
   const live = isLive(row);
   const now = useNow(live);
@@ -51,6 +55,16 @@ function BubbleView({ row, meId, tint, onPress }: Props) {
   const enterStyle = useAnimatedStyle(() => ({
     opacity: enter.value,
     transform: [{ translateY: (1 - enter.value) * 10 }],
+  }));
+
+  // Unheard → heard fades the deeper tint back to the normal one.
+  const unheard = isUnheard(row, meId);
+  const deep = useSharedValue(unheard ? 1 : 0);
+  useEffect(() => {
+    deep.value = withTiming(unheard ? 1 : 0, HEARD);
+  }, [unheard, deep]);
+  const bgStyle = useAnimatedStyle(() => ({
+    backgroundColor: interpolateColor(deep.value, [0, 1], [tint, unheardTint]),
   }));
 
   const fill = useSharedValue(0);
@@ -80,8 +94,9 @@ function BubbleView({ row, meId, tint, onPress }: Props) {
         }}
         accessibilityRole="button"
         accessibilityHint={canReplay(row) ? "replays the message" : undefined}
-        style={[styles.pill, { backgroundColor: mine ? MINE_BG : tint }]}
+        style={[styles.pill, mine ? { backgroundColor: MINE_BG } : null]}
       >
+        {mine ? null : <Animated.View pointerEvents="none" style={[StyleSheet.absoluteFill, bgStyle]} />}
         <Animated.View pointerEvents="none" style={[styles.fill, fillStyle]} />
         <Text style={styles.text}>{transcriptLabel(row)}</Text>
         <Text style={styles.dur}>{durationLabel(row, meId, now)}</Text>

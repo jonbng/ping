@@ -46,6 +46,9 @@ export function sortThread(rows: readonly MessageRow[]): MessageRow[] {
 /** Still being said (no end yet): "…", a running duration, not replayable. */
 export const isLive = (r: MessageRow): boolean => r.endedAt === null;
 export const canReplay = (r: MessageRow): boolean => r.endedAt !== null;
+/** Their finished message you haven't heard yet (live or replayed): drawn with a deeper tint. */
+export const isUnheard = (r: MessageRow, meId: string | null): boolean =>
+  r.from !== meId && r.endedAt !== null && !r.heard;
 
 /** m:ss; any sound at all reads at least 0:01. */
 export function fmtDuration(ms: number): string {

@@ -16,7 +16,6 @@ import type { Avatar } from "../blob/catalog";
 import type { Hold } from "../talk/hold";
 import { isLatchSlide, LATCH_DX } from "../talk/live";
 import type { Spot } from "./layout";
-import { UnheardDrop } from "./UnheardDrop";
 
 export const MOVE = { duration: 600, easing: Easing.bezier(0.22, 1, 0.36, 1) };
 const FADE = { duration: 350, easing: Easing.bezier(0.22, 1, 0.36, 1) };
@@ -44,8 +43,6 @@ type Props = {
   hold?: Hold;
   level?: SharedValue<number>;
   squeeze?: SharedValue<number>;
-  /** Messages from them you haven't heard: the droplet circles the blob. */
-  unheard?: boolean;
   /** Live talk (spec §5.1): they're here (wider eyes), so a sideways slide during a hold latches (§5.3). */
   awake?: boolean;
   /** Live talk (spec §5.3): this person's mic is latched; a small mark sits at the blob's side. */
@@ -186,17 +183,6 @@ export function FriendBlob(p: Props) {
           </Pressable>
         )}
       </Animated.View>
-      {p.unheard !== undefined ? (
-        <UnheardDrop
-          visible={p.unheard && !!spot}
-          color={p.avatar.color}
-          x={x}
-          y={y}
-          size={size}
-          shown={shown}
-          z={p.z}
-        />
-      ) : null}
       <Animated.View
         pointerEvents="none"
         accessible={!!p.latched}
