@@ -3,7 +3,14 @@ export const COLORS = ["#ff6b4a", "#ffb547", "#b9dd55", "#3ccf9e", "#4aa8ff", "#
 export const EYES = ["dots", "ovals", "tilted", "wide", "sleepy", "happy", "odd", "cyclops"] as const;
 export const SHAPES = ["round", "pebble", "bean", "cloud", "drop", "lump"] as const;
 
-export type Profile = { name: string; color: string; eyes: string; shape: string };
+// Sound IDs (spec 2026-12-02-sound-ids-design.md §6): a recipe the phone synthesizes.
+export const VOICES = ["marimba", "pluck", "bell", "whistle", "hum", "wood"] as const;
+export const MOTIFS = ["up", "down", "updown", "downup", "knock", "triple", "climb", "fall"] as const;
+export const PITCHES = ["low", "mid", "high"] as const;
+export type Sound = { v: 1; voice: string; motif: string; pitch: string };
+
+/** Avatar fields; `sound` is optional on input (a default is derived from the blob). */
+export type Profile = { name: string; color: string; eyes: string; shape: string; sound?: Sound };
 type Result<T> = { ok: true; value: T } | { ok: false; error: string };
 
 const MAX_NAME = 16;
@@ -24,6 +31,57 @@ function checkOne(field: "color" | "eyes" | "shape", v: unknown): Result<string>
   return { ok: true, value: v };
 }
 
+/** A sound recipe, given as an object or its JSON. Unknown keys are dropped. */
+export function checkSound(input: unknown): Result<Sound> {
+  let v = input;
+  if (typeof v === "string") {
+    try {
+      v = JSON.parse(v);
+    } catch {
+      return { ok: false, error: "sound is not JSON" };
+    }
+  }
+  if (typeof v !== "object" || v === null || Array.isArray(v)) return { ok: false, error: "sound must be an object" };
+  const o = v as Record<string, unknown>;
+  if (o.v !== 1) return { ok: false, error: "unknown sound version" };
+  const pick = (allowed: readonly string[], x: unknown) => (typeof x === "string" && allowed.includes(x) ? x : undefined);
+  const voice = pick(VOICES, o.voice), motif = pick(MOTIFS, o.motif), pitch = pick(PITCHES, o.pitch);
+  if (!voice || !motif || !pitch) return { ok: false, error: "unknown sound" };
+  return { ok: true, value: { v: 1, voice, motif, pitch } };
+}
+
+/** The canonical stored form: keys always in this order. */
+export function soundJson(s: Sound): string {
+  return JSON.stringify({ v: s.v, voice: s.voice, motif: s.motif, pitch: s.pitch });
+}
+
+const VOICE_FOR_SHAPE: Record<string, string> = {
+  round: "marimba", pebble: "wood", bean: "pluck", cloud: "hum", drop: "bell", lump: "whistle",
+};
+const MOTIF_FOR_EYES: Record<string, string> = {
+  dots: "knock", ovals: "updown", tilted: "up", wide: "triple", sleepy: "fall", happy: "climb", odd: "downup", cyclops: "down",
+};
+
+/** WCAG relative luminance of a #rrggbb color, 0–1. */
+function luminance(hex: string): number {
+  const ch = (i: number) => {
+    const c = parseInt(hex.slice(i, i + 2), 16) / 255;
+    return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+  };
+  return 0.2126 * ch(1) + 0.7152 * ch(3) + 0.0722 * ch(5);
+}
+
+/** Everyone's first sound, from their blob: shape → voice, eyes → motif, a dark or light color → low or high. */
+export function defaultSound(color: string, eyes: string, shape: string): Sound {
+  const l = /^#[0-9a-f]{6}$/i.test(color) ? luminance(color) : 0.4;
+  return {
+    v: 1,
+    voice: VOICE_FOR_SHAPE[shape] ?? "marimba",
+    motif: MOTIF_FOR_EYES[eyes] ?? "updown",
+    pitch: l < 0.3 ? "low" : l > 0.5 ? "high" : "mid",
+  };
+}
+
 export function validateProfilePatch(input: unknown): Result<Partial<Profile>> {
   if (typeof input !== "object" || input === null || Array.isArray(input)) return { ok: false, error: "profile must be an object" };
   const src = input as Record<string, unknown>;
@@ -38,6 +96,11 @@ export function validateProfilePatch(input: unknown): Result<Partial<Profile>> {
     const r = checkOne(f, src[f]);
     if (!r.ok) return r;
     out[f] = r.value;
+  }
+  if ("sound" in src) {
+    const r = checkSound(src.sound);
+    if (!r.ok) return r;
+    out.sound = r.value;
   }
   return { ok: true, value: out };
 }
