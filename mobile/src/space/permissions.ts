@@ -12,6 +12,7 @@ const AI_NOTE = "what you say is transcribed by OpenAI · long live talks are su
 const AI_NOTE_MS = 5000;
 
 let batteryTimer: ReturnType<typeof setTimeout> | null = null;
+let noteTimer: ReturnType<typeof setTimeout> | null = null;
 
 /**
  * Asks for RECORD_AUDIO and POST_NOTIFICATIONS (API 33+), the same calls the debug screen makes.
@@ -35,7 +36,13 @@ export async function requestPermissions(opts: { batteryOfferAfterMs?: number } 
     hideStatus();
     console.warn("permission request failed", e);
   }
-  showStatus(AI_NOTE, AI_NOTE_MS);
+  // In the pill sequence: after the ones the caller shows first (batteryOfferAfterMs), before the battery offer.
+  const noteAt = opts.batteryOfferAfterMs ?? 0;
+  if (noteTimer) clearTimeout(noteTimer);
+  noteTimer = setTimeout(() => {
+    noteTimer = null;
+    showStatus(AI_NOTE, AI_NOTE_MS);
+  }, noteAt);
 
   let status: Walkie.BatteryOptimizationStatus = "unknown";
   try {
@@ -53,7 +60,5 @@ export async function requestPermissions(opts: { batteryOfferAfterMs?: number } 
     });
   };
   if (batteryTimer) clearTimeout(batteryTimer);
-  const wait = Math.max(opts.batteryOfferAfterMs ?? 0, AI_NOTE_MS);
-  if (wait > 0) batteryTimer = setTimeout(offer, wait);
-  else offer();
+  batteryTimer = setTimeout(offer, noteAt + AI_NOTE_MS + 300);
 }
