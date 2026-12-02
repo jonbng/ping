@@ -1,6 +1,6 @@
 // Relay entry point. Env: PORT (8787), HOST (all interfaces), TALKIE_SECRET (required), PUBLIC_RELAY_URL,
 // FCM_SERVICE_ACCOUNT (path; default ../secrets/fcm-service-account.json; FCM disabled if missing),
-// OPENAI_API_KEY (enables transcripts: streamed while people talk via gpt-realtime-whisper, with
+// OPENAI_API_KEY (enables transcripts: streamed while people talk via gpt-live-transcribe, with
 // gpt-4o-mini-transcribe on the saved audio as the fallback; transcripts are "none" without it),
 // DEEPINFRA_API_KEY (enables summaries of long live stretches; none without it), DEEPINFRA_SUMMARY_MODEL
 // (default deepseek-ai/DeepSeek-V4.1-Flash-1017).

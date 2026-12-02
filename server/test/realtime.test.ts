@@ -68,7 +68,7 @@ function realtime(finalTimeoutMs = 1000) {
 }
 
 describe("OpenAiRealtimeTranscriber", () => {
-  test("configures a 24 kHz gpt-realtime-whisper session, holds audio until it's ready, streams text, commits at the end", async () => {
+  test("configures a 24 kHz gpt-live-transcribe session, holds audio until it's ready, streams text, commits at the end", async () => {
     const { s, sock, texts, url, headers } = realtime();
     expect(url).toBe("wss://api.openai.com/v1/realtime?intent=transcription");
     expect(headers.Authorization).toBe("Bearer sk-x");
@@ -77,7 +77,7 @@ describe("OpenAiRealtimeTranscriber", () => {
     sock.emit({ type: "session.created" });
     expect(sock.sent[0]).toEqual({
       type: "session.update",
-      session: { type: "transcription", audio: { input: { format: { type: "audio/pcm", rate: 24000 }, transcription: { model: "gpt-realtime-whisper" }, turn_detection: null } } },
+      session: { type: "transcription", audio: { input: { format: { type: "audio/pcm", rate: 24000 }, transcription: { model: "gpt-live-transcribe" }, turn_detection: null } } },
     });
     sock.emit({ type: "session.updated" });
     expect(sock.types()).toEqual(["session.update", "input_audio_buffer.append"]);
