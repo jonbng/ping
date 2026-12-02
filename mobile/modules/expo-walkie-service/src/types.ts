@@ -37,7 +37,8 @@ export type HeldLevel = "silent" | "buzz" | "soundId";
 
 export type PushTokenEvent = { token: string; platform: "android" };
 export type TalkCueEvent = { msgId: string };
-export type IncomingTransmissionEvent = { msgId: string; from: string; senderName: string };
+/** live: a friend who is here, talking to you in real time (live talk spec §6.2). */
+export type IncomingTransmissionEvent = { msgId: string; from: string; senderName: string; live?: boolean };
 export type TransmissionEndedEvent = { msgId: string; truncated: boolean };
 export type LatencyMarksEvent = { msgId: string; role: "sender" | "receiver"; marks: Record<string, number> };
 /** Live loudness 0..1 (~20/s) while sending or playing; a final level 0 ends each. */
@@ -45,6 +46,11 @@ export type LevelEvent = { msgId: string; role: "sender" | "receiver"; level: nu
 /** The message was not played out loud (spec §6.4); it stays in history. onTransmissionEnded follows once it ends. */
 export type TransmissionHeldEvent = { msgId: string; from: string; level: HeldLevel };
 export type WalkieErrorEvent = { code: string; message: string };
+/**
+ * A latch changed in a pair you're in (live talk spec §5.3), as the relay reports it. rejected is set when your
+ * own latch was refused ("friend_not_here", "not_here", "not_friends", "offline").
+ */
+export type LatchEvent = { by: string; with: string; on: boolean; rejected: string | null };
 
 export type WalkieEvents = {
   onPushToken: (e: PushTokenEvent) => void;
@@ -56,4 +62,5 @@ export type WalkieEvents = {
   onLatencyMarks: (e: LatencyMarksEvent) => void;
   onLevel: (e: LevelEvent) => void;
   onError: (e: WalkieErrorEvent) => void;
+  onLatch: (e: LatchEvent) => void;
 };

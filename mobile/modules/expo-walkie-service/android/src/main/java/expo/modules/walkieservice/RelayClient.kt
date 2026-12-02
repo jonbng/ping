@@ -195,14 +195,30 @@ class RelayClient(private val cfg: WalkieConfig, private val http: OkHttpClient 
     override fun close() = ws.cancel()
   }
 
-  /** Warm mode: a long-lived /ctl socket the relay uses instead of FCM. Reconnects with backoff 1–30 s. */
-  fun openControl(onMessage: (JSONObject) -> Unit): Closeable {
-    val ctl = ControlSocket(onMessage)
+  /** A sendable control socket. */
+  interface Control : Closeable {
+    /** False if not connected right now (the message is dropped). */
+    fun send(text: String): Boolean
+  }
+
+  /**
+   * The long-lived /ctl socket (warm mode and live-talk presence, see [ControlLink]): the relay uses it instead
+   * of FCM. Reconnects with backoff 1–30 s; [onOpen] runs on every (re)connect.
+   */
+  fun openControl(onOpen: () -> Unit = {}, onMessage: (JSONObject) -> Unit): Control {
+    val ctl = ControlSocket(onOpen, onMessage)
     ctl.connect()
     return ctl
   }
 
-  private inner class ControlSocket(private val onMessage: (JSONObject) -> Unit) : Closeable {
+  private inner class ControlSocket(private val onOpen: () -> Unit, private val onMessage: (JSONObject) -> Unit) : Control {
+    @Volatile private var open = false
+
+    override fun send(text: String): Boolean {
+      val w = ws ?: return false
+      return open && w.send(text)
+    }
+
     @Volatile private var closed = false
     @Volatile private var ws: WebSocket? = null
     private var backoffMs = 1_000L
@@ -213,11 +229,21 @@ class RelayClient(private val cfg: WalkieConfig, private val http: OkHttpClient 
       val socket = http.newWebSocket(Request.Builder().url(wsUrl("/ctl")).build(), object : WebSocketListener() {
         override fun onOpen(webSocket: WebSocket, response: Response) {
           backoffMs = 1_000L
+          open = true
           WalkieLog.i("ctl", "connected")
+          try { onOpen() } catch (e: Exception) { WalkieLog.i("ctl", "onOpen failed: ${e.message}") }
         }
-        override fun onMessage(webSocket: WebSocket, text: String) = onMessage(JSONObject(text))
-        override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) = reconnect("failure: ${t.message}")
-        override fun onClosed(webSocket: WebSocket, code: Int, reason: String) = reconnect("closed $code")
+        override fun onMessage(webSocket: WebSocket, text: String) {
+          try { onMessage(JSONObject(text)) } catch (e: Exception) { WalkieLog.i("ctl", "bad message: ${e.message}") }
+        }
+        override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+          open = false
+          reconnect("failure: ${t.message}")
+        }
+        override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+          open = false
+          reconnect("closed $code")
+        }
       })
       ws = socket
       // close() may have run while we were creating the socket; it couldn't see this one, so cancel it here.
@@ -233,8 +259,9 @@ class RelayClient(private val cfg: WalkieConfig, private val http: OkHttpClient 
 
     override fun close() {
       closed = true
+      open = false
       retry?.cancel(false)
-      ws?.close(1000, "warm off")
+      ws?.close(1000, "off")
     }
   }
 

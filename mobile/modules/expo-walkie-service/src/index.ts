@@ -16,9 +16,18 @@ declare class ExpoWalkieServiceModule extends NativeModule<WalkieEvents> {
   configure(cfg: WalkieConfig): Promise<void>;
   /** The config saved natively by configure(), plus the warm-mode flag; null if never configured. */
   getConfig(): Promise<(WalkieConfig & { warmMode: boolean; micSource: MicSource }) | null>;
-  /** Rejects with code E_NO_MIC_PERMISSION if RECORD_AUDIO is not granted. */
-  startTransmitting(to: string): Promise<{ msgId: string }>;
+  /**
+   * Rejects with code E_NO_MIC_PERMISSION if RECORD_AUDIO is not granted. live: the friend is here (live talk
+   * spec §6.2), so the talk uses call audio (echo cancellation) since they may talk back at the same time.
+   */
+  startTransmitting(to: string, live?: boolean): Promise<{ msgId: string }>;
+  /** Ends the current talk, including a latched one (hang up). */
   stopTransmitting(): Promise<void>;
+  /**
+   * on: keep the current talk to [to] going hands-free after the finger lifts (live talk spec §5.3). off: hang
+   * up. The relay confirms with onLatch, or rejects it (then the talk ends as a normal message).
+   */
+  setLatched(to: string, on: boolean): Promise<void>;
   /** Touch-down: rebuilds the pre-built mic recorder and spare /tx socket if missing. Records nothing; no-op without mic permission or config. */
   prepareTransmitting(): Promise<void>;
   /** No-op, kept so the tap path is symmetric with prepareTransmitting. */
@@ -52,7 +61,8 @@ export default Walkie;
 
 export const configure = (cfg: WalkieConfig) => Walkie.configure(cfg);
 export const getConfig = () => Walkie.getConfig();
-export const startTransmitting = (to: string) => Walkie.startTransmitting(to);
+export const startTransmitting = (to: string, live = false) => Walkie.startTransmitting(to, live);
+export const setLatched = (to: string, on: boolean) => Walkie.setLatched(to, on);
 export const stopTransmitting = () => Walkie.stopTransmitting();
 export const prepareTransmitting = () => Walkie.prepareTransmitting();
 export const cancelPrepare = () => Walkie.cancelPrepare();

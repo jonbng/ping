@@ -136,4 +136,29 @@ class JitterBufferTest {
     jb.push(f(1)); jb.push(f(2))
     assertEquals(3L, jb.framesReceived())
   }
+  private fun loudFrame(seq: Long): AudioFrame {
+    val b = ByteArray(640)
+    for (i in 0 until 320) { b[2 * i] = 0x88.toByte(); b[2 * i + 1] = 0x13 } // 5000
+    return AudioFrame(seq, seq * 20, b)
+  }
+
+  @Test fun liveDropsQuietFramesOnlyWhileTooMuchIsQueued() {
+    val jb = JitterBuffer(preRollMs = 20, dropSilenceAboveMs = 60)
+    // 0..5 quiet, 6 loud, 7 quiet: 8 frames (160 ms) queued.
+    (0L until 6L).forEach { jb.push(f(it)) }
+    jb.push(loudFrame(6)); jb.push(f(7))
+    // Quiet frames are skipped while more than 60 ms stays queued behind them; the loud one always plays.
+    assertEquals(4L, jb.pop()!!.seq) // 0..3 dropped (more than 3 frames behind each); 3 behind 4: not more
+    assertEquals(4, jb.droppedSilent)
+    assertEquals(5L, jb.pop()!!.seq)
+    assertEquals(6L, jb.pop()!!.seq)
+    assertEquals(7L, jb.pop()!!.seq)
+  }
+
+  @Test fun messagesNeverDropFrames() {
+    val jb = JitterBuffer()
+    (0L until 20L).forEach { jb.push(f(it)) }
+    assertEquals(0L, jb.pop()!!.seq)
+    assertEquals(0, jb.droppedSilent)
+  }
 }

@@ -70,7 +70,8 @@ class InputsReader(ctx: Context, private val prefs: Prefs) {
     val nm = ctx.getSystemService(NotificationManager::class.java)
     val am = ctx.getSystemService(AudioManager::class.java)
     val dnd = safeRead("dnd", quiet = true) { isDnd(nm.currentInterruptionFilter) }
-    val inCall = safeRead("inCall", quiet = true) { isInCall(am.mode) }
+    // Talkie's own live talk puts the phone in communication mode: that isn't "a call" (live talk spec §5.6).
+    val inCall = safeRead("inCall", quiet = true) { isInCall(am.mode) && !LiveAudio.active }
     val otherRec = safeRead("otherRecording", quiet = true) {
       otherRecording(am.activeRecordingConfigurations.map { it.clientAudioSessionId }, OwnRecording.snapshot())
     }

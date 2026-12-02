@@ -47,6 +47,7 @@ class WalkieModule : Module() {
       "onLatencyMarks",
       "onLevel",
       "onError",
+      "onLatch",
     )
 
     OnCreate {
@@ -56,6 +57,7 @@ class WalkieModule : Module() {
       AppVisibility.resumed(appContext.currentActivity)
       SpareTx.setForeground(appContext.currentActivity != null)
       MicPrewarm.setForeground(ctx, appContext.currentActivity != null)
+      ControlLink.setForeground(ctx, appContext.currentActivity != null)
       // Play services forgets geofences on reboot/update; the boot receiver covers most cases, app open the rest.
       try {
         HomeSetup.reregister(ctx)
@@ -81,6 +83,7 @@ class WalkieModule : Module() {
       AppVisibility.paused()
       SpareTx.setForeground(false)
       MicPrewarm.setForeground(ctx, false)
+      ControlLink.setForeground(ctx, false)
       networkCallback?.let { cb ->
         try { ctx.getSystemService(ConnectivityManager::class.java).unregisterNetworkCallback(cb) } catch (_: Exception) {}
       }
@@ -88,15 +91,26 @@ class WalkieModule : Module() {
     }
 
     // A pre-connected send socket only while the app is visible (spec C1: never a socket in the background).
+    // Live talk spec §5.1: visible = here (the control socket says so); leaving releases any latch (§5.3).
     OnActivityEntersForeground {
       AppVisibility.resumed(appContext.currentActivity)
       SpareTx.setForeground(true)
       MicPrewarm.setForeground(ctx, true)
+      ControlLink.setForeground(ctx, true)
     }
     OnActivityEntersBackground {
       AppVisibility.paused()
       SpareTx.setForeground(false)
       MicPrewarm.setForeground(ctx, false)
+      val latchedTo = LiveLatch.state.mine
+      ControlLink.setForeground(ctx, false)
+      if (latchedTo != null) {
+        try {
+          WalkieService.start(ctx, Intent(WalkieService.ACTION_UNLATCHED).putExtra(WalkieService.EXTRA_TO, latchedTo), foreground = false)
+        } catch (e: Exception) {
+          WalkieLog.i("module", "unlatch on leave failed: ${e.message}")
+        }
+      }
     }
 
     AsyncFunction("configure") { cfg: Map<String, Any?>, promise: Promise ->
@@ -110,6 +124,7 @@ class WalkieModule : Module() {
       val prefs = Prefs.of(ctx)
       prefs.config = c
       SpareTx.setConfig(c)
+      ControlLink.setConfig(ctx, c)
       MicPrewarm.refresh() // the mic permission is usually granted just before configure()
       WalkieLog.i("module", "configured as ${c.deviceId} → ${c.relayUrl}")
       if (prefs.warmMode) WalkieService.start(ctx, Intent(WalkieService.ACTION_WARM).putExtra(WalkieService.EXTRA_ON, true))
@@ -150,7 +165,8 @@ class WalkieModule : Module() {
       )
     }
 
-    AsyncFunction("startTransmitting") { to: String ->
+    // live: the friend is here (live talk spec §6.2), so this talk uses call audio and the voice-call mic.
+    AsyncFunction("startTransmitting") { to: String, live: Boolean? ->
       val pressAt = SystemClock.elapsedRealtime()
       if (ContextCompat.checkSelfPermission(ctx, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
         throw CodedException("E_NO_MIC_PERMISSION", "RECORD_AUDIO not granted", null)
@@ -171,7 +187,8 @@ class WalkieModule : Module() {
           Intent(WalkieService.ACTION_TX)
             .putExtra(WalkieService.EXTRA_TO, to)
             .putExtra(WalkieService.EXTRA_MSG_ID, msgId)
-            .putExtra(WalkieService.EXTRA_AT, pressAt),
+            .putExtra(WalkieService.EXTRA_AT, pressAt)
+            .putExtra(WalkieService.EXTRA_LIVE, live == true),
         )
       } catch (e: Exception) {
         // No service will stream into the early socket: close it now (the relay ends the message) and report.
@@ -194,6 +211,13 @@ class WalkieModule : Module() {
 
     AsyncFunction("stopTransmitting") {
       WalkieService.start(ctx, Intent(WalkieService.ACTION_TX_STOP), foreground = false)
+    }
+
+    // Live talk spec §5.3: on = keep the current talk's mic open hands-free (call before the finger lifts);
+    // off = hang up (stops the mic). The relay confirms or rejects via onLatch.
+    AsyncFunction("setLatched") { to: String, on: Boolean ->
+      val action = if (on) WalkieService.ACTION_LATCH else WalkieService.ACTION_TX_STOP
+      WalkieService.start(ctx, Intent(action).putExtra(WalkieService.EXTRA_TO, to), foreground = false)
     }
 
     AsyncFunction("setWarmMode") { on: Boolean ->
