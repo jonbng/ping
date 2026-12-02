@@ -30,8 +30,9 @@ fun decideSafely(read: () -> Inputs): Pair<Inputs?, Decision> {
 /**
  * TEMPORARY testing aid (Jonathan, 2026-12-02): in debuggable builds every message plays out loud, whatever the
  * gate decided, so the Loud path can be tested at night. Calls, other apps' recordings and failed reads still hold.
- * The real decision stays in the rule ("debug:always-loud (was SILENT blocker:dnd)"). Release builds are untouched.
- * Turn off by setting this to false.
+ * The real decision stays in the rule ("debug:always-loud (was SILENT blocker:dnd)"). Release builds are untouched
+ * unless built with `-PtalkieAlwaysLoud=true` (BuildConfig.ALWAYS_LOUD_BUILD), for a standalone test build without
+ * Metro. Turn off everywhere by setting this to false.
  */
 const val DEBUG_ALWAYS_LOUD = true
 

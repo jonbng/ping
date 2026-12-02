@@ -11,6 +11,12 @@ android {
   defaultConfig {
     versionCode 1
     versionName "0.1.0"
+    // Temporary testing aid: `./gradlew :app:assembleRelease -PtalkieAlwaysLoud=true` gives a standalone build that
+    // plays every message out loud (see DEBUG_ALWAYS_LOUD in DecisionLog.kt). Off unless the property is passed.
+    buildConfigField "boolean", "ALWAYS_LOUD_BUILD", (rootProject.findProperty("talkieAlwaysLoud") == "true").toString()
+  }
+  buildFeatures {
+    buildConfig true
   }
   lintOptions {
     abortOnError false
