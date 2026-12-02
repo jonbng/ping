@@ -28,16 +28,12 @@ fun decideSafely(read: () -> Inputs): Pair<Inputs?, Decision> {
 }
 
 /**
- * TEMPORARY testing aid (Jonathan, 2026-12-02): in debuggable builds every message plays out loud, whatever the
- * gate decided, so the Loud path can be tested at night. Calls, other apps' recordings and failed reads still hold.
- * The real decision stays in the rule ("debug:always-loud (was SILENT blocker:dnd)"). Release builds are untouched
- * unless built with `-PtalkieAlwaysLoud=true` (BuildConfig.ALWAYS_LOUD_BUILD), for a standalone test build without
- * Metro. Turn off everywhere by setting this to false.
+ * The "always out loud" setting ([Prefs.alwaysLoud], on by default for now; a testing aid): when [on], every message plays
+ * out loud whatever the gate decided, so the Loud path can be tested at night. Calls, other apps' recordings and
+ * failed reads still hold. The real decision stays in the rule ("debug:always-loud (was SILENT blocker:dnd)").
  */
-const val DEBUG_ALWAYS_LOUD = true
-
-fun debugAlwaysLoud(d: Decision, inputs: Inputs?, debuggable: Boolean): Decision {
-  if (!DEBUG_ALWAYS_LOUD || !debuggable || d.level == Level.LOUD) return d
+fun debugAlwaysLoud(d: Decision, inputs: Inputs?, on: Boolean): Decision {
+  if (!on || d.level == Level.LOUD) return d
   if (inputs == null || inputs.inCall || inputs.otherRecording) return d
   return Decision(Level.LOUD, "debug:always-loud (was ${d.level} ${d.rule})", d.caps)
 }

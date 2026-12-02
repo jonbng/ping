@@ -54,7 +54,7 @@ class WalkieService : Service() {
     WalkieLog.init(this)
     prefs = Prefs.of(this)
     ensureChannel(this)
-    // Before any playback: a previous process may have died with the volume lowered (VolumeSession).
+    // Before any playback: a previous process may have died with the volume changed (VolumeSession).
     try { VolumeSession.reconcile(this) } catch (e: Exception) { WalkieLog.i("volume", "reconcile failed: ${e.message}") }
   }
 
@@ -152,6 +152,7 @@ class WalkieService : Service() {
         WalkieBus.emit("onError", mapOf("code" to "E_PLAYBACK", "message" to msg))
       },
       onFrameWritten = { meter.push(it, SystemClock.elapsedRealtime()) },
+      speakerBoostMb = prefs.loudness.boostMb,
       onRouted = { dev ->
         routed = dev
         requestRouteCheck(this)
@@ -222,13 +223,14 @@ class WalkieService : Service() {
         val t0 = SystemClock.elapsedRealtime()
         var detail: ReadDetail? = null
         val (inputs, gated) = decideSafely { InputsReader(app, prefs).readDetailed().also { detail = it.detail }.inputs }
-        val debuggable = (app.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0
-        val first = debugAlwaysLoud(gated, inputs, debuggable || BuildConfig.ALWAYS_LOUD_BUILD)
+        val first = debugAlwaysLoud(gated, inputs, prefs.alwaysLoud)
         val readMs = SystemClock.elapsedRealtime() - t0
         if (inputs != null && inputs.atHome == true) clearQuietUntilHome(app, "home at wake")
         val d = if (first.level != Level.LOUD) first else {
-          val fraction = if (inputs?.route == Route.WIRED || inputs?.route == Route.BT_HEADPHONES) VolumeLevels.HEADPHONES else VolumeLevels.SPEAKER
-          val l = try { VolumeSession.acquire(app, fraction) } catch (e: Exception) {
+          val inEar = inputs?.route == Route.WIRED || inputs?.route == Route.BT_HEADPHONES
+          val loud = prefs.loudness
+          val fraction = if (inEar) VolumeLevels.HEADPHONES else loud.speaker
+          val l = try { VolumeSession.acquire(app, fraction, raise = !inEar && loud.raise) } catch (e: Exception) {
             WalkieLog.i("volume", "acquire failed: ${e.message}")
             null
           }
@@ -457,6 +459,7 @@ class WalkieService : Service() {
       onFrameWritten = { meter.push(it, SystemClock.elapsedRealtime()) },
       attributes = LiveAudio.attributes(),
       fadeMs = 0,
+      speakerBoostMb = prefs.loudness.boostMb,
     )
   }
 

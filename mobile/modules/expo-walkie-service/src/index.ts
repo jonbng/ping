@@ -1,6 +1,7 @@
 import { NativeModule, requireNativeModule } from "expo";
 import type {
   BatteryOptimizationStatus,
+  Loudness,
   MicSource,
   OverrideKind,
   SafetyState,
@@ -34,6 +35,13 @@ declare class ExpoWalkieServiceModule extends NativeModule<WalkieEvents> {
   cancelPrepare(): Promise<void>;
   setWarmMode(on: boolean): Promise<void>;
   setMicSource(source: MicSource): Promise<void>;
+  /** The loudness setting for the phone speaker ("loud" by default). */
+  getLoudness(): Promise<Loudness>;
+  /** Rejects with E_BAD_ARG for an unknown level. */
+  setLoudness(level: Loudness): Promise<void>;
+  /** Testing aid: every message plays out loud whatever the gate decides (calls and failed reads still hold). */
+  getAlwaysLoud(): Promise<boolean>;
+  setAlwaysLoud(on: boolean): Promise<void>;
   getBatteryOptimizationStatus(): Promise<BatteryOptimizationStatus>;
   openBatteryOptimizationSettings(): Promise<void>;
   /** Rejects with E_BAD_ARG for minutes outside 0..1439, non-whole minutes or start == end. */
@@ -54,7 +62,7 @@ declare class ExpoWalkieServiceModule extends NativeModule<WalkieEvents> {
   getRecentDecisions(n: number): Promise<string[]>;
   /** The user opened this friend: clears the held notification and its count. */
   clearHeld(friendId: string): Promise<void>;
-  /** Synchronous: on takes Talkie's capped volume for an app replay (never raises it), off gives it back. */
+  /** Synchronous: on takes Talkie's volume for an app replay (on the speaker it may raise it, per loudness), off gives it back. */
   setReplayVolume(on: boolean): void;
 }
 
@@ -70,6 +78,10 @@ export const prepareTransmitting = () => Walkie.prepareTransmitting();
 export const cancelPrepare = () => Walkie.cancelPrepare();
 export const setWarmMode = (on: boolean) => Walkie.setWarmMode(on);
 export const setMicSource = (source: MicSource) => Walkie.setMicSource(source);
+export const getLoudness = () => Walkie.getLoudness();
+export const setLoudness = (level: Loudness) => Walkie.setLoudness(level);
+export const getAlwaysLoud = () => Walkie.getAlwaysLoud();
+export const setAlwaysLoud = (on: boolean) => Walkie.setAlwaysLoud(on);
 export const getBatteryOptimizationStatus = () => Walkie.getBatteryOptimizationStatus();
 export const openBatteryOptimizationSettings = () => Walkie.openBatteryOptimizationSettings();
 export const setSleep = (sleep: SleepWindows) => Walkie.setSleep(sleep);

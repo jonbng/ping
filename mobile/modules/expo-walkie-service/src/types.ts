@@ -13,6 +13,9 @@ export type WalkieConfig = {
 /** Capture source experiment (spec C2): "voice" = VOICE_COMMUNICATION (echo cancellation), "mic" = plain MIC. */
 export type MicSource = "voice" | "mic";
 
+/** How loud messages and the knock play on the phone speaker. "quiet" never goes above your media volume. */
+export type Loudness = "quiet" | "normal" | "loud" | "max";
+
 export type BatteryOptimizationStatus = "exempt" | "optimized" | "unknown";
 
 /** A sleep window in minutes since midnight (0..1439). start > end crosses midnight; start == end is invalid. */

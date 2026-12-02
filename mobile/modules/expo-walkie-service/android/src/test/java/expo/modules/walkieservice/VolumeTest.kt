@@ -6,6 +6,10 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class VolumeTest {
+  // Fixed fractions so these tests exercise the arbiter, not the levels tuned by ear in VolumeLevels.
+  private val MSG = 0.45f
+  private val KNOCK = 0.2f
+
   private class FakeVolume(var index: Int, override val max: Int = 15) : AudioVolume {
     val sets = mutableListOf<Int>()
     var failSet = false
@@ -93,9 +97,9 @@ class VolumeTest {
   @Test fun knockThenMessageNeverRestoresMidPlayback() {
     val am = FakeVolume(12)
     val s = VolumeArbiter()
-    val knock = s.acquire(am, VolumeLevels.KNOCK_SPEAKER)
+    val knock = s.acquire(am, KNOCK)
     assertEquals(3, am.index)
-    val msg = s.acquire(am, VolumeLevels.SPEAKER)
+    val msg = s.acquire(am, MSG)
     assertEquals(3, am.index) // may only lower
     knock.release()
     assertTrue(am.index <= 7)
@@ -109,9 +113,9 @@ class VolumeTest {
   @Test fun messageThenKnockRestoresUserLevel() {
     val am = FakeVolume(12)
     val s = VolumeArbiter()
-    val msg = s.acquire(am, VolumeLevels.SPEAKER)
+    val msg = s.acquire(am, MSG)
     assertEquals(7, am.index)
-    val knock = s.acquire(am, VolumeLevels.KNOCK_SPEAKER)
+    val knock = s.acquire(am, KNOCK)
     assertEquals(3, am.index)
     knock.release()
     assertEquals(3, am.index)
@@ -122,9 +126,9 @@ class VolumeTest {
   @Test fun userChangeDuringOverlapIsKept() {
     val am = FakeVolume(12)
     val s = VolumeArbiter()
-    val msg = s.acquire(am, VolumeLevels.SPEAKER)
+    val msg = s.acquire(am, MSG)
     am.index = 10 // user presses volume-up mid-message
-    val knock = s.acquire(am, VolumeLevels.KNOCK_SPEAKER)
+    val knock = s.acquire(am, KNOCK)
     assertEquals(10, am.index) // Talkie stops touching it
     knock.release()
     msg.release()
@@ -134,9 +138,9 @@ class VolumeTest {
   @Test fun userChangeBeforeAnySetIsKept() {
     val am = FakeVolume(5)
     val s = VolumeArbiter()
-    val msg = s.acquire(am, VolumeLevels.SPEAKER) // 7 > 5: nothing set
+    val msg = s.acquire(am, MSG) // 7 > 5: nothing set
     am.index = 9
-    val knock = s.acquire(am, VolumeLevels.KNOCK_SPEAKER)
+    val knock = s.acquire(am, KNOCK)
     knock.release()
     msg.release()
     assertEquals(9, am.index)
@@ -147,14 +151,14 @@ class VolumeTest {
     val am = FakeVolume(12)
     val s = VolumeArbiter()
     val g = VolumeGuard(am, s)
-    g.apply(VolumeLevels.SPEAKER)
-    g.apply(VolumeLevels.KNOCK_SPEAKER)
+    g.apply(MSG)
+    g.apply(KNOCK)
     assertEquals(7, am.index)
     g.restore()
     assertEquals(12, am.index)
     // Releasing a lease twice doesn't end someone else's session.
-    val a = s.acquire(am, VolumeLevels.SPEAKER)
-    val b = s.acquire(am, VolumeLevels.SPEAKER)
+    val a = s.acquire(am, MSG)
+    val b = s.acquire(am, MSG)
     a.release()
     a.release()
     assertEquals(7, am.index)
@@ -165,9 +169,9 @@ class VolumeTest {
   @Test fun newSessionCapturesFreshUserIndex() {
     val am = FakeVolume(12)
     val s = VolumeArbiter()
-    s.acquire(am, VolumeLevels.SPEAKER).release()
+    s.acquire(am, MSG).release()
     am.index = 9
-    val l = s.acquire(am, VolumeLevels.SPEAKER)
+    val l = s.acquire(am, MSG)
     l.release()
     assertEquals(9, am.index)
   }
@@ -182,29 +186,29 @@ class VolumeTest {
 
   @Test fun failedSetGivesNotOk() {
     val am = FakeVolume(12).apply { failSet = true }
-    val l = VolumeArbiter().acquire(am, VolumeLevels.SPEAKER)
+    val l = VolumeArbiter().acquire(am, MSG)
     assertFalse(l.ok)
     l.release()
     assertEquals(12, am.index)
     val g = FakeVolume(12).apply { failGet = true }
-    assertFalse(VolumeArbiter().acquire(g, VolumeLevels.SPEAKER).ok)
+    assertFalse(VolumeArbiter().acquire(g, MSG).ok)
   }
 
   @Test fun okWhenNoLoweringNeededOrAtZero() {
-    assertTrue(VolumeArbiter().acquire(FakeVolume(2), VolumeLevels.SPEAKER).ok)
-    assertTrue(VolumeArbiter().acquire(FakeVolume(0), VolumeLevels.SPEAKER).ok)
-    assertTrue(VolumeArbiter().acquire(FakeVolume(12), VolumeLevels.SPEAKER).ok)
+    assertTrue(VolumeArbiter().acquire(FakeVolume(2), MSG).ok)
+    assertTrue(VolumeArbiter().acquire(FakeVolume(0), MSG).ok)
+    assertTrue(VolumeArbiter().acquire(FakeVolume(12), MSG).ok)
   }
 
   @Test fun knockSkipsWhenNotOk() {
     val am = FakeVolume(12).apply { failSet = true }
     val s = VolumeArbiter()
     var played = false
-    assertFalse(playIfVolumeOk({ s.acquire(am, VolumeLevels.KNOCK_SPEAKER) }) { played = true })
+    assertFalse(playIfVolumeOk({ s.acquire(am, KNOCK) }) { played = true })
     assertFalse(played)
     // The lease was released: a fresh session starts cleanly.
     am.failSet = false
-    assertTrue(playIfVolumeOk({ s.acquire(am, VolumeLevels.KNOCK_SPEAKER) }) { played = true; assertEquals(3, am.index) })
+    assertTrue(playIfVolumeOk({ s.acquire(am, KNOCK) }) { played = true; assertEquals(3, am.index) })
     assertTrue(played)
     assertEquals(12, am.index)
   }
@@ -213,7 +217,7 @@ class VolumeTest {
     val am = FakeVolume(12)
     val w = FakeWatch()
     val s = VolumeArbiter(w)
-    val l = s.acquire(am, VolumeLevels.SPEAKER)
+    val l = s.acquire(am, MSG)
     assertEquals(7, am.index)
     w.fire() // Talkie's own set: must not latch
     am.index = 6; w.fire()
@@ -228,7 +232,7 @@ class VolumeTest {
     val am = FakeVolume(12)
     val w = FakeWatch()
     val s = VolumeArbiter(w)
-    val l = s.acquire(am, VolumeLevels.SPEAKER)
+    val l = s.acquire(am, MSG)
     w.fire()
     l.release()
     assertEquals(12, am.index)
@@ -238,8 +242,8 @@ class VolumeTest {
     val am = FakeVolume(12)
     val w = FakeWatch()
     val s = VolumeArbiter(w)
-    val a = s.acquire(am, VolumeLevels.SPEAKER)
-    val b = s.acquire(am, VolumeLevels.KNOCK_SPEAKER)
+    val a = s.acquire(am, MSG)
+    val b = s.acquire(am, KNOCK)
     a.release()
     assertEquals(0, w.stops)
     b.release()
@@ -251,7 +255,7 @@ class VolumeTest {
     val kv = InMemoryKeyValueStore()
     val store = VolumeStore(kv)
     val am = FakeVolume(12)
-    val l = VolumeArbiter(store = store).acquire(am, VolumeLevels.SPEAKER)
+    val l = VolumeArbiter(store = store).acquire(am, MSG)
     assertEquals(VolumeStore.Saved(12, 7), store.load())
     l.release()
     assertEquals(null, store.load())
@@ -281,12 +285,12 @@ class VolumeTest {
   @Test fun eachSessionResetsUserIndex() {
     val am = FakeVolume(12)
     val s = VolumeArbiter()
-    val a = s.acquire(am, VolumeLevels.SPEAKER)
+    val a = s.acquire(am, MSG)
     am.index = 4 // user change latches this session
     a.release()
     assertEquals(4, am.index)
     am.index = 10
-    val b = s.acquire(am, VolumeLevels.SPEAKER)
+    val b = s.acquire(am, MSG)
     assertEquals(7, am.index) // fresh session: not latched, new user index
     b.release()
     assertEquals(10, am.index)
@@ -299,5 +303,51 @@ class VolumeTest {
     assertEquals(1f, fadeGain(900), 1e-6f)
     assertEquals(0f, fadeGain(-5), 1e-6f)
     assertEquals(1f, fadeGain(0, fadeMs = 0), 1e-6f)
+  }
+
+  // Loudspeaker playback may raise a low media volume, and puts it back afterwards.
+
+  @Test fun raiseLiftsLowVolumeAndRestores() {
+    val am = FakeVolume(3)
+    val l = VolumeArbiter().acquire(am, 0.8f, raise = true)
+    assertTrue(l.ok)
+    assertEquals(12, am.index)
+    l.release()
+    assertEquals(3, am.index)
+  }
+
+  @Test fun raiseNeverLiftsMutedVolume() {
+    val am = FakeVolume(0)
+    val l = VolumeArbiter().acquire(am, 0.8f, raise = true)
+    assertTrue(l.ok)
+    assertEquals(0, am.index)
+    l.release()
+    assertEquals(emptyList<Int>(), am.sets)
+  }
+
+  @Test fun withoutRaiseStaysAtOrBelowUser() {
+    val am = FakeVolume(3)
+    VolumeArbiter().acquire(am, 0.8f).release()
+    assertEquals(emptyList<Int>(), am.sets)
+  }
+
+  @Test fun laterAcquireInSessionNeverRaises() {
+    val am = FakeVolume(3)
+    val s = VolumeArbiter()
+    val knock = s.acquire(am, 0.4f, raise = true)
+    assertEquals(6, am.index)
+    val msg = s.acquire(am, 0.8f, raise = true)
+    assertEquals(6, am.index) // no jump mid-knock
+    knock.release(); msg.release()
+    assertEquals(3, am.index)
+  }
+
+  @Test fun raisedSessionIsRecoveredAfterProcessDeath() {
+    val store = VolumeStore(InMemoryKeyValueStore())
+    val am = FakeVolume(3)
+    VolumeArbiter(store = store).acquire(am, 0.8f, raise = true) // never released: process dies
+    assertEquals(VolumeStore.Saved(3, 12), store.load())
+    reconcileVolume(store, am)
+    assertEquals(3, am.index)
   }
 }

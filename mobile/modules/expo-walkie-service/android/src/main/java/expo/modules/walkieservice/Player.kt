@@ -6,6 +6,7 @@ import android.media.AudioFormat
 import android.media.AudioRouting
 import android.media.AudioTrack
 import android.media.PlaybackParams
+import android.media.audiofx.LoudnessEnhancer
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
@@ -38,6 +39,8 @@ class Player(
   /** Linear fade-in over the first [fadeMs] of written audio (spec §6.5). 0 disables it. */
   private val fadeMs: Long = 300,
   private val onRouted: (AudioDeviceInfo?) -> Unit = {},
+  /** Gain (millibels) added while the track plays on the built-in loudspeaker. 0 disables it. */
+  private val speakerBoostMb: Int = 0,
 ) {
   @Volatile private var running = false
   /** Total time played faster than 1.0x (receiver mark catchUpMs). */
@@ -50,6 +53,7 @@ class Player(
   private val trackLock = Any()
   private var current: AudioTrack? = null
   private var pendingSilenced: (() -> Unit)? = null
+  private var boost: LoudnessEnhancer? = null
 
   fun start() {
     if (running) return
@@ -93,6 +97,7 @@ class Player(
       track = buildTrack() // can throw (e.g. audio server busy): must not crash the process on a cold wake
       val t = track
       synchronized(trackLock) { current = t }
+      attachBoost(t)
       try {
         t.addOnRoutingChangedListener(routing, Handler(Looper.getMainLooper()))
       } catch (e: Exception) {
@@ -122,6 +127,8 @@ class Player(
           try { it.stop() } catch (_: Exception) {}
           it.release()
         }
+        boost?.let { try { it.release() } catch (_: Exception) {} }
+        boost = null
         silenced = pendingSilenced
         pendingSilenced = null
       }
@@ -161,7 +168,7 @@ class Player(
       track.play()
     }
     onStarted()
-    try { onRouted(track.routedDevice) } catch (_: Exception) {}
+    try { track.routedDevice.let { applyBoost(it); onRouted(it) } } catch (_: Exception) {}
     var first = true
     val catchUp = CatchUp()
     var speed = 1.0f
@@ -201,7 +208,26 @@ class Player(
 
   /** Ramps the gain from the audio actually heard so far, until it reaches 1. */
   private val routing = AudioRouting.OnRoutingChangedListener { r ->
+    try { applyBoost(r.routedDevice) } catch (_: Exception) {}
     try { onRouted(r.routedDevice) } catch (_: Exception) {}
+  }
+
+  /** Prepares the loudspeaker boost, disabled until [applyBoost] sees the track on the built-in speaker. */
+  private fun attachBoost(track: AudioTrack) {
+    if (speakerBoostMb <= 0) return
+    boost = try {
+      LoudnessEnhancer(track.audioSessionId).apply { setTargetGain(speakerBoostMb); enabled = false }
+    } catch (e: Exception) {
+      WalkieLog.i("player", "loudness boost unavailable: ${e.message}")
+      null
+    }
+  }
+
+  /** Boost only on the built-in loudspeaker: never in headphones or on a Bluetooth device. */
+  private fun applyBoost(device: AudioDeviceInfo?) {
+    val b = boost ?: return
+    val on = device?.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER
+    try { if (b.enabled != on) b.enabled = on } catch (_: Exception) {}
   }
 
   private fun updateFade(track: AudioTrack) {

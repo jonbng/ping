@@ -78,6 +78,16 @@ class Prefs(private val store: KeyValueStore) {
     get() = store.getString("micSource") ?: "voice"
     set(v) = store.putString("micSource", if (v == "voice") null else v)
 
+  /** Testing aid: every message plays out loud whatever the gate decides (see [debugAlwaysLoud]). On by default for now. */
+  var alwaysLoud: Boolean
+    get() = store.getString("alwaysLoud") != "0"
+    set(v) = store.putString("alwaysLoud", if (v) null else "0")
+
+  /** How loud messages and the knock play on the phone speaker. An unknown stored value reads as the default. */
+  var loudness: Loudness
+    get() = Loudness.of(store.getString("loudness"))
+    set(v) = store.putString("loudness", if (v == Loudness.DEFAULT) null else v.key)
+
   // --- Playback safety settings. Read on a cold FCM wake: a corrupt stored value must read as the
   // default, never throw. ---
 
