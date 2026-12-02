@@ -15,7 +15,7 @@ import { MetricsBook } from "./metrics";
 import { decodeFrame, FRAME_HEADER_BYTES, parseControl, type ServerControl } from "./protocol";
 import type { ControlChannel, WakeResult } from "./push/router";
 import { Registry } from "./registry";
-import { TranscriptionQueue, type Transcriber } from "./transcribe";
+import { TranscriptionQueue, type SpeechContext, type Transcriber } from "./transcribe";
 import { framesToPcm } from "./audio";
 import { LiveLog, LiveState, SUMMARY_MIN_MS, transcriptText } from "./live";
 import { Presence } from "./presence";
@@ -122,16 +122,52 @@ export function startRelay(opts: RelayOptions): Relay {
       myLatch: live.latchedWith(me) === friend,
     }),
   });
+  /** Hints for the transcriber: who is talking to whom, and names they're likely to say. */
+  const speechContext = (from: string, to: string, live: boolean): SpeechContext => {
+    const a = users.byId(from)?.name ?? "";
+    const b = users.byId(to)?.name ?? "";
+    const friends = [...users.friendsOf(from), ...users.friendsOf(to)].map((f) => f.name);
+    return {
+      prompt: live ? `A live voice conversation between two friends, ${a} and ${b}.` : `A voice message from ${a} to their friend ${b}.`,
+      keywords: [a, b, ...friends],
+    };
+  };
+  const loadWav = async (path: string | undefined) => {
+    if (!path) return undefined;
+    const f = Bun.file(path);
+    if (!(await f.exists())) return undefined;
+    return { bytes: await f.bytes(), mime: "audio/wav" };
+  };
+  /** Where a message's or an utterance's audio, hints and transcript live. */
+  type Job = {
+    load(id: string): Promise<{ bytes: Uint8Array; mime: string } | undefined>;
+    context(id: string): SpeechContext | undefined;
+    save(id: string, status: "done" | "failed" | "none", text?: string): void;
+    queue(): TranscriptionQueue;
+  };
+  const messageJob: Job = {
+    load: (id) => loadWav(messages.audioPath(id)),
+    context: (id) => {
+      const r = messages.get(id);
+      return r ? speechContext(r.from, r.to, false) : undefined;
+    },
+    save: (id, status, text) => saveMessageTranscript(id, status, text),
+    queue: () => transcriptions,
+  };
+  const utteranceJob: Job = {
+    load: (id) => loadWav(liveLog.utterancePath(id)),
+    context: (id) => {
+      const p = liveLog.utteranceParties(id);
+      return p ? speechContext(p.speaker, p.other, true) : undefined;
+    },
+    save: (id, status, text) => saveUtteranceTranscript(id, status, text),
+    queue: () => liveTranscriptions,
+  };
   const transcriptions = new TranscriptionQueue({
     transcriber: opts.transcriber,
     log,
-    load: async (id) => {
-      const path = messages.audioPath(id);
-      if (!path) return undefined;
-      const f = Bun.file(path);
-      if (!(await f.exists())) return undefined;
-      return { bytes: await f.bytes(), mime: "audio/wav" };
-    },
+    context: (id) => messageJob.context(id),
+    load: (id) => messageJob.load(id),
     save: (id, status, text) => saveMessageTranscript(id, status, text),
   });
   function saveMessageTranscript(id: string, status: "done" | "failed" | "none", text?: string): void {
@@ -174,13 +210,8 @@ export function startRelay(opts: RelayOptions): Relay {
   const liveTranscriptions = new TranscriptionQueue({
     transcriber: opts.transcriber,
     log,
-    load: async (id) => {
-      const path = liveLog.utterancePath(id);
-      if (!path) return undefined;
-      const f = Bun.file(path);
-      if (!(await f.exists())) return undefined;
-      return { bytes: await f.bytes(), mime: "audio/wav" };
-    },
+    context: (id) => utteranceJob.context(id),
+    load: (id) => utteranceJob.load(id),
     save: (id, status, text) => saveUtteranceTranscript(id, status, text),
   });
   function saveUtteranceTranscript(id: string, status: "done" | "failed" | "none", text?: string): void {
@@ -195,23 +226,34 @@ export function startRelay(opts: RelayOptions): Relay {
     }
     maybeFinish(stretchId);
   }
-  /** The stream's final text is the transcript; if it failed, the batch queue transcribes the saved audio. */
-  const settleStream = (
-    id: string,
-    stream: LiveTranscript,
-    save: (id: string, status: "done", text: string) => void,
-    fallback: (id: string) => void,
-  ) =>
+  /**
+   * Once the audio has ended: the streamed text was only for showing it live. The saved transcript comes from
+   * a final pass over the whole recording (more accurate: it hears every word in context), or the stream's
+   * final text if that pass fails. If the stream itself failed, the queue transcribes the saved audio.
+   */
+  const settleStream = (id: string, stream: LiveTranscript, job: Job) =>
     stream
       .finish()
       .then(
-        (text) => save(id, "done", text),
+        async (streamed) => {
+          const final = await finalPass(id, job).catch((err) => {
+            log(`[transcribe] ${id} final pass FAILED ${err}; keeping the streamed text`);
+            return undefined;
+          });
+          job.save(id, "done", final || streamed);
+        },
         (err) => {
           log(`[stream] ${id} FAILED ${err}; transcribing the saved audio instead`);
-          fallback(id);
+          job.queue().enqueue(id);
         },
       )
       .catch((err) => log(`[stream] ${id} SAVE FAILED ${err}`));
+  const finalPass = async (id: string, job: Job): Promise<string | undefined> => {
+    if (!opts.transcriber) return undefined;
+    const file = await job.load(id);
+    if (!file) return undefined;
+    return (await opts.transcriber.transcribe(file.bytes, file.mime, job.context(id))).trim() || undefined;
+  };
 
   // Live deliveries still streaming, by msgId: if the receiver leaves, they fall back to the cold path.
   const liveInFlight = new Map<string, Extract<WsData, { kind: "tx" }>>();
@@ -335,7 +377,7 @@ export function startRelay(opts: RelayOptions): Relay {
         : { type: "transcript", msgId, status: "partial", text };
       hub.emit(from, e);
       hub.emit(to, e);
-    });
+    }, speechContext(from, to, stretchId !== undefined));
 
   const endTx = (data: Extract<WsData, { kind: "tx" }>, truncated: boolean) => {
     clearTimeout(data.idle);
@@ -358,7 +400,7 @@ export function startRelay(opts: RelayOptions): Relay {
       liveLog
         .addUtterance({ id: msgId, stretchId, speaker: m.from, startedAt: m.startedAt, endedAt: m.endedAt ?? Date.now(), pcm: framesToPcm(m.frames) })
         .then(() => {
-          if (stream) settleStream(msgId, stream, saveUtteranceTranscript, (id) => liveTranscriptions.enqueue(id));
+          if (stream) settleStream(msgId, stream, utteranceJob);
           else liveTranscriptions.enqueue(msgId);
         })
         .catch((err) => {
@@ -378,7 +420,7 @@ export function startRelay(opts: RelayOptions): Relay {
         hub.emit(m.from, e);
         hub.emit(m.to, e);
         if (kept && messages.get(msgId)?.transcriptStatus === "pending") {
-          if (stream) settleStream(msgId, stream, saveMessageTranscript, (id) => transcriptions.enqueue(id));
+          if (stream) settleStream(msgId, stream, messageJob);
           else transcriptions.enqueue(msgId);
         } else stream?.abort();
       })

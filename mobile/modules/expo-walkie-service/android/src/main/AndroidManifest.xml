@@ -39,6 +39,7 @@
     <receiver android:name="expo.modules.walkieservice.AnswerReceiver" android:exported="false" />
     <receiver android:name="expo.modules.walkieservice.GeofenceReceiver" android:exported="false" />
     <receiver android:name="expo.modules.walkieservice.NightCheckReceiver" android:exported="false" />
+    <receiver android:name="expo.modules.walkieservice.SleepSampleReceiver" android:exported="false" />
     <!-- Sent by the system server, which reaches non-exported receivers. -->
     <receiver android:name="expo.modules.walkieservice.BootReceiver" android:exported="false">
       <intent-filter>

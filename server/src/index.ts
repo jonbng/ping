@@ -1,7 +1,9 @@
 // Relay entry point. Env: PORT (8787), HOST (all interfaces), TALKIE_SECRET (required), PUBLIC_RELAY_URL,
 // FCM_SERVICE_ACCOUNT (path; default ../secrets/fcm-service-account.json; FCM disabled if missing),
-// OPENAI_API_KEY (enables transcripts: streamed while people talk via gpt-live-transcribe, with
-// gpt-4o-mini-transcribe on the saved audio as the fallback; transcripts are "none" without it),
+// OPENAI_API_KEY (enables transcripts: streamed while people talk via gpt-live-transcribe, then a final pass
+// over the whole recording with gpt-transcribe, which also transcribes when a stream fails; "none" without it),
+// TRANSCRIBE_LANGUAGES (languages to expect, default "da,en"), TRANSCRIBE_DELAY (streaming latency vs accuracy:
+// minimal|low|medium|high|xhigh, default high),
 // DEEPINFRA_API_KEY (enables summaries of long live stretches; none without it), DEEPINFRA_SUMMARY_MODEL
 // (default deepseek-ai/DeepSeek-V4.1-Flash-1017).
 import { existsSync, mkdirSync, readFileSync } from "node:fs";
@@ -38,6 +40,9 @@ if (existsSync(saPath)) {
 }
 
 const openAiKey = process.env.OPENAI_API_KEY;
+const languages = (process.env.TRANSCRIBE_LANGUAGES ?? "da,en").split(",").map((l) => l.trim()).filter(Boolean);
+const DELAYS = ["minimal", "low", "medium", "high", "xhigh"] as const;
+const delay = DELAYS.find((d) => d === process.env.TRANSCRIBE_DELAY) ?? "high";
 if (!openAiKey) console.warn("[transcribe] DISABLED: no OPENAI_API_KEY");
 
 const deepInfraKey = process.env.DEEPINFRA_API_KEY;
@@ -55,8 +60,8 @@ const relay = startRelay({
   decisionsFile: `${dataDir}/decisions.jsonl`,
   dbPath: `${dataDir}/talkie.sqlite`,
   audioDir: `${dataDir}/audio`,
-  transcriber: openAiKey ? new OpenAiTranscriber(openAiKey) : undefined,
-  streamingTranscriber: openAiKey ? new OpenAiRealtimeTranscriber(openAiKey) : undefined,
+  transcriber: openAiKey ? new OpenAiTranscriber(openAiKey, { languages }) : undefined,
+  streamingTranscriber: openAiKey ? new OpenAiRealtimeTranscriber(openAiKey, { languages, delay }) : undefined,
   summarizer: deepInfraKey
     ? new DeepInfraSummarizer(deepInfraKey, process.env.DEEPINFRA_SUMMARY_MODEL || undefined)
     : undefined,

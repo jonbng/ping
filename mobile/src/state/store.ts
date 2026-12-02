@@ -185,14 +185,6 @@ export const useStore = create<StoreState>((set, get) => ({
         }
         return;
       }
-      case "utterance": {
-        for (const [fid, list] of Object.entries(s.stretches)) {
-          if (!list.some((x) => x.id === e.stretchId)) continue;
-          set({ stretches: { ...s.stretches, [fid]: list.map((x) => (x.id === e.stretchId ? upsertUtterance(x, e.utterance) : x)) } });
-          return;
-        }
-        return;
-      }
       case "presence": {
         set({
           friends: s.friends.map((f) =>
@@ -211,6 +203,14 @@ export const useStore = create<StoreState>((set, get) => ({
           stretches: { ...s.stretches, [other]: upsertStretch(s.stretches[other] ?? [], e.stretch) },
           order: e.stretch.status === "open" ? [other, ...s.order.filter((x) => x !== other)] : s.order,
         });
+        return;
+      }
+      case "utterance": {
+        for (const [fid, list] of Object.entries(s.stretches)) {
+          if (!list.some((x) => x.id === e.stretchId)) continue;
+          set({ stretches: { ...s.stretches, [fid]: list.map((x) => (x.id === e.stretchId ? upsertUtterance(x, e.utterance) : x)) } });
+          return;
+        }
         return;
       }
       case "held": {

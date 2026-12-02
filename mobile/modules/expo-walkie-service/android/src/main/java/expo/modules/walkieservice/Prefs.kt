@@ -105,6 +105,32 @@ class Prefs(private val store: KeyValueStore) {
         .toString())
     }
 
+  /** True once the sleep window was set by hand (setSleep): the learner then leaves it alone. */
+  var sleepManual: Boolean
+    get() = store.getString("safety.sleepManual") == "1"
+    set(v) = store.putString("safety.sleepManual", if (v) "1" else null)
+
+  /** When sleep learning started (the first sample); [nowMs] if it hasn't yet. */
+  fun sleepLearnSinceMs(nowMs: Long): Long = store.getString("safety.sleepSince")?.toLongOrNull() ?: nowMs
+
+  /** The learner's samples, oldest first. Stored as [atMs, on 0/1, alarmMs or 0]. */
+  val sleepSamples: List<SleepSample>
+    get() = readJson("safety.sleepSamples", ::JSONArray) { a ->
+      (0 until a.length()).map { i ->
+        val e = a.getJSONArray(i)
+        SleepSample(e.getLong(0), e.getInt(1) == 1, e.getLong(2).takeIf { it > 0 })
+      }
+    } ?: emptyList()
+
+  /** Appends [s] and drops samples older than [keepAfterMs]. */
+  fun addSleepSample(s: SleepSample, keepAfterMs: Long) {
+    if (store.getString("safety.sleepSince") == null) store.putString("safety.sleepSince", s.atMs.toString())
+    val kept = (sleepSamples + s).filter { it.atMs >= keepAfterMs }
+    store.putString("safety.sleepSamples", JSONArray(kept.map {
+      JSONArray().put(it.atMs).put(if (it.screenOn) 1 else 0).put(it.alarmMs ?: 0L)
+    }).toString())
+  }
+
   var bold: Boolean
     get() = store.getString("safety.bold") == "1"
     set(v) = store.putString("safety.bold", if (v) "1" else null)

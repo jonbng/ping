@@ -64,6 +64,7 @@ class WalkieModule : Module() {
       try {
         HomeSetup.reregister(ctx)
         NightCheck.schedule(ctx)
+        SleepLearner.schedule(ctx)
       } catch (e: Exception) {
         WalkieLog.i("module", "home setup failed: ${e.message}")
       }
@@ -105,15 +106,8 @@ class WalkieModule : Module() {
       AppVisibility.paused()
       SpareTx.setForeground(false)
       MicPrewarm.setForeground(ctx, false)
-      val latchedTo = LiveLatch.state.mine
-      ControlLink.setForeground(ctx, false)
-      if (latchedTo != null) {
-        try {
-          WalkieService.start(ctx, Intent(WalkieService.ACTION_UNLATCHED).putExtra(WalkieService.EXTRA_TO, latchedTo), foreground = false)
-        } catch (e: Exception) {
-          WalkieLog.i("module", "unlatch on leave failed: ${e.message}")
-        }
-      }
+      // Leaving ends a call, except the screen turning off during one (it goes on; see LiveLeave).
+      LiveLeave.onBackground(ctx)
     }
 
     AsyncFunction("configure") { cfg: Map<String, Any?>, promise: Promise ->
@@ -260,6 +254,7 @@ class WalkieModule : Module() {
       val windows = SleepWindows(sleepWindowArg(sleep, "weeknight"), sleepWindowArg(sleep, "weekend"))
       try {
         Prefs.of(ctx).sleep = windows
+        Prefs.of(ctx).sleepManual = true
       } catch (e: IllegalArgumentException) {
         throw CodedException("E_BAD_ARG", e.message ?: "invalid sleep window", e)
       }

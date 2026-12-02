@@ -165,6 +165,7 @@ object ControlLink {
   @Synchronized fun setForeground(ctx: Context, on: Boolean) {
     appCtx = ctx.applicationContext
     if (cfg == null) cfg = Prefs.of(ctx).config
+    if (on) ScreenOffCall.end(ctx)
     foreground = on
     update()
   }
@@ -241,6 +242,10 @@ object ControlLink {
         WalkieLog.i("ctl", "latch $by → $with on=$on${rejected?.let { " rejected=$it" } ?: ""}")
         WalkieBus.emit("onLatch", mapOf("by" to by, "with" to with, "on" to on, "rejected" to rejected))
         // The relay dropped my latch (rejected, or my friend left): stop the hands-free mic.
+        if (by == c.deviceId && !on && ScreenOffCall.active) {
+          // The call ended while the screen is off (they left, or the relay dropped it): we aren't here anymore.
+          LiveLeave.leave(ctx, null)
+        }
         if (by == c.deviceId && !on) {
           try {
             WalkieService.start(ctx, Intent(WalkieService.ACTION_UNLATCHED).putExtra(WalkieService.EXTRA_TO, with), foreground = false)
@@ -250,5 +255,82 @@ object ControlLink {
         }
       }
     }
+  }
+}
+
+/**
+ * Leaving the app during a call (live talk spec §5.3, revised 2026-12-02): the call survives the screen
+ * turning off (phone in a pocket, headphones in). Going Home or to another app ends it, as before. So does
+ * unlocking the phone into something other than Talkie ([ScreenOffCall]).
+ */
+object LiveLeave {
+  fun onBackground(ctx: Context) {
+    val latchedTo = LiveLatch.state.mine
+    val screenOff = try {
+      ctx.getSystemService(android.os.PowerManager::class.java)?.isInteractive == false
+    } catch (_: Exception) {
+      false
+    }
+    if (latchedTo != null && screenOff) {
+      WalkieLog.i("live", "screen off on a call with $latchedTo: staying on")
+      ScreenOffCall.begin(ctx)
+      return
+    }
+    leave(ctx, latchedTo)
+  }
+
+  /** Not here anymore: the relay releases our latches; the service stops a latched mic right away. */
+  fun leave(ctx: Context, latchedTo: String?) {
+    ScreenOffCall.end(ctx)
+    ControlLink.setForeground(ctx, false)
+    if (latchedTo == null) return
+    try {
+      WalkieService.start(ctx, Intent(WalkieService.ACTION_UNLATCHED).putExtra(WalkieService.EXTRA_TO, latchedTo), foreground = false)
+    } catch (e: Exception) {
+      WalkieLog.i("live", "unlatch on leave failed: ${e.message}")
+    }
+  }
+}
+
+/**
+ * A call going on with the screen off. When the phone is unlocked (USER_PRESENT) and Talkie isn't back in
+ * front within [GRACE_MS], the person went somewhere else: that's leaving. Ends on its own when Talkie comes
+ * back to the foreground or the call ends.
+ */
+object ScreenOffCall {
+  @Volatile var active = false
+    private set
+  private var receiver: android.content.BroadcastReceiver? = null
+  private val main = Handler(Looper.getMainLooper())
+  private const val GRACE_MS = 1_500L
+
+  @Synchronized fun begin(ctx: Context) {
+    if (active) return
+    active = true
+    val app = ctx.applicationContext
+    val r = object : android.content.BroadcastReceiver() {
+      override fun onReceive(c: Context?, i: Intent?) {
+        main.postDelayed({
+          if (!active || AppVisibility.foreground) return@postDelayed
+          WalkieLog.i("live", "unlocked into another app: leaving the call")
+          LiveLeave.leave(app, LiveLatch.state.mine)
+        }, GRACE_MS)
+      }
+    }
+    receiver = r
+    try {
+      androidx.core.content.ContextCompat.registerReceiver(
+        app, r, android.content.IntentFilter(Intent.ACTION_USER_PRESENT), androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED,
+      )
+    } catch (e: Exception) {
+      WalkieLog.i("live", "unlock watch failed: ${e.message}")
+    }
+  }
+
+  @Synchronized fun end(ctx: Context) {
+    if (!active) return
+    active = false
+    receiver?.let { try { ctx.applicationContext.unregisterReceiver(it) } catch (_: Exception) {} }
+    receiver = null
   }
 }

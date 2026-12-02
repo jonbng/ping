@@ -1,10 +1,7 @@
-// Pure helpers for playback safety in the app (spec §6.4–§6.7): onboarding times, the override row,
+// Pure helpers for playback safety in the app (spec §6.4–§6.7): the override row,
 // the sender's "will hear it later" pill, the debug "why" list and the replay link. Unit-tested under bun.
 import type { MessageRow, ServerEvent } from "../api/client";
 import type { OverrideKind, SafetyOverride } from "../../modules/expo-walkie-service/src";
-
-const DAY = 24 * 60;
-const STEP = 30;
 
 /** The sender's pill when the receiver's phone held the message; null for anyone else. */
 export function heldCopy(
@@ -28,12 +25,6 @@ export function whyLine(r: DecisionRecord): string | null {
   const at = typeof r.nowMs === "number" ? new Date(r.nowMs) : null;
   const time = at ? `${fmtTime(at.getHours() * 60 + at.getMinutes())} ` : "";
   return time + parts.join(" · ");
-}
-
-/** Minutes since midnight, moved one half-hour step (snapping to the half hour), wrapping at midnight. */
-export function stepTime(min: number, dir: 1 | -1): number {
-  const snapped = dir > 0 ? Math.floor(min / STEP) * STEP + STEP : Math.ceil(min / STEP) * STEP - STEP;
-  return ((snapped % DAY) + DAY) % DAY;
 }
 
 export function fmtTime(min: number): string {
