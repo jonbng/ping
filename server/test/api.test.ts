@@ -165,3 +165,49 @@ test("/register and /played need the token and the matching device id", async ()
   expect((await post("/played", b.token, { deviceId: a.id, msgId: "x" })).status).toBe(403);
   expect((await post("/played", a.token, { deviceId: a.id, msgId: "x" })).status).toBe(204);
 });
+
+// Sound IDs (spec 2026-12-02-sound-ids-design.md §6.3).
+const bell = { v: 1, voice: "bell", motif: "triple", pitch: "high" };
+
+test("a sound given at POST /users reaches friends through /friends and the friend event", async () => {
+  const { http, ws } = boot();
+  const a = await mk(http, { sound: bell });
+  expect(a.user.sound).toEqual(bell);
+  const b = await mk(http);
+  const ev = events(`${ws}/events?token=${a.token}&secret=${SECRET}`);
+  await ev.opened;
+  await fetch(`${http}/friends`, { method: "POST", headers: auth(b.token), body: JSON.stringify({ code: a.code }) });
+  const list = (await (await fetch(`${http}/friends`, { headers: auth(b.token) })).json()) as any[];
+  expect(list[0].sound).toEqual(bell);
+  await Bun.sleep(50);
+  const friendEv = ev.got.find((e) => e.type === "friend");
+  expect(friendEv.friend.sound).toEqual(shown.sound); // b has Ada's derived default
+  ev.ws.close();
+});
+
+test("PATCH /me {sound} changes only the sound and emits profile with it", async () => {
+  const { http, ws } = boot();
+  const a = await mk(http);
+  const b = await mk(http);
+  await fetch(`${http}/friends`, { method: "POST", headers: auth(a.token), body: JSON.stringify({ code: b.code }) });
+  const ev = events(`${ws}/events?token=${b.token}&secret=${SECRET}`);
+  await ev.opened;
+  const r = await fetch(`${http}/me`, { method: "PATCH", headers: auth(a.token), body: JSON.stringify({ sound: bell }) });
+  expect(r.status).toBe(200);
+  expect(await r.json()).toEqual({ id: a.id, code: a.code, ...profile, sound: bell });
+  await Bun.sleep(50);
+  expect(ev.got).toEqual([{ type: "profile", user: { id: a.id, ...profile, sound: bell } }]);
+  ev.ws.close();
+});
+
+test("a bad sound is 400 bad_profile and changes nothing", async () => {
+  const { http } = boot();
+  const a = await mk(http);
+  for (const sound of [{ ...bell, voice: "kazoo" }, { ...bell, v: 2 }, "nope", null]) {
+    const r = await fetch(`${http}/me`, { method: "PATCH", headers: auth(a.token), body: JSON.stringify({ name: "Zed", sound }) });
+    expect([r.status, (await r.json()).error]).toEqual([400, "bad_profile"]);
+  }
+  const bad = await fetch(`${http}/users`, { method: "POST", headers: H, body: JSON.stringify({ ...profile, sound: { v: 1 } }) });
+  expect(bad.status).toBe(400);
+  expect(await (await fetch(`${http}/me`, { headers: auth(a.token) })).json()).toEqual({ id: a.id, code: a.code, ...shown });
+});
