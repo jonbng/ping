@@ -55,6 +55,9 @@ type Props = {
   dim?: boolean;
   /** A second, quieter line under the name (e.g. "holds to talk", "on · hold to join"). */
   sub?: string;
+  /** Screen readers: what this blob is (your own blob has no name), and extra actions (e.g. "talk live"). */
+  label?: string;
+  actions?: { name: string; label: string; run: () => void }[];
 };
 
 export function FriendBlob(p: Props) {
@@ -130,7 +133,9 @@ export function FriendBlob(p: Props) {
             style={StyleSheet.absoluteFill}
             accessible
             accessibilityRole="button"
-            accessibilityLabel={p.name}
+            accessibilityLabel={p.label ?? p.name}
+            accessibilityActions={p.actions?.map(({ name, label }) => ({ name, label }))}
+            onAccessibilityAction={(e) => p.actions?.find((a) => a.name === e.nativeEvent.actionName)?.run()}
             accessibilityHint={p.awake ? "tap to open, hold to talk; while talking, slide onto yourself to stay on" : "tap to open, hold to talk"}
             onAccessibilityTap={p.onPress}
             onStartShouldSetResponder={() => true}
@@ -186,6 +191,9 @@ export function FriendBlob(p: Props) {
         ) : (
           <Pressable
             style={StyleSheet.absoluteFill}
+            accessibilityLabel={p.label ?? p.name}
+            accessibilityActions={p.actions?.map(({ name, label }) => ({ name, label }))}
+            onAccessibilityAction={(e) => p.actions?.find((a) => a.name === e.nativeEvent.actionName)?.run()}
             onPress={p.onPress}
             onLongPress={p.onLongPress}
             delayLongPress={p.delayLongPress}

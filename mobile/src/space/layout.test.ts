@@ -135,9 +135,14 @@ test("the seat beside a friend stays on screen and doesn't cover them", () => {
   }
 });
 
-test("call: touching when both are locked in, apart when only you are", () => {
+test("call: touching when both are locked in, apart otherwise; the one not locked in is smaller", () => {
   const screen = { w: 320, h: 660 };
   const gap = (l: ReturnType<typeof callLayout>) => l[ME].x - l.f.x - (l[ME].size + l.f.size) / 2;
-  expect(gap(callLayout("f", true, screen))).toBeLessThan(0); // overlapping a little: touching
-  expect(gap(callLayout("f", false, screen))).toBeGreaterThan(10);
+  expect(gap(callLayout("f", "both", screen))).toBeLessThan(0); // overlapping a little: touching
+  const me = callLayout("f", "me", screen);
+  const them = callLayout("f", "them", screen);
+  expect(gap(me)).toBeGreaterThan(10);
+  expect(gap(them)).toBeGreaterThan(10);
+  expect(me.f.size).toBeLessThan(me[ME].size);
+  expect(them[ME].size).toBeLessThan(them.f.size);
 });

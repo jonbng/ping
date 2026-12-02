@@ -65,3 +65,14 @@ test("open stretch and the call state", () => {
   useCall.getState().clear();
   expect(useCall.getState()).toMatchObject({ phase: "none", with: null });
 });
+
+test("invitations: dismissing hides one until they lock in again", () => {
+  const c = useCall.getState;
+  c().invite("mia");
+  expect(c()).toMatchObject({ phase: "invited", with: "mia" });
+  c().dismiss();
+  expect(c().phase).toBe("none");
+  expect(c().dismissed.mia).toBe(true);
+  c().forget("mia");
+  expect(c().dismissed.mia).toBeUndefined();
+});

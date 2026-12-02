@@ -34,7 +34,7 @@ import { showStatus } from "./StatusPill";
 import { Thread } from "./Thread";
 import { stopReplay } from "../talk/replay";
 import { useCall } from "../talk/call";
-import { openFriend, unlatch, useTalk, useTalkEvents } from "../talk/useTalk";
+import { joinCall, openFriend, unlatch, useTalk, useTalkEvents } from "../talk/useTalk";
 import { levelFor, squeezeFor } from "../talk/values";
 import type { Friend } from "../api/client";
 
@@ -110,6 +110,8 @@ function TalkBlob(p: {
       seat={p.seat}
       dim={p.dim}
       sub={p.sub}
+      // Screen readers can't hold and slide: "talk live" joins them directly (they must be here).
+      actions={p.friend.here ? [{ name: "talkLive", label: "talk live", run: () => void joinCall(id) }] : undefined}
     />
   );
 }
@@ -224,19 +226,32 @@ export function Space() {
   const call = useCall();
   const callFriend = call.with ? friends.find((f) => f.id === call.with) : undefined;
   const both = callFriend?.theirLatch === true;
+  // Who's locked in: on a call it's you (and maybe them); invited, only them.
+  const who = call.phase === "invited" ? "them" : both ? "both" : "me";
   // They left (or were never here): the call can't go on.
   useEffect(() => {
     if (call.phase !== "none" && callFriend && !callFriend.here) useCall.getState().clear();
   }, [call.phase, callFriend]);
+  // Someone who's here locked in with you while you're in the app: show the call (you're invited).
+  // Their unlock ends the invitation and forgets a dismissal, so their next lock-in invites you again.
+  const inviter = friends.find((f) => f.theirLatch && f.here && !f.myLatch);
+  useEffect(() => {
+    const c = useCall.getState();
+    for (const f of friends) if (!f.theirLatch && c.dismissed[f.id]) c.forget(f.id);
+    if (c.phase === "invited" && (!inviter || inviter.id !== c.with)) c.clear();
+    if (c.phase === "none" && inviter && !c.dismissed[inviter.id] && (mode === "field" || mode === "focus"))
+      c.invite(inviter.id);
+  }, [friends, inviter, mode]);
 
   const spots = useMemo((): Layout => {
     const screen = { w: area.w, h: area.h };
     const base = layout(mode, order, focusedId, screen);
-    if (call.phase === "call" && call.with && callFriend) return callLayout(call.with, both, screen);
+    if ((call.phase === "call" || call.phase === "invited") && call.with && callFriend)
+      return callLayout(call.with, who, screen);
     if (call.phase === "waiting" && call.with && base[call.with])
       return { ...base, [ME]: seatBeside(base[call.with], screen) };
     return base;
-  }, [mode, order, focusedId, area.w, area.h, call.phase, call.with, callFriend, both]);
+  }, [mode, order, focusedId, area.w, area.h, call.phase, call.with, callFriend, who]);
   const at = (s: Spot | undefined): Spot | undefined => (s ? { ...s, y: s.y + insets.top } : undefined);
   const y = (designY: number) => insets.top + designY * sy;
 
@@ -277,10 +292,14 @@ export function Space() {
 
   const onBackground = () => {
     Keyboard.dismiss();
+    // Invited: tapping the empty background says "not now".
+    if (useCall.getState().phase === "invited") return useCall.getState().dismiss();
     if (AWAY.includes(mode)) toField();
   };
   const latchedWith = friends.find((f) => f.myLatch);
   const onMe = () => {
+    // Invited: tapping yourself joins them.
+    if (call.phase === "invited" && call.with) return void joinCall(call.with);
     // Live talk: on a call (or hands-free anywhere), tapping yourself hangs up.
     const withId = call.phase === "call" ? call.with : latchedWith?.id;
     if (withId) {
@@ -428,13 +447,14 @@ export function Space() {
         <Pressable style={StyleSheet.absoluteFill} onPress={onBackground} accessible={false} />
 
         {friends.map((f, i) => {
-          const inCall = call.phase === "call" && call.with === f.id;
+          const onCallView = call.phase === "call" || call.phase === "invited";
+          const inCall = onCallView && call.with === f.id;
           const waitingOn = call.phase === "waiting" && call.with === f.id;
           return (
             <TalkBlob
               key={f.id}
               friend={f}
-              showName={(mode === "field" && call.phase !== "call") || inCall}
+              showName={(mode === "field" && !onCallView) || inCall}
               spot={at(spots[f.id])}
               base={base}
               z={rowZ(f.id)}
@@ -442,7 +462,7 @@ export function Space() {
               seat={waitingOn ? at(spots[ME]) : undefined}
               dim={call.phase === "waiting" && !waitingOn}
               sub={
-                inCall && !f.theirLatch
+                inCall && call.phase === "call" && !f.theirLatch
                   ? "holds to talk"
                   : call.phase === "none" && mode === "field" && f.theirLatch && f.here
                     ? "on · hold to join"
@@ -463,6 +483,13 @@ export function Space() {
           onLongPress={() => router.push("/debug")}
           delayLongPress={600}
           level={level}
+          label={
+            call.phase === "call"
+              ? `you, on a call with ${callFriend?.name ?? ""}: tap to hang up`
+              : call.phase === "invited"
+                ? `${callFriend?.name ?? ""} is on: tap to join`
+                : "you"
+          }
         />
 
         <FadeIn
@@ -476,8 +503,8 @@ export function Space() {
           friend={callFriend}
           meId={me?.id ?? null}
           meColor={me?.color ?? "#c9c8c3"}
-          visible={call.phase === "call"}
-          both={both}
+          visible={call.phase === "call" || call.phase === "invited"}
+          who={who}
           friendSpot={call.with ? at(spots[call.with]) : undefined}
           meSpot={meSpot}
           top={insets.top + callTranscriptBand({ w: area.w, h: area.h }).top}
@@ -489,7 +516,7 @@ export function Space() {
           <Thread
             key={threadFriend.id}
             friend={threadFriend}
-            visible={mode === "focus" && focusedId === threadFriend.id && call.phase !== "call"}
+            visible={mode === "focus" && focusedId === threadFriend.id && call.phase !== "call" && call.phase !== "invited"}
             top={y(THREAD_TOP)}
             height={(THREAD_BOTTOM - THREAD_TOP) * sy}
             onBackground={onBackground}

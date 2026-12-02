@@ -7,7 +7,7 @@ import { StyleSheet, Text, View } from "react-native";
 import Animated, { Easing, useAnimatedStyle, useDerivedValue, useSharedValue, withTiming } from "react-native-reanimated";
 import type { Friend } from "../api/client";
 import { mergeThread } from "./threadData";
-import type { Spot } from "./layout";
+import type { CallWho, Spot } from "./layout";
 import { api } from "../state/session";
 import { useStore } from "../state/store";
 import { callLines, openStretch, type CallLine } from "../talk/call";
@@ -21,8 +21,8 @@ type Props = {
   meId: string | null;
   meColor: string;
   visible: boolean;
-  /** Both locked in: you touch, joined. */
-  both: boolean;
+  /** Who is locked in: both (you touch, joined), only you, or only them (you're invited). */
+  who: CallWho;
   friendSpot: Spot | undefined;
   meSpot: Spot | undefined;
   /** Transcript band, root coordinates. */
@@ -64,11 +64,16 @@ export function CallView(p: Props) {
   const fade = useAnimatedStyle(() => ({ opacity: on.value }));
 
   const name = p.friend?.name ?? "";
-  const hint = p.both ? "you're both on · tap yourself to hang up" : `${name} talks by holding · tap yourself to hang up`;
+  const hint =
+    p.who === "both"
+      ? "you're both on · tap yourself to hang up"
+      : p.who === "me"
+        ? `${name} talks by holding · tap yourself to hang up`
+        : `${name} is on · tap yourself to join`;
 
   return (
     <>
-      <Join visible={p.visible && p.both} a={p.friendSpot} b={p.meSpot} from={p.friend?.color ?? "#c9b39a"} to={p.meColor} />
+      <Join visible={p.visible && p.who === "both"} a={p.friendSpot} b={p.meSpot} from={p.friend?.color ?? "#c9b39a"} to={p.meColor} />
       <Animated.View pointerEvents="none" style={[styles.band, { top: p.top, height: p.bottom - p.top }, fade]}>
         <View style={styles.lines} accessibilityLiveRegion="polite">
           {lines.map((l, i) => (
