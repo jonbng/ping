@@ -6,17 +6,17 @@
 //   5. "here's what a knock sounds like" → playSampleKnock(), then setSafetyOnboarded(true)
 // A denial or a failure never stops the steps: Talkie then just plays more quietly.
 import { useEffect, useState } from "react";
-import { Pressable, StyleSheet, Text, View } from "react-native";
-import Animated, { Easing, useAnimatedStyle, useSharedValue, withTiming } from "react-native-reanimated";
+import { StyleSheet, Text, View } from "react-native";
+import Animated, { useAnimatedStyle, useSharedValue, withTiming } from "react-native-reanimated";
 import * as Walkie from "../../modules/expo-walkie-service/src";
 import type { SleepWindows } from "../../modules/expo-walkie-service/src";
 import { Reveal } from "./Reveal";
 import { fmtTime, stepTime } from "./safety";
 import { requestSafetyPermissions } from "./safetyPermissions";
 import { showStatus } from "./StatusPill";
-import { INK, MUTED, SOFT, ui } from "./ui";
+import { Button, Tap } from "./controls";
+import { EASE, FAINT, INK, MUTED, SOFT, SOFT_ON, type } from "./ui";
 
-const EASE = Easing.bezier(0.22, 1, 0.36, 1);
 /** Global Constraints: 23:30–07:30 on weeknights, 01:00–10:00 on weekends. */
 const DEFAULT_SLEEP: SleepWindows = {
   weeknight: { start: 23 * 60 + 30, end: 7 * 60 + 30 },
@@ -166,7 +166,7 @@ export function SafetySteps({ visible, titleTop, formTop, onDone }: Props) {
       <Reveal visible={visible} style={[styles.dots, { top: formTop + 190 }]}>
         <View style={styles.row}>
           {Array.from({ length: STEPS }, (_, i) => (
-            <View key={i} style={[styles.dot, i === step && styles.dotOn]} />
+            <Dot key={i} on={i === step} done={i < step} />
           ))}
         </View>
       </Reveal>
@@ -178,10 +178,10 @@ function Step(p: { visible: boolean; titleTop: number; formTop: number; title: s
   return (
     <>
       <Reveal visible={p.visible} style={[styles.title, { top: p.titleTop }]}>
-        <Text style={styles.titleText}>{p.title}</Text>
-        {p.sub ? <Text style={styles.sub}>{p.sub}</Text> : null}
+        <Text style={type.title}>{p.title}</Text>
+        {p.sub ? <Text style={[type.sub, styles.sub]}>{p.sub}</Text> : null}
       </Reveal>
-      <Reveal visible={p.visible} style={[styles.form, { top: p.formTop }]}>
+      <Reveal visible={p.visible} delay={80} style={[styles.form, { top: p.formTop }]}>
         {p.children}
       </Reveal>
     </>
@@ -189,17 +189,19 @@ function Step(p: { visible: boolean; titleTop: number; formTop: number; title: s
 }
 
 function Go({ label, onPress, busy, light }: { label: string; onPress: () => void; busy?: boolean; light?: boolean }) {
-  return (
-    <Pressable
-      onPress={onPress}
-      disabled={busy}
-      style={[ui.go, ui.wide, light && styles.light, busy && ui.disabled]}
-      accessibilityRole="button"
-      accessibilityState={{ disabled: !!busy }}
-    >
-      <Text style={[ui.goText, light && styles.lightText]}>{label}</Text>
-    </Pressable>
-  );
+  return <Button label={label} onPress={onPress} light={light} disabled={busy} />;
+}
+
+/** Progress: the current step is a short ink pill, done steps ink dots, the rest light dots. */
+function Dot({ on, done }: { on: boolean; done: boolean }) {
+  const w = useSharedValue(on ? 1 : 0);
+  const d = useSharedValue(done || on ? 1 : 0);
+  useEffect(() => {
+    w.value = withTiming(on ? 1 : 0, { duration: 450, easing: EASE });
+    d.value = withTiming(done || on ? 1 : 0, { duration: 450, easing: EASE });
+  }, [on, done, w, d]);
+  const a = useAnimatedStyle(() => ({ width: 6 + w.value * 12, opacity: 0.25 + d.value * 0.75 }));
+  return <Animated.View style={[styles.dot, a]} />;
 }
 
 function TimeStepper({ value, onStep, label }: { value: number; onStep: (dir: 1 | -1) => void; label: string }) {
@@ -208,13 +210,13 @@ function TimeStepper({ value, onStep, label }: { value: number; onStep: (dir: 1 
       accessibilityValue={{ text: fmtTime(value) }}
       accessibilityActions={[{ name: "increment" }, { name: "decrement" }]}
       onAccessibilityAction={(e) => onStep(e.nativeEvent.actionName === "increment" ? 1 : -1)}>
-      <Pressable onPress={() => onStep(-1)} hitSlop={8} style={styles.arrow}>
+      <Tap onPress={() => onStep(-1)} hitSlop={8} pressScale={0.8} style={styles.arrow}>
         <Text style={styles.arrowText}>‹</Text>
-      </Pressable>
+      </Tap>
       <Text style={styles.time}>{fmtTime(value)}</Text>
-      <Pressable onPress={() => onStep(1)} hitSlop={8} style={styles.arrow}>
+      <Tap onPress={() => onStep(1)} hitSlop={8} pressScale={0.8} style={styles.arrow}>
         <Text style={styles.arrowText}>›</Text>
-      </Pressable>
+      </Tap>
     </View>
   );
 }
@@ -258,27 +260,23 @@ function CarefulBold({ bold, onChange }: { bold: boolean; onChange: (b: boolean)
 
 const styles = StyleSheet.create({
   title: { position: "absolute", left: 28, right: 28, alignItems: "center", zIndex: 25 },
-  titleText: { fontSize: 17, fontWeight: "600", letterSpacing: -0.2, color: INK, textAlign: "center" },
-  sub: { fontSize: 13, color: MUTED, marginTop: 6, textAlign: "center" },
+  sub: { marginTop: 8, maxWidth: 280 },
   form: { position: "absolute", left: 0, right: 0, alignItems: "center", zIndex: 25 },
-  row: { flexDirection: "row", justifyContent: "center", gap: 8 },
+  row: { flexDirection: "row", justifyContent: "center", alignItems: "center", gap: 8 },
   gapTop: { marginTop: 18 },
-  light: { backgroundColor: SOFT },
-  lightText: { color: INK },
   sleepRow: { flexDirection: "row", alignItems: "center", gap: 6, marginBottom: 10 },
   sleepLabel: { width: 84, fontSize: 13, color: MUTED, textAlign: "right", marginRight: 4 },
-  dash: { color: MUTED, fontSize: 15 },
-  stepper: { flexDirection: "row", alignItems: "center", height: 40, borderRadius: 99, backgroundColor: SOFT, paddingHorizontal: 4 },
-  arrow: { width: 24, height: 40, alignItems: "center", justifyContent: "center" },
-  arrowText: { fontSize: 20, color: MUTED },
-  time: { fontSize: 15, fontWeight: "600", color: INK, fontVariant: ["tabular-nums"], minWidth: 46, textAlign: "center" },
-  slider: { flexDirection: "row", alignItems: "center", gap: 10 },
-  end: { fontSize: 13, color: MUTED, paddingVertical: 8 },
+  dash: { color: FAINT, fontSize: 15 },
+  stepper: { flexDirection: "row", alignItems: "center", height: 44, borderRadius: 99, backgroundColor: SOFT, paddingHorizontal: 4 },
+  arrow: { width: 28, height: 44, alignItems: "center", justifyContent: "center" },
+  arrowText: { fontSize: 22, color: MUTED, marginTop: -2 },
+  time: { fontSize: 15, fontWeight: "600", color: INK, fontVariant: ["tabular-nums"], minWidth: 48, textAlign: "center" },
+  slider: { flexDirection: "row", alignItems: "center", gap: 12 },
+  end: { fontSize: 13.5, color: MUTED, paddingVertical: 8 },
   endOn: { color: INK, fontWeight: "600" },
   track: { width: TRACK_W, height: KNOB + 8, borderRadius: 99, backgroundColor: SOFT, justifyContent: "center" },
-  fill: { position: "absolute", left: 0, top: 0, bottom: 0, borderRadius: 99, backgroundColor: "#dcdbd6" },
+  fill: { position: "absolute", left: 0, top: 0, bottom: 0, borderRadius: 99, backgroundColor: SOFT_ON },
   knob: { position: "absolute", left: 0, width: KNOB, height: KNOB, borderRadius: 99, backgroundColor: INK },
   dots: { position: "absolute", left: 0, right: 0, alignItems: "center", zIndex: 25 },
-  dot: { width: 6, height: 6, borderRadius: 3, backgroundColor: "#d4d3ce" },
-  dotOn: { backgroundColor: INK },
+  dot: { height: 6, borderRadius: 3, backgroundColor: INK },
 });

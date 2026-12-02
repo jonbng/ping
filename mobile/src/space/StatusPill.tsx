@@ -9,8 +9,9 @@
 // Only one message shows at a time; a new showStatus() replaces the current one and restarts its timer.
 import { useEffect } from "react";
 import { Pressable, StyleSheet, Text } from "react-native";
-import Animated, { Easing, useAnimatedStyle, useSharedValue, withTiming } from "react-native-reanimated";
+import Animated, { useAnimatedStyle, useSharedValue, withTiming } from "react-native-reanimated";
 import { create } from "zustand";
+import { EASE, INK } from "./ui";
 
 type StatusState = { text: string; visible: boolean; onPress: (() => void) | null };
 const useStatus = create<StatusState>(() => ({ text: "", visible: false, onPress: null }));
@@ -39,8 +40,6 @@ export function hideStatus(): void {
   useStatus.setState({ visible: false, onPress: null });
 }
 
-const EASE = Easing.bezier(0.22, 1, 0.36, 1);
-
 export function StatusPill({ top }: { top: number }) {
   // hideStatus() keeps `text`, so the pill fades out with its last message.
   const { text, visible, onPress } = useStatus();
@@ -51,7 +50,7 @@ export function StatusPill({ top }: { top: number }) {
   }, [visible, on]);
   const style = useAnimatedStyle(() => ({
     opacity: on.value,
-    transform: [{ translateY: (1 - on.value) * -6 }],
+    transform: [{ translateY: (1 - on.value) * -8 }, { scale: 0.96 + on.value * 0.04 }],
   }));
 
   return (
@@ -74,12 +73,12 @@ export function StatusPill({ top }: { top: number }) {
 const styles = StyleSheet.create({
   wrap: { position: "absolute", left: 0, right: 0, alignItems: "center", zIndex: 30 },
   pill: {
-    maxWidth: 280,
-    paddingVertical: 8,
-    paddingHorizontal: 15,
+    maxWidth: 300,
+    paddingVertical: 9,
+    paddingHorizontal: 16,
     borderRadius: 99,
     backgroundColor: "#ffffff",
     boxShadow: "0 1px 2px rgba(0,0,0,0.06), 0 6px 20px -8px rgba(0,0,0,0.18)",
   },
-  text: { color: "#1d1e22", fontSize: 13 },
+  text: { color: INK, fontSize: 13.5, fontWeight: "500" },
 });

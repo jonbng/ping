@@ -2,16 +2,18 @@
 // "that's me". The blob itself is the `me` blob in Space, redrawn from the draft on every pick.
 import { Canvas, Group, Path, Skia } from "@shopify/react-native-skia";
 import { memo, useMemo } from "react";
-import { Pressable, StyleSheet, Text, TextInput, View } from "react-native";
+import { StyleSheet, Text, TextInput, View } from "react-native";
 import { Eye } from "../blob/Blob";
 import { COLORS, EYES, SHAPES, type Avatar, type EyeId, type ShapeId } from "../blob/catalog";
 import { eyeParts, shapePath } from "../blob/geometry";
 import { cleanName, NAME_MAX } from "./forms";
+import { Button, Tap } from "./controls";
 import { Reveal } from "./Reveal";
-import { INK, MUTED, SOFT, ui } from "./ui";
+import { INK, LINE, MUTED, SOFT, SOFT_ON, type } from "./ui";
 
-const CHIP = 36;
+const CHIP = 38;
 const ART = 28;
+const SWATCH = 24;
 const SHAPE_IDS = Object.keys(SHAPES) as ShapeId[];
 
 type Props = {
@@ -62,21 +64,21 @@ const ShapeArt = memo(function ShapeArt({ shape }: { shape: ShapeId }) {
 
 function Chip({ on, label, onPress, children }: { on: boolean; label: string; onPress: () => void; children: React.ReactNode }) {
   return (
-    <Pressable
+    <Tap
       onPress={onPress}
+      pressScale={0.9}
       style={[styles.chip, on && styles.chipOn]}
       accessibilityRole="button"
       accessibilityLabel={label}
       accessibilityState={{ selected: on }}
     >
       {children}
-    </Pressable>
+    </Tap>
   );
 }
 
 export function BlobMaker({ visible, top, name, avatar, busy, onName, onPick, onDone }: Props) {
   const valid = cleanName(name) !== null;
-  const disabled = !valid || busy;
 
   return (
     <Reveal visible={visible} style={[styles.wrap, { top }]}>
@@ -87,6 +89,8 @@ export function BlobMaker({ visible, top, name, avatar, busy, onName, onPick, on
         maxLength={NAME_MAX}
         placeholder="your name"
         placeholderTextColor={MUTED}
+        selectionColor={INK}
+        cursorColor={INK}
         autoCapitalize="words"
         autoCorrect={false}
         returnKeyType="done"
@@ -95,22 +99,25 @@ export function BlobMaker({ visible, top, name, avatar, busy, onName, onPick, on
       />
 
       <View style={styles.editor}>
-        <Text style={styles.lbl}>color</Text>
+        <Text style={[type.label, styles.lbl]}>color</Text>
         <View style={styles.row}>
           {COLORS.map((c) => (
-            <Pressable
+            <Tap
               key={c}
               onPress={() => onPick({ color: c })}
+              pressScale={0.85}
               hitSlop={4}
-              style={[styles.sw, { backgroundColor: c }, avatar.color === c && styles.swOn]}
+              style={[styles.ring, avatar.color === c && styles.ringOn]}
               accessibilityRole="button"
               accessibilityLabel={`color ${c}`}
               accessibilityState={{ selected: avatar.color === c }}
-            />
+            >
+              <View style={[styles.sw, { backgroundColor: c }]} />
+            </Tap>
           ))}
         </View>
 
-        <Text style={styles.lbl}>eyes</Text>
+        <Text style={[type.label, styles.lbl]}>eyes</Text>
         <View style={styles.row}>
           {EYES.map((e) => (
             <Chip key={e} on={avatar.eyes === e} label={`${e} eyes`} onPress={() => onPick({ eyes: e })}>
@@ -119,7 +126,7 @@ export function BlobMaker({ visible, top, name, avatar, busy, onName, onPick, on
           ))}
         </View>
 
-        <Text style={styles.lbl}>shape</Text>
+        <Text style={[type.label, styles.lbl]}>shape</Text>
         <View style={styles.row}>
           {SHAPE_IDS.map((s) => (
             <Chip key={s} on={avatar.shape === s} label={`${s} shape`} onPress={() => onPick({ shape: s })}>
@@ -129,15 +136,7 @@ export function BlobMaker({ visible, top, name, avatar, busy, onName, onPick, on
         </View>
 
         <View style={styles.done}>
-          <Pressable
-            onPress={onDone}
-            disabled={disabled}
-            style={[ui.go, ui.wide, disabled && ui.disabled]}
-            accessibilityRole="button"
-            accessibilityState={{ disabled, busy }}
-          >
-            <Text style={ui.goText}>that&apos;s me</Text>
-          </Pressable>
+          <Button label={busy ? "one moment…" : "that's me"} onPress={onDone} disabled={!valid} busy={busy} />
         </View>
       </View>
     </Reveal>
@@ -148,31 +147,35 @@ const styles = StyleSheet.create({
   wrap: { position: "absolute", left: 0, right: 0, zIndex: 25 },
   name: {
     alignSelf: "center",
-    minWidth: 120,
-    paddingVertical: 2,
-    paddingHorizontal: 8,
-    fontSize: 15,
+    minWidth: 140,
+    paddingVertical: 4,
+    paddingHorizontal: 10,
+    fontSize: 17,
     fontWeight: "600",
+    letterSpacing: -0.2,
     color: INK,
     textAlign: "center",
+    borderBottomWidth: StyleSheet.hairlineWidth * 2,
+    borderBottomColor: LINE,
   },
-  editor: { paddingHorizontal: 22, marginTop: 6 },
-  lbl: { fontSize: 11, color: "#9a9b9f", letterSpacing: 0.3, marginTop: 12, marginBottom: 6 },
-  row: { flexDirection: "row", flexWrap: "wrap", gap: 6 },
-  sw: { width: 22, height: 22, borderRadius: 11 },
-  // Prototype: a 2 px background gap, then a 2 px ink ring.
-  swOn: { outlineWidth: 2, outlineOffset: 2, outlineColor: INK, outlineStyle: "solid" },
+  editor: { paddingHorizontal: 16, marginTop: 4, alignItems: "center" },
+  lbl: { alignSelf: "stretch", textAlign: "center", marginTop: 14, marginBottom: 8 },
+  row: { flexDirection: "row", flexWrap: "wrap", justifyContent: "center", gap: 6 },
+  // A 2 px background gap, then a 2 px ink ring (the ring is always there, transparent until picked).
+  ring: { padding: 2, borderRadius: 99, borderWidth: 2, borderColor: "transparent" },
+  ringOn: { borderColor: INK },
+  sw: { width: SWATCH, height: SWATCH, borderRadius: SWATCH / 2 },
   chip: {
     width: CHIP,
     height: CHIP,
-    borderRadius: 12,
+    borderRadius: 13,
     backgroundColor: SOFT,
     borderWidth: 1.5,
     borderColor: "transparent",
     alignItems: "center",
     justifyContent: "center",
   },
-  chipOn: { backgroundColor: "#dcdbd6", borderColor: INK },
+  chipOn: { backgroundColor: SOFT_ON, borderColor: INK },
   art: { width: ART, height: ART },
-  done: { flexDirection: "row", justifyContent: "center", marginTop: 18 },
+  done: { flexDirection: "row", justifyContent: "center", marginTop: 22 },
 });

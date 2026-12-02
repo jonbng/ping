@@ -1,9 +1,10 @@
 // State 1 (spec §5.2): "what do your friends call you?", a pill input and →.
 import { useState } from "react";
-import { Pressable, StyleSheet, Text, TextInput } from "react-native";
+import { StyleSheet, Text } from "react-native";
+import { Arrow, Field } from "./controls";
 import { cleanName, NAME_MAX } from "./forms";
 import { Reveal } from "./Reveal";
-import { INK, MUTED, ui } from "./ui";
+import { type } from "./ui";
 
 type Props = {
   visible: boolean;
@@ -22,15 +23,13 @@ export function NameStep({ visible, titleTop, formTop, onSubmit }: Props) {
   return (
     <>
       <Reveal visible={visible} style={[styles.title, { top: titleTop }]}>
-        <Text style={styles.titleText}>what do your friends call you?</Text>
+        <Text style={type.title}>what do your friends call you?</Text>
       </Reveal>
-      <Reveal visible={visible} style={[styles.form, { top: formTop }]}>
-        <TextInput
-          style={ui.input}
+      <Reveal visible={visible} delay={80} style={[styles.form, { top: formTop }]}>
+        <Field
           value={text}
           onChangeText={setText}
           placeholder="your name"
-          placeholderTextColor={MUTED}
           maxLength={NAME_MAX}
           autoCapitalize="words"
           autoCorrect={false}
@@ -40,16 +39,10 @@ export function NameStep({ visible, titleTop, formTop, onSubmit }: Props) {
           editable={visible}
           accessibilityLabel="your name"
         />
-        <Pressable
-          onPress={submit}
-          disabled={!name}
-          style={[ui.go, !name && ui.disabled]}
-          accessibilityRole="button"
-          accessibilityLabel="next"
-          accessibilityState={{ disabled: !name }}
-        >
-          <Text style={ui.arrow}>→</Text>
-        </Pressable>
+        <Arrow onPress={submit} disabled={!name} />
+      </Reveal>
+      <Reveal visible={visible} delay={160} style={[styles.title, { top: formTop + 64 }]}>
+        <Text style={type.sub}>you&apos;ll make your blob next</Text>
       </Reveal>
     </>
   );
@@ -57,6 +50,5 @@ export function NameStep({ visible, titleTop, formTop, onSubmit }: Props) {
 
 const styles = StyleSheet.create({
   title: { position: "absolute", left: 24, right: 24, alignItems: "center", zIndex: 25 },
-  titleText: { fontSize: 17, fontWeight: "600", letterSpacing: -0.2, color: INK, textAlign: "center" },
   form: { position: "absolute", left: 0, right: 0, flexDirection: "row", justifyContent: "center", gap: 8, zIndex: 25 },
 });

@@ -3,11 +3,12 @@
 // full transcript. "…" until the transcript is ready. There's no audio to replay.
 import { memo, useEffect, useState } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
-import Animated, { Easing, useAnimatedStyle, useSharedValue, withTiming } from "react-native-reanimated";
+import Animated, { useAnimatedStyle, useSharedValue, withTiming } from "react-native-reanimated";
 import type { Stretch } from "../api/client";
 import { lengthLabel, stretchBody, stretchMs, type StretchLine } from "../talk/live";
+import { EASE, FAINT, INK, MUTED } from "./ui";
 
-const ENTER = { duration: 400, easing: Easing.bezier(0.22, 1, 0.36, 1) };
+const ENTER = { duration: 400, easing: EASE };
 
 type Props = {
   stretch: Stretch;
@@ -85,14 +86,15 @@ export const LiveBubble = memo(LiveBubbleView);
 
 const styles = StyleSheet.create({
   wrap: { alignSelf: "center", width: "88%" },
-  pill: { paddingVertical: 10, paddingHorizontal: 14, borderRadius: 18, backgroundColor: "#efeeea" },
-  head: { flexDirection: "row", alignItems: "center", marginBottom: 4 },
-  dot: { width: 10, height: 10, borderRadius: 5 },
-  dot2: { marginLeft: -3, marginRight: 7 },
-  len: { fontSize: 11, color: "#9a9b9f" },
-  text: { fontSize: 14, lineHeight: 19, color: "#1d1e22" },
-  muted: { fontSize: 14, lineHeight: 19, color: "#9a9b9f" },
-  lines: { gap: 2 },
-  line: { fontSize: 14, lineHeight: 19, color: "#1d1e22" },
-  who: { color: "#9a9b9f" },
+  pill: { paddingVertical: 11, paddingHorizontal: 15, borderRadius: 20, backgroundColor: "#efeeea" },
+  head: { flexDirection: "row", alignItems: "center", marginBottom: 5 },
+  // Two overlapping dots, the second ringed in the pill's color so they read as a pair.
+  dot: { width: 12, height: 12, borderRadius: 6 },
+  dot2: { marginLeft: -4, marginRight: 7, borderWidth: 2, borderColor: "#efeeea", width: 14, height: 14, borderRadius: 7 },
+  len: { fontSize: 11, color: FAINT, fontVariant: ["tabular-nums"] },
+  text: { fontSize: 15, lineHeight: 20, color: INK },
+  muted: { fontSize: 15, lineHeight: 20, color: MUTED },
+  lines: { gap: 3 },
+  line: { fontSize: 15, lineHeight: 20, color: INK },
+  who: { color: MUTED, fontWeight: "500" },
 });
