@@ -12,7 +12,9 @@ import { AppState, PermissionsAndroid, Platform } from "react-native";
 import { Easing, withTiming } from "react-native-reanimated";
 import * as Walkie from "../../modules/expo-walkie-service/src";
 import type { MessageRow } from "../api/client";
+import { heldCopy } from "../space/safety";
 import { hideStatusIf, showStatus } from "../space/StatusPill";
+import { onServerEvent } from "../state/session";
 import { useStore } from "../state/store";
 import { createTalkGate, type TalkTicket } from "./gate";
 import { createHold, type Hold } from "./hold";
@@ -358,6 +360,15 @@ export function useTalkEvents(): void {
         fail(s, e.code === "E_NO_MIC_PERMISSION" ? MIC_COPY : FAIL_COPY);
       }),
     ];
-    return () => subs.forEach((s) => s.remove());
+    // Playback safety (spec §6.4): the receiver's phone held your message; they'll hear it when they look.
+    const offHeld = onServerEvent((e) => {
+      if (e.type !== "held") return;
+      const copy = heldCopy(e, useStore.getState().me?.id, nameOf);
+      if (copy) showStatus(copy, 2400);
+    });
+    return () => {
+      subs.forEach((s) => s.remove());
+      offHeld();
+    };
   }, []);
 }

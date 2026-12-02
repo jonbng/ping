@@ -16,6 +16,7 @@ import type { Permission } from "react-native";
 import * as Walkie from "../../modules/expo-walkie-service/src";
 import { createApi, type Friend, type Me } from "../api/client";
 import { httpBase, RELAY_URL, SECRET } from "../config";
+import { whyLine } from "../space/safety";
 import { loadIdentity, type Identity } from "../state/identity";
 import { useStore } from "../state/store";
 
@@ -51,6 +52,27 @@ export default function Debug() {
   const [talking, setTalking] = useState<"idle" | "waiting" | "live">("idle");
   const [lastMarks, setLastMarks] = useState<string>("");
   const [log, setLog] = useState<LogLine[]>([]);
+  // Playback safety: why the last messages played or were held (spec §6.7), newest first.
+  const [why, setWhy] = useState<string[]>([]);
+  const loadWhy = useCallback(() => {
+    Walkie.getRecentDecisions(60)
+      .then((lines) =>
+        setWhy(
+          lines
+            .map((l) => {
+              try {
+                return whyLine(JSON.parse(l));
+              } catch {
+                return null;
+              }
+            })
+            .filter((l): l is string => l !== null)
+            .slice(0, 20),
+        ),
+      )
+      .catch((e) => console.warn("getRecentDecisions failed", e));
+  }, []);
+  useEffect(loadWhy, [loadWhy]);
   const txActive = useRef(false);
 
   const add = useCallback((text: string, kind: LogLine["kind"] = "info") => {
@@ -248,6 +270,19 @@ export default function Debug() {
       </View>
 
       {lastMarks ? <Text style={styles.marks}>{lastMarks}</Text> : null}
+
+      <View style={styles.row}>
+        <Text style={styles.label}>Why it played (last 20)</Text>
+        <Pressable style={styles.small} onPress={loadWhy}>
+          <Text>Refresh</Text>
+        </Pressable>
+      </View>
+      {why.length === 0 ? <Text style={styles.log}>no decisions yet</Text> : null}
+      {why.map((l, i) => (
+        <Text key={i} style={styles.log}>
+          {l}
+        </Text>
+      ))}
 
       <Text style={styles.label}>Log</Text>
       {log.map((l, i) => (

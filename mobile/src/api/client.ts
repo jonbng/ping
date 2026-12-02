@@ -45,6 +45,8 @@ export type MessageRow = {
   transcript: string | null;
   transcriptStatus: "pending" | "done" | "failed" | "none" | null;
   heard: boolean;
+  /** The receiver's phone held it (playback safety): set by the `held` event, not by the relay's rows. */
+  held?: boolean;
   levels: string; // base64
 };
 

@@ -48,7 +48,10 @@ export default function Index() {
         if (!live) return;
         hideStatus();
         if (result === "ready" && loaded) {
-          useStore.getState().setMode("field");
+          // Installs from before playback safety go through its steps once (spec §6.6).
+          const safety = await Walkie.getSafety().catch(() => null);
+          if (!live) return;
+          useStore.getState().setMode(safety && !safety.onboarded ? "safety" : "field");
           startSession(loaded);
         } else {
           setApiToken(null);

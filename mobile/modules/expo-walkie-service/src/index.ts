@@ -54,6 +54,8 @@ declare class ExpoWalkieServiceModule extends NativeModule<WalkieEvents> {
   getRecentDecisions(n: number): Promise<string[]>;
   /** The user opened this friend: clears the held notification and its count. */
   clearHeld(friendId: string): Promise<void>;
+  /** Synchronous: on takes Talkie's capped volume for an app replay (never raises it), off gives it back. */
+  setReplayVolume(on: boolean): void;
 }
 
 const Walkie = requireNativeModule<ExpoWalkieServiceModule>("ExpoWalkieService");
@@ -79,6 +81,7 @@ export const setOverride = (kind: OverrideKind | null, minutes?: number) => Walk
 export const playSampleKnock = () => Walkie.playSampleKnock();
 export const getRecentDecisions = (n: number) => Walkie.getRecentDecisions(n);
 export const clearHeld = (friendId: string) => Walkie.clearHeld(friendId);
+export const setReplayVolume = (on: boolean) => Walkie.setReplayVolume(on);
 export function addListener<K extends keyof WalkieEvents>(name: K, fn: WalkieEvents[K]) {
   return Walkie.addListener(name, fn);
 }

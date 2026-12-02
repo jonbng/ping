@@ -41,6 +41,7 @@ const ME_CENTER: Partial<Record<Mode, Spot>> = {
   edit: { x: 160, y: 156, size: 130 },
   name: { x: 160, y: 220, size: 120 },
   make: { x: 160, y: 156, size: 130 },
+  safety: { x: 160, y: 150, size: 110 },
 };
 
 const ROW_Y = 610;
@@ -64,7 +65,7 @@ function row(ids: string[], out: Layout) {
 
 /**
  * Blob centers + sizes for a state. Key `"me"` is you; a friend missing from the result is hidden
- * (name/make, beyond the field's capacity, or beyond the 10-friend row).
+ * (name/make/safety, beyond the field's capacity, or beyond the 10-friend row).
  */
 export function layout(
   mode: Mode,
@@ -91,7 +92,7 @@ export function layout(
     row(order.filter((id) => id !== focused), out);
   } else {
     out[ME] = ME_CENTER[effective]!;
-    if (effective !== "name" && effective !== "make") row(order, out);
+    if (effective !== "name" && effective !== "make" && effective !== "safety") row(order, out);
   }
 
   const sx = screen.w / DESIGN_W;

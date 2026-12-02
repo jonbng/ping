@@ -34,6 +34,8 @@ private fun sleepWindowArg(sleep: Map<String, Any?>, name: String): Window {
 class WalkieModule : Module() {
   private var networkCallback: ConnectivityManager.NetworkCallback? = null
   private val ctx: Context get() = requireNotNull(appContext.reactContext) { "React context not ready" }
+  private val replayLock = Any()
+  private var replayLease: VolumeArbiter.Lease? = null
 
   override fun definition() = ModuleDefinition {
     Name("ExpoWalkieService")
@@ -80,6 +82,7 @@ class WalkieModule : Module() {
 
     OnDestroy {
       WalkieBus.listener = null
+      synchronized(replayLock) { replayLease?.release(); replayLease = null }
       AppVisibility.paused()
       SpareTx.setForeground(false)
       MicPrewarm.setForeground(ctx, false)
@@ -310,6 +313,28 @@ class WalkieModule : Module() {
     }
 
     // The app opened this friend: the held messages are seen.
+    // Replays from the app (expo-audio) play at Talkie's capped volume, like a Loud wake (spec §6.4–§6.5).
+    // Synchronous so on/off calls from JS keep their order. The lease never raises the volume.
+    Function("setReplayVolume") { on: Boolean ->
+      synchronized(replayLock) {
+        if (on) {
+          if (replayLease == null) {
+            replayLease = try {
+              val route = InputsReader(ctx, Prefs.of(ctx)).currentRoute()
+              val fraction = if (route == Route.WIRED || route == Route.BT_HEADPHONES) VolumeLevels.HEADPHONES else VolumeLevels.SPEAKER
+              VolumeSession.acquire(ctx, fraction)
+            } catch (e: Exception) {
+              WalkieLog.i("volume", "replay acquire failed: ${e.message}")
+              null
+            }
+          }
+        } else {
+          replayLease?.release()
+          replayLease = null
+        }
+      }
+    }
+
     AsyncFunction("clearHeld") { friendId: String ->
       HeldNotifier.clear(ctx, friendId)
     }

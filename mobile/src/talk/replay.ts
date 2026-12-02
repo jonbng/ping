@@ -6,6 +6,7 @@
 //   useReplaying(msgId)   for the bubble: null, "loading" or "playing".
 // Errors show the pill "couldn't play that".
 import { createAudioPlayer } from "expo-audio";
+import * as Walkie from "../../modules/expo-walkie-service/src";
 import { create } from "zustand";
 import type { MessageRow } from "../api/client";
 import { showStatus } from "../space/StatusPill";
@@ -17,6 +18,20 @@ import { createReplayer, type ReplayState } from "./replayCore";
 const UPDATE_MS = 50;
 
 const useReplayState = create<{ s: ReplayState }>(() => ({ s: null }));
+
+// Playback safety (spec §6.4–§6.5): a replay plays at Talkie's capped volume, like a Loud wake. The native
+// lease is taken as soon as a replay starts loading (before any sound) and given back when it ends. It
+// never raises your volume.
+let capped = false;
+function capVolume(on: boolean) {
+  if (on === capped) return;
+  capped = on;
+  try {
+    Walkie.setReplayVolume(on);
+  } catch (e) {
+    console.warn("setReplayVolume failed", e);
+  }
+}
 
 const replayer = createReplayer({
   open: (m) => createAudioPlayer(api.audioSource(m.id), { updateInterval: UPDATE_MS }),
@@ -31,7 +46,10 @@ const replayer = createReplayer({
       .find((r) => r.id === id)?.from;
     if (from) useStore.getState().applyEvent({ type: "heard", msgId: id, from });
   },
-  onState: (s) => useReplayState.setState({ s }),
+  onState: (s) => {
+    useReplayState.setState({ s });
+    capVolume(s !== null);
+  },
   onError: (e) => {
     console.warn("replay failed", e);
     showStatus("couldn't play that");

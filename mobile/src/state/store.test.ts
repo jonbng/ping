@@ -128,3 +128,13 @@ test("live events upsert the stretch under the other person and bump them when i
   s.applyEvent({ type: "live", stretch: { ...stretch, status: "done", endedAt: 2 } });
   expect(useStore.getState().stretches[F]!.map((x) => x.status)).toEqual(["done"]);
 });
+
+test("a held event marks that message held", () => {
+  useStore.getState().setThread(F, [row("m1", 1000)]);
+  useStore.getState().applyEvent({ type: "held", msgId: "m1", from: F, to: ME });
+  expect(useStore.getState().threads[F][0].held).toBe(true);
+  // unknown msgId: nothing changes
+  const before = useStore.getState().threads;
+  useStore.getState().applyEvent({ type: "held", msgId: "zz", from: F, to: ME });
+  expect(useStore.getState().threads).toBe(before);
+});

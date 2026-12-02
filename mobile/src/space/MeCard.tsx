@@ -11,9 +11,13 @@ type Props = {
   top: number;
   onEdit: () => void;
   onAdd: () => void;
+  /** Playback safety (spec §6.6–§6.8): the override in force, e.g. "loud OK · 42 min"; tap cycles it. */
+  overrideText: string;
+  onOverride: () => void;
+  onSetHome: () => void;
 };
 
-export function MeCard({ visible, code, top, onEdit, onAdd }: Props) {
+export function MeCard({ visible, code, top, onEdit, onAdd, overrideText, onOverride, onSetHome }: Props) {
   const on = useSharedValue(0);
   useEffect(() => {
     on.value = withTiming(visible ? 1 : 0, { duration: visible ? 550 : 450, easing: EASE });
@@ -42,6 +46,15 @@ export function MeCard({ visible, code, top, onEdit, onAdd }: Props) {
           <Text style={styles.buttonText}>add a friend</Text>
         </Pressable>
       </View>
+      <View style={styles.safety}>
+        <Pressable onPress={onOverride} style={styles.chip} accessibilityRole="button"
+          accessibilityLabel={`playing out loud: ${overrideText}`} accessibilityHint="changes when talkie may play out loud">
+          <Text style={styles.chipText}>out loud: {overrideText}</Text>
+        </Pressable>
+        <Pressable onPress={onSetHome} style={styles.chip} accessibilityRole="button">
+          <Text style={styles.chipText}>set this as home</Text>
+        </Pressable>
+      </View>
     </Animated.View>
   );
 }
@@ -57,4 +70,7 @@ const styles = StyleSheet.create({
   buttonText: { color: "#ffffff", fontSize: 15 },
   light: { backgroundColor: "#ebeae6" },
   lightText: { color: "#1d1e22" },
+  safety: { flexDirection: "row", gap: 8, marginTop: 14 },
+  chip: { height: 34, paddingHorizontal: 14, borderRadius: 99, borderWidth: 1, borderColor: "#dcdbd6", justifyContent: "center" },
+  chipText: { fontSize: 13, color: "#5c5d62" },
 });
