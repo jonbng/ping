@@ -39,14 +39,24 @@ export type StartControl = {
   codec: Codec;
   clientPressAt: number;
   senderName?: string;
+  /** "live": latched talk, kept as a transcript only (live talk spec §6.2). Default "message". */
+  mode?: "message" | "live";
 };
 
-export type TxControl = StartControl | { type: "end" } | { type: "ping"; t: number };
+export type TxControl =
+  | StartControl
+  | { type: "end" }
+  | { type: "ping"; t: number }
+  /** /ctl only: the app is in the foreground (live talk spec §6.1). */
+  | { type: "here"; on: boolean }
+  /** /ctl only: latch or unlatch to a friend (live talk spec §5.3). */
+  | { type: "latch"; with: string; on: boolean };
 
 export type ServerControl =
   | { type: "end"; truncated?: boolean }
   | { type: "pong"; t: number; serverTime: number }
-  | { type: "incoming"; msgId: string; from: string; senderName: string; serverSentAt: number }
+  | { type: "incoming"; msgId: string; from: string; senderName: string; serverSentAt: number; live?: boolean }
+  | { type: "latch"; by: string; with: string; on: boolean; rejected?: string }
   | { type: "error"; code: "unknown_msg" | "bad_auth" | "bad_request" | "forbidden"; message?: string };
 
 /** Message ids become file names, so keep them to a safe alphabet. */
@@ -73,6 +83,7 @@ export function parseControl(text: string): TxControl {
         clientPressAt: o.clientPressAt,
       };
       if (isStr(o.senderName)) s.senderName = o.senderName;
+      if (o.mode === "live" || o.mode === "message") s.mode = o.mode;
       return s;
     }
     case "end":
@@ -80,6 +91,12 @@ export function parseControl(text: string): TxControl {
     case "ping":
       if (!isNum(o.t)) throw new Error("ping: missing t");
       return { type: "ping", t: o.t };
+    case "here":
+      if (typeof o.on !== "boolean") throw new Error("here: missing on");
+      return { type: "here", on: o.on };
+    case "latch":
+      if (!isStr(o.with) || typeof o.on !== "boolean") throw new Error("latch: missing with/on");
+      return { type: "latch", with: o.with, on: o.on };
     default:
       throw new Error(`unknown control type ${String(o?.type)}`);
   }

@@ -8,6 +8,8 @@ export interface ApiDeps {
   users: UserStore;
   hub: EventHub;
   messages?: MessageLog;
+  /** Live talk state for a friend as seen by me (live talk spec §5.1, §5.3). */
+  presenceOf?: (me: string, friend: string) => { here: boolean; theirLatch: boolean; myLatch: boolean };
 }
 
 const err = (status: number, error: string) => Response.json({ error }, { status });
@@ -83,8 +85,11 @@ export function createApi(deps: ApiDeps): (req: Request, url: URL, me: User | un
         for (const f of users.friendsOf(me.id)) hub.emit(f.id, { type: "profile", user: users.toPublic(updated) });
         return Response.json(withCode(updated));
       }
-      case "GET /friends":
-        return Response.json(users.friendsOf(me.id));
+      case "GET /friends": {
+        const list = users.friendsOf(me.id);
+        const p = deps.presenceOf;
+        return Response.json(p ? list.map((f) => ({ ...f, ...p(me.id, f.id) })) : list);
+      }
       default: {
         // POST /friends
         const b = (await json()) as { code?: unknown } | undefined;
