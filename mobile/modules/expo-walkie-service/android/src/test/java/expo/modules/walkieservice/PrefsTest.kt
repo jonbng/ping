@@ -310,4 +310,25 @@ class PrefsTest {
     assertEquals(Override.LoudOk(5), p.override)
     assertEquals(null, p.updateOverride { if (it == null) Override.LoudOk(5) else null })
   }
+
+  @Test fun friendSoundsRoundTripAndReplace() {
+    val store = InMemoryKeyValueStore()
+    val bell = """{"v":1,"voice":"bell","motif":"up","pitch":"low"}"""
+    val hum = """{"v":1,"voice":"hum","motif":"fall","pitch":"mid"}"""
+    Prefs(store).setFriendSounds(mapOf("mia" to bell, "theo" to hum))
+    assertEquals(bell, Prefs(store).friendSound("mia"))
+    assertEquals(hum, Prefs(store).friendSound("theo"))
+    // Replacing the map forgets friends that aren't in it.
+    Prefs(store).setFriendSounds(mapOf("theo" to bell))
+    assertEquals(null, Prefs(store).friendSound("mia"))
+    assertEquals(bell, Prefs(store).friendSound("theo"))
+    assertEquals(null, Prefs(InMemoryKeyValueStore()).friendSound("theo"))
+  }
+
+  @Test fun arriveSoundTimeRoundTrips() {
+    val store = InMemoryKeyValueStore()
+    assertEquals(0L, Prefs(store).lastArriveSoundMs("mia"))
+    Prefs(store).setLastArriveSoundMs("mia", 1234L)
+    assertEquals(1234L, Prefs(store).lastArriveSoundMs("mia"))
+  }
 }

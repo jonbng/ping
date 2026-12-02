@@ -62,7 +62,7 @@ function useLoudness(): [Walkie.Loudness, () => void] {
     const to = LOUDNESS[(LOUDNESS.indexOf(level) + 1) % LOUDNESS.length];
     setLevel(to);
     Walkie.setLoudness(to)
-      .then(() => Walkie.playSampleKnock())
+      .then(() => Walkie.playSampleSound())
       .catch(() => setLevel(level));
   };
   return [level, next];

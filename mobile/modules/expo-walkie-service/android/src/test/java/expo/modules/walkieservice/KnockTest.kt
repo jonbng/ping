@@ -59,76 +59,35 @@ class KnockTest {
     assertEquals(8_000 * 250 / 1000, knockPcm(660, sampleRate = 8_000).size)
   }
 
-  @Test fun wavHeaderParsesPcm16Mono() {
-    val samples = shortArrayOf(1, -2, 300, -400)
-    val wav = pcm16Wav(samples, 16_000)
-    assertArrayEquals(samples, parsePcm16MonoWav(wav, 16_000))
-    // Wrong rate or junk is rejected.
-    assertEquals(null, parsePcm16MonoWav(wav, 8_000))
-    assertEquals(null, parsePcm16MonoWav(ByteArray(10), 16_000))
+  @Test fun soundPcmUsesTheRecipe() {
+    val bell = """{"v":1,"voice":"bell","motif":"up","pitch":"low"}"""
+    assertArrayEquals(renderSoundId(SoundRecipe("bell", "up", "low")), soundPcm(bell, "mia"))
   }
 
-  /** A WAV with the given chunks, each `id to body`, and an optional length override per chunk. */
-  private fun wav(vararg chunks: Triple<String, ByteArray, Int?>): ByteArray {
-    val body = java.io.ByteArrayOutputStream()
-    for ((id, data, len) in chunks) {
-      body.write(id.toByteArray())
-      body.write(java.nio.ByteBuffer.allocate(4).order(java.nio.ByteOrder.LITTLE_ENDIAN).putInt(len ?: data.size).array())
-      body.write(data)
-    }
-    val b = body.toByteArray()
-    val head = java.nio.ByteBuffer.allocate(12).order(java.nio.ByteOrder.LITTLE_ENDIAN)
-      .put("RIFF".toByteArray()).putInt(4 + b.size).put("WAVE".toByteArray()).array()
-    return head + b
-  }
-  private val fmt16k = pcm16Wav(ShortArray(0), 16_000).copyOfRange(20, 36)
-  private fun pcmBytes(vararg s: Short) = pcm16Wav(shortArrayOf(*s), 16_000).copyOfRange(44, 44 + s.size * 2)
-
-  @Test fun soundIdRejectsOversize() {
-    val big = pcm16Wav(ShortArray(MAX_SOUND_ID_BYTES / 2) { 1000 }, 16_000)
-    assertEquals(null, loadSoundId(big, 16_000))
+  @Test fun unknownVersionFallsBackToKnock() {
+    val knock = knockPcm(knockPitchHz("mia"))
+    assertArrayEquals(knock, soundPcm("""{"v":2,"voice":"bell","motif":"up","pitch":"low"}""", "mia"))
+    assertArrayEquals(knock, soundPcm("""{"v":1,"voice":"kazoo","motif":"up","pitch":"low"}""", "mia"))
+    assertArrayEquals(knock, soundPcm("garbage", "mia"))
   }
 
-  @Test fun soundIdTruncatesToOneSecond() {
-    val pcm = loadSoundId(pcm16Wav(ShortArray(24_000) { 1000 }, 16_000), 16_000)!!
-    assertEquals(16_000, pcm.size)
+  @Test fun missingRecipeFallsBackToKnock() {
+    assertArrayEquals(knockPcm(knockPitchHz("theo")), soundPcm(null, "theo"))
   }
 
-  @Test fun soundIdRejectsOddAndNegativeChunkLengths() {
-    assertEquals(null, parsePcm16MonoWav(wav(Triple("fmt ", fmt16k, null), Triple("data", pcmBytes(5, 6) + byteArrayOf(7), null)), 16_000))
-    assertEquals(null, parsePcm16MonoWav(wav(Triple("fmt ", fmt16k, null), Triple("data", pcmBytes(5, 6), -4)), 16_000))
-    assertEquals(null, parsePcm16MonoWav(wav(Triple("fmt ", fmt16k, -1), Triple("data", pcmBytes(5, 6), null)), 16_000))
-    assertEquals(null, parsePcm16MonoWav(wav(Triple("fmt ", fmt16k, null), Triple("data", pcmBytes(5, 6), Int.MAX_VALUE)), 16_000))
+  @Test fun soundLevelsFollowTheSound() {
+    val pcm = renderSoundId(SoundRecipe("marimba", "knock", "mid"))
+    val levels = soundLevels(pcm)
+    assertEquals((pcm.size + 799) / 800, levels.size)
+    assertTrue(levels.all { it in 0f..1f })
+    assertTrue(levels.max() > 0.3f)
+    assertEquals(0f, soundLevels(ShortArray(1600)).max())
   }
 
-  @Test fun soundIdRejectsTruncatedData() {
-    assertEquals(null, parsePcm16MonoWav(wav(Triple("fmt ", fmt16k, null), Triple("data", pcmBytes(5, 6), 8)), 16_000))
-  }
-
-  @Test fun soundIdRejectsDataBeforeFmt() {
-    assertEquals(null, parsePcm16MonoWav(wav(Triple("data", pcmBytes(5, 6), null), Triple("fmt ", fmt16k, null)), 16_000))
-  }
-
-  @Test fun soundIdSkipsUnknownChunks() {
-    val ok = wav(Triple("fmt ", fmt16k, null), Triple("LIST", byteArrayOf(1, 2, 3), null), Triple("data", pcmBytes(5, 6), null))
-    // The odd LIST chunk is followed by a pad byte in a real file; this one has none, so data is misaligned.
-    assertEquals(null, parsePcm16MonoWav(ok, 16_000))
-    val padded = wav(Triple("fmt ", fmt16k, null), Triple("LIST", byteArrayOf(1, 2, 3, 0), 3), Triple("data", pcmBytes(5, 6), null))
-    assertArrayEquals(shortArrayOf(5, 6), parsePcm16MonoWav(padded, 16_000))
-  }
-
-  @Test fun soundIdRejectsSilence() {
-    assertEquals(null, loadSoundId(pcm16Wav(ShortArray(8_000), 16_000), 16_000))
-  }
-
-  @Test fun soundIdPeakCappedAtHalfScale() {
-    val loud = ShortArray(8_000) { i -> if (i % 2 == 0) Short.MAX_VALUE else Short.MIN_VALUE }
-    val pcm = loadSoundId(pcm16Wav(loud, 16_000), 16_000)!!
-    val peak = pcm.maxOf { abs(it.toInt()) }
-    assertTrue("peak $peak", peak <= Short.MAX_VALUE / 2)
-    assertTrue("peak $peak", peak >= Short.MAX_VALUE / 2 - 2)
-    // Quiet sounds aren't boosted.
-    val quiet = loadSoundId(pcm16Wav(ShortArray(8_000) { 1000 }, 16_000), 16_000)!!
-    assertEquals(1000, quiet.maxOf { abs(it.toInt()) })
+  @Test fun wavHeaderIsPcm16Mono() {
+    val wav = pcm16Wav(shortArrayOf(1, -2, 300, -400), 16_000)
+    assertEquals(44 + 8, wav.size)
+    assertEquals("RIFF", String(wav, 0, 4))
+    assertEquals("WAVE", String(wav, 8, 4))
   }
 }

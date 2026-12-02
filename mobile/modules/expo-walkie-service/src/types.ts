@@ -45,7 +45,10 @@ export type IncomingTransmissionEvent = { msgId: string; from: string; senderNam
 export type TransmissionEndedEvent = { msgId: string; truncated: boolean };
 export type LatencyMarksEvent = { msgId: string; role: "sender" | "receiver"; marks: Record<string, number> };
 /** Live loudness 0..1 (~20/s) while sending or playing; a final level 0 ends each. */
-export type LevelEvent = { msgId: string; role: "sender" | "receiver"; level: number };
+/** role "sound": a sound ID playing (msgId is empty; friendId is whose, empty for your own). */
+export type LevelEvent = { msgId: string; role: "sender" | "receiver" | "sound"; level: number; friendId?: string };
+/** Why a sound ID plays (sound IDs spec §5.3). */
+export type SoundMoment = "maker" | "arrive" | "added" | "tap";
 /** The message was not played out loud (spec §6.4); it stays in history. onTransmissionEnded follows once it ends. */
 export type TransmissionHeldEvent = { msgId: string; from: string; level: HeldLevel };
 export type WalkieErrorEvent = { code: string; message: string };
