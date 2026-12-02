@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { layout } from "./layout";
+import { callLayout, layout, ME, seatBeside } from "./layout";
 
 const ids = (n: number) => Array.from({ length: n }, (_, i) => `f${i}`);
 
@@ -117,4 +117,27 @@ test("focus with an unknown focusedId falls back to the field", () => {
   expect(layout("focus", ["a"], "zzz", { w: 320, h: 660 })).toEqual(
     layout("field", ["a"], null, { w: 320, h: 660 }),
   );
+});
+
+test("the seat beside a friend stays on screen and doesn't cover them", () => {
+  const screen = { w: 390, h: 844 };
+  for (const mode of ["field", "focus"] as const) {
+    const l = layout(mode, ids(7), "f0", screen);
+    for (const id of Object.keys(l)) {
+      if (id === ME) continue;
+      const seat = seatBeside(l[id], screen);
+      expect(seat.x - seat.size / 2).toBeGreaterThanOrEqual(0);
+      expect(seat.x + seat.size / 2).toBeLessThanOrEqual(screen.w);
+      expect(seat.y + seat.size / 2).toBeLessThanOrEqual(screen.h);
+      // Its center is outside the friend.
+      expect(Math.hypot(seat.x - l[id].x, seat.y - l[id].y)).toBeGreaterThan(l[id].size / 2);
+    }
+  }
+});
+
+test("call: touching when both are locked in, apart when only you are", () => {
+  const screen = { w: 320, h: 660 };
+  const gap = (l: ReturnType<typeof callLayout>) => l[ME].x - l.f.x - (l[ME].size + l.f.size) / 2;
+  expect(gap(callLayout("f", true, screen))).toBeLessThan(0); // overlapping a little: touching
+  expect(gap(callLayout("f", false, screen))).toBeGreaterThan(10);
 });

@@ -101,3 +101,42 @@ export function layout(
   for (const [id, s] of Object.entries(out)) scaled[id] = { x: s.x * sx, y: s.y * sy, size: s.size * sx };
   return scaled;
 }
+
+// ---------- live talk: the call (live talk design, "sit next to them") ----------
+
+/**
+ * Holding a friend who is here: where your own blob drops down to wait beside them (unscaled design units
+ * in, screen units out). Toward the middle of the screen from the friend, a little below, kept on screen.
+ */
+export function seatBeside(friend: Spot, screen: { w: number; h: number }): Spot {
+  const sx = screen.w / DESIGN_W;
+  const sy = screen.h / DESIGN_H;
+  const f = { x: friend.x / sx, y: friend.y / sy, size: friend.size / sx };
+  const size = Math.max(64, Math.min(96, f.size * 0.8));
+  const side = f.x <= DESIGN_W / 2 ? 1 : -1;
+  let x = f.x + side * (f.size * 0.35 + size * 0.45);
+  let y = f.y + f.size * 0.5 + size * 0.55 + 8;
+  const m = 10;
+  x = Math.min(DESIGN_W - size / 2 - m, Math.max(size / 2 + m, x));
+  y = Math.min(DESIGN_H - size / 2 - 56, Math.max(size / 2 + 70, y));
+  return { x: x * sx, y: y * sy, size: size * sx };
+}
+
+/**
+ * On a call: just the two of you, side by side near the top, the transcript below. Both locked in, you
+ * touch; when only you are, they sit a little apart and smaller (they talk by holding).
+ */
+export function callLayout(friendId: string, both: boolean, screen: { w: number; h: number }): Layout {
+  const sx = screen.w / DESIGN_W;
+  const sy = screen.h / DESIGN_H;
+  const s = (x: number, y: number, size: number): Spot => ({ x: x * sx, y: y * sy, size: size * sx });
+  return both
+    ? { [friendId]: s(108, 150, 116), [ME]: s(212, 150, 116) }
+    : { [friendId]: s(92, 156, 102), [ME]: s(224, 150, 116) };
+}
+
+/** Where the call's transcript sits: under the two blobs, down to just above the hint line. */
+export function callTranscriptBand(screen: { w: number; h: number }): { top: number; bottom: number } {
+  const sy = screen.h / DESIGN_H;
+  return { top: 250 * sy, bottom: 600 * sy };
+}

@@ -37,3 +37,20 @@ export function blinkScaleY(t: number, phase: number): number {
   const k = Math.max(0, 1 - Math.abs(lt - BLINK_AT_S) / BLINK_HALF_S);
   return 1 - (1 - BLINK_MIN) * k;
 }
+
+const GLANCE_EVERY_S = 6;
+const GLANCE_HOLD_S = 1;
+const GLANCE_EASE_S = 0.25;
+
+/**
+ * 0..1: how far an awake friend is glancing toward you right now. Once every GLANCE_EVERY_S (offset by phase),
+ * it eases in over GLANCE_EASE_S, holds for GLANCE_HOLD_S, and eases back out. A smooth ramp, no overshoot.
+ */
+export function glanceAmount(t: number, phase: number): number {
+  "worklet";
+  const lt = mod(t + phase * 0.7 + 2, GLANCE_EVERY_S);
+  if (lt < GLANCE_EASE_S) return lt / GLANCE_EASE_S;
+  if (lt < GLANCE_EASE_S + GLANCE_HOLD_S) return 1;
+  if (lt < 2 * GLANCE_EASE_S + GLANCE_HOLD_S) return 1 - (lt - GLANCE_EASE_S - GLANCE_HOLD_S) / GLANCE_EASE_S;
+  return 0;
+}

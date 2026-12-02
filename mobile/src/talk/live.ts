@@ -1,14 +1,6 @@
-// Live talk (spec 2026-12-01-live-talk-design.md): pure helpers for the latch gesture and the live stretch
-// pill in a thread. The UI is in FriendBlob / Thread / LiveBubble.
+// Live talk (spec 2026-12-01-live-talk-design.md): pure helpers for the live stretch pill in a thread.
+// The UI is in Thread / LiveBubble; the call itself is talk/call.ts.
 import type { MessageRow, Stretch, Utterance } from "../api/client";
-
-/** Sliding this far sideways during a hold latches (spec §5.3). */
-export const LATCH_DX = 60;
-
-/** A mostly-sideways slide of at least LATCH_DX. */
-export function isLatchSlide(dx: number, dy: number): boolean {
-  return Math.abs(dx) >= LATCH_DX && Math.abs(dy) < Math.abs(dx);
-}
 
 /** Stretches at least this long show their summary instead of the transcript (spec §5.4). */
 export const SUMMARY_MIN_MS = 120_000;
