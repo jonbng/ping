@@ -6,7 +6,6 @@ import android.media.AudioFormat
 import android.media.AudioRouting
 import android.media.AudioTrack
 import android.media.PlaybackParams
-import android.media.audiofx.LoudnessEnhancer
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
@@ -15,8 +14,11 @@ import android.os.SystemClock
  * Plays frames from a JitterBuffer through AudioTrack (16 kHz mono PCM16).
  * USAGE_MEDIA + CONTENT_TYPE_SPEECH by default: loudspeaker routing, not muted by the ringer switch (spec §7).
  *
- * Fades in over the first [fadeMs] of audio actually heard (spec §6.5). If the track refuses the initial
- * zero gain, the playback is aborted through [onError] rather than played at full gain.
+ * Fades in over the first [fadeMs] of audio actually heard (spec §6.5), up to [trackGain]. If the track refuses
+ * the initial gain (0, or [trackGain] without a fade), the playback is aborted through [onError] rather than
+ * played at full gain.
+ *
+ * Loudness on the built-in loudspeaker comes from [loudener] (in-app gain), never from raising the system volume.
  *
  * Player does not touch the stream volume. The caller owns the volume lease ([VolumeGuard] /
  * [VolumeSession]): it acquires it before [start] and must release it on every end path, namely
@@ -39,9 +41,11 @@ class Player(
   /** Linear fade-in over the first [fadeMs] of written audio (spec §6.5). 0 disables it. */
   private val fadeMs: Long = 300,
   private val onRouted: (AudioDeviceInfo?) -> Unit = {},
-  /** Gain (millibels) added while the track plays on the built-in loudspeaker. 0 disables it. */
-  private val speakerBoostMb: Int = 0,
+  /** In-app gain applied while the track plays on the built-in loudspeaker only. Null plays audio as it arrived. */
+  private val loudener: Loudener? = null,
 ) {
+  /** The track's gain once faded in (the in-ear cap, see [VolumeSession.inEar]). Set before [start]. */
+  @Volatile var trackGain: Float = 1f
   @Volatile private var running = false
   /** Total time played faster than 1.0x (receiver mark catchUpMs). */
   @Volatile var catchUpMs = 0L
@@ -53,7 +57,8 @@ class Player(
   private val trackLock = Any()
   private var current: AudioTrack? = null
   private var pendingSilenced: (() -> Unit)? = null
-  private var boost: LoudnessEnhancer? = null
+  /** Whether the track is on the built-in loudspeaker, so [loudener] applies. */
+  @Volatile private var onSpeaker = false
 
   fun start() {
     if (running) return
@@ -97,7 +102,6 @@ class Player(
       track = buildTrack() // can throw (e.g. audio server busy): must not crash the process on a cold wake
       val t = track
       synchronized(trackLock) { current = t }
-      attachBoost(t)
       try {
         t.addOnRoutingChangedListener(routing, Handler(Looper.getMainLooper()))
       } catch (e: Exception) {
@@ -127,8 +131,6 @@ class Player(
           try { it.stop() } catch (_: Exception) {}
           it.release()
         }
-        boost?.let { try { it.release() } catch (_: Exception) {} }
-        boost = null
         silenced = pendingSilenced
         pendingSilenced = null
       }
@@ -161,14 +163,15 @@ class Player(
     while (running && !buffer.isPrimed()) Thread.sleep(5)
     if (!running) return
     fading = fadeMs > 0
-    // Fail closed: if the gain can't start at 0, don't play at full gain (throws to run(), which calls onError).
-    if (fading && track.setVolume(0f) != AudioTrack.SUCCESS) throw IllegalStateException("fade-in: initial gain refused")
+    // Fail closed: if the gain can't start where it must, don't play at full gain (throws to run(), which calls onError).
+    val initial = if (fading) 0f else trackGain
+    if (initial < 1f && track.setVolume(initial) != AudioTrack.SUCCESS) throw IllegalStateException("initial gain refused")
     synchronized(trackLock) {
       if (aborted) return
       track.play()
     }
     onStarted()
-    try { track.routedDevice.let { applyBoost(it); onRouted(it) } } catch (_: Exception) {}
+    try { track.routedDevice.let { noteRoute(it); onRouted(it) } } catch (_: Exception) {}
     var first = true
     val catchUp = CatchUp()
     var speed = 1.0f
@@ -183,10 +186,11 @@ class Player(
         continue
       }
       if (first) { first = false; onFirstAudio(f.seq) }
-      track.write(f.payload, 0, f.payload.size)
-      onWritten(f.payload.size)
+      val out = if (onSpeaker && loudener != null) loudener.process(f.payload) else f.payload
+      track.write(out, 0, out.size)
+      onWritten(out.size)
       updateFade(track)
-      try { onFrameWritten(f.payload) } catch (_: Exception) {}
+      try { onFrameWritten(out) } catch (_: Exception) {}
       if (catchUpEnabled) {
         val want = catchUp.speedFor(buffer.queuedMs())
         if (want != speed) {
@@ -208,33 +212,20 @@ class Player(
 
   /** Ramps the gain from the audio actually heard so far, until it reaches 1. */
   private val routing = AudioRouting.OnRoutingChangedListener { r ->
-    try { applyBoost(r.routedDevice) } catch (_: Exception) {}
+    try { noteRoute(r.routedDevice) } catch (_: Exception) {}
     try { onRouted(r.routedDevice) } catch (_: Exception) {}
   }
 
-  /** Prepares the loudspeaker boost, disabled until [applyBoost] sees the track on the built-in speaker. */
-  private fun attachBoost(track: AudioTrack) {
-    if (speakerBoostMb <= 0) return
-    boost = try {
-      LoudnessEnhancer(track.audioSessionId).apply { setTargetGain(speakerBoostMb); enabled = false }
-    } catch (e: Exception) {
-      WalkieLog.i("player", "loudness boost unavailable: ${e.message}")
-      null
-    }
-  }
-
-  /** Boost only on the built-in loudspeaker: never in headphones or on a Bluetooth device. */
-  private fun applyBoost(device: AudioDeviceInfo?) {
-    val b = boost ?: return
-    val on = device?.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER
-    try { if (b.enabled != on) b.enabled = on } catch (_: Exception) {}
+  /** The loudener applies only on the built-in loudspeaker: never in headphones or on a Bluetooth device. */
+  private fun noteRoute(device: AudioDeviceInfo?) {
+    onSpeaker = device?.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER
   }
 
   private fun updateFade(track: AudioTrack) {
     if (!fading || aborted) return
     val g = fadeGain(heardMs(track.playbackHeadPosition, Capture.SAMPLE_RATE), fadeMs)
     // A failure mid-ramp leaves the gain lower, never higher: safe to ignore.
-    try { track.setVolume(g) } catch (_: Exception) {}
+    try { track.setVolume(g * trackGain) } catch (_: Exception) {}
     if (g >= 1f) fading = false
   }
 

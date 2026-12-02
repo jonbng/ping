@@ -152,7 +152,7 @@ class WalkieService : Service() {
         WalkieBus.emit("onError", mapOf("code" to "E_PLAYBACK", "message" to msg))
       },
       onFrameWritten = { meter.push(it, SystemClock.elapsedRealtime()) },
-      speakerBoostMb = prefs.loudness.boostMb,
+      loudener = prefs.loudness.loudener(),
       onRouted = { dev ->
         routed = dev
         requestRouteCheck(this)
@@ -228,9 +228,11 @@ class WalkieService : Service() {
         if (inputs != null && inputs.atHome == true) clearQuietUntilHome(app, "home at wake")
         val d = if (first.level != Level.LOUD) first else {
           val inEar = inputs?.route == Route.WIRED || inputs?.route == Route.BT_HEADPHONES
-          val loud = prefs.loudness
-          val fraction = if (inEar) VolumeLevels.HEADPHONES else loud.speaker
-          val l = try { VolumeSession.acquire(app, fraction, raise = !inEar && loud.raise) } catch (e: Exception) {
+          // Never raises the system volume: out loud, the Player's loudener makes it loud; in-ear, a track gain caps it.
+          val l = try {
+            if (inEar) VolumeSession.inEar(app, inputs?.route).let { (lease, gain) -> s.player.trackGain = gain; lease }
+            else VolumeSession.observe(app)
+          } catch (e: Exception) {
             WalkieLog.i("volume", "acquire failed: ${e.message}")
             null
           }
@@ -459,7 +461,7 @@ class WalkieService : Service() {
       onFrameWritten = { meter.push(it, SystemClock.elapsedRealtime()) },
       attributes = LiveAudio.attributes(),
       fadeMs = 0,
-      speakerBoostMb = prefs.loudness.boostMb,
+      loudener = prefs.loudness.loudener(),
     )
   }
 

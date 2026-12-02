@@ -305,49 +305,42 @@ class VolumeTest {
     assertEquals(1f, fadeGain(0, fadeMs = 0), 1e-6f)
   }
 
-  // Loudspeaker playback may raise a low media volume, and puts it back afterwards.
+  // Playing out loud never raises the volume: the loudness comes from the Loudener instead.
 
-  @Test fun raiseLiftsLowVolumeAndRestores() {
+  @Test fun observeLeaveVolumeUntouched() {
     val am = FakeVolume(3)
-    val l = VolumeArbiter().acquire(am, 0.8f, raise = true)
+    val l = VolumeArbiter().acquire(am, 1f)
     assertTrue(l.ok)
-    assertEquals(12, am.index)
-    l.release()
-    assertEquals(3, am.index)
-  }
-
-  @Test fun raiseNeverLiftsMutedVolume() {
-    val am = FakeVolume(0)
-    val l = VolumeArbiter().acquire(am, 0.8f, raise = true)
-    assertTrue(l.ok)
-    assertEquals(0, am.index)
     l.release()
     assertEquals(emptyList<Int>(), am.sets)
   }
 
-  @Test fun withoutRaiseStaysAtOrBelowUser() {
-    val am = FakeVolume(3)
-    VolumeArbiter().acquire(am, 0.8f).release()
-    assertEquals(emptyList<Int>(), am.sets)
-  }
-
-  @Test fun laterAcquireInSessionNeverRaises() {
-    val am = FakeVolume(3)
+  @Test fun observeDuringLoweredSessionKeepsItLowered() {
+    val am = FakeVolume(12)
     val s = VolumeArbiter()
-    val knock = s.acquire(am, 0.4f, raise = true)
-    assertEquals(6, am.index)
-    val msg = s.acquire(am, 0.8f, raise = true)
-    assertEquals(6, am.index) // no jump mid-knock
-    knock.release(); msg.release()
-    assertEquals(3, am.index)
+    val inEar = s.acquire(am, MSG) // lowered to 7
+    val out = s.acquire(am, 1f)
+    assertEquals(7, am.index)
+    inEar.release(); out.release()
+    assertEquals(12, am.index)
   }
 
-  @Test fun raisedSessionIsRecoveredAfterProcessDeath() {
-    val store = VolumeStore(InMemoryKeyValueStore())
-    val am = FakeVolume(3)
-    VolumeArbiter(store = store).acquire(am, 0.8f, raise = true) // never released: process dies
-    assertEquals(VolumeStore.Saved(3, 12), store.load())
-    reconcileVolume(store, am)
-    assertEquals(3, am.index)
+  @Test fun loudnessSettingsAreInAppGainOnly() {
+    assertEquals(0f, Loudness.QUIET.makeupDb, 0f)
+    assertFalse(Loudness.QUIET.loudener().active)
+    val gains = Loudness.values().map { it.makeupDb }
+    assertEquals(gains.sorted(), gains)
+  }
+
+  @Test fun inEarGainCapsWithoutTouchingVolume() {
+    assertEquals(1f, inEarGain(userIndex = 4, capIndex = 5, userDb = -30f, capDb = -25f)!!, 0f)
+    assertEquals(0.5f, inEarGain(userIndex = 15, capIndex = 5, userDb = 0f, capDb = -6.0206f)!!, 1e-3f)
+  }
+
+  @Test fun inEarGainUnknownWhenCurveIsFlat() {
+    // Bluetooth absolute volume: every index reads 0 dB, so the stream has to be lowered instead.
+    assertEquals(null, inEarGain(userIndex = 15, capIndex = 5, userDb = 0f, capDb = 0f))
+    assertEquals(null, inEarGain(userIndex = 15, capIndex = 5, userDb = Float.NaN, capDb = -20f))
+    assertEquals(null, inEarGain(userIndex = 15, capIndex = 5, userDb = 0f, capDb = Float.NEGATIVE_INFINITY))
   }
 }
