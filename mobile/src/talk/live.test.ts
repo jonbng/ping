@@ -1,0 +1,101 @@
+import { describe, expect, test } from "bun:test";
+import type { MessageRow, Stretch } from "../api/client";
+import {
+  isLatchSlide,
+  lengthLabel,
+  mergeStretches,
+  stretchBody,
+  threadItems,
+  upsertStretch,
+} from "./live";
+
+const stretch = (o: Partial<Stretch> = {}): Stretch => ({
+  id: "s1",
+  a: "me",
+  b: "mia",
+  startedAt: 0,
+  endedAt: 60_000,
+  summary: null,
+  status: "done",
+  utterances: [
+    { id: "u1", speaker: "mia", startedAt: 1, endedAt: 2, text: " hey ", status: "done" },
+    { id: "u2", speaker: "me", startedAt: 3, endedAt: 4, text: null, status: "failed" },
+    { id: "u3", speaker: "me", startedAt: 5, endedAt: 6, text: "hi", status: "done" },
+  ],
+  ...o,
+});
+
+const row = (id: string, startedAt: number): MessageRow => ({
+  id,
+  from: "mia",
+  to: "me",
+  startedAt,
+  endedAt: startedAt + 1,
+  durationMs: 1,
+  truncated: false,
+  transcript: null,
+  transcriptStatus: "done",
+  heard: true,
+  levels: "",
+});
+
+describe("latch slide", () => {
+  test("sideways past the threshold, either direction", () => {
+    expect(isLatchSlide(60, 10)).toBe(true);
+    expect(isLatchSlide(-75, 0)).toBe(true);
+    expect(isLatchSlide(59, 0)).toBe(false);
+    expect(isLatchSlide(70, 80)).toBe(false); // more down than sideways
+  });
+});
+
+describe("stretch pill", () => {
+  test("length label", () => {
+    expect(lengthLabel(14 * 60_000 + 10_000)).toBe("talked live · 14 min");
+    expect(lengthLabel(42_000)).toBe("talked live · 0:42");
+    expect(lengthLabel(200)).toBe("talked live · 0:01");
+  });
+
+  test("pending until done", () => {
+    expect(stretchBody(stretch({ status: "pending" }))).toEqual({ kind: "pending" });
+    expect(stretchBody(stretch({ status: "open", endedAt: null }))).toEqual({ kind: "pending" });
+  });
+
+  test("short: transcript lines (failed ones left out)", () => {
+    expect(stretchBody(stretch())).toEqual({
+      kind: "lines",
+      lines: [
+        { speaker: "mia", text: "hey" },
+        { speaker: "me", text: "hi" },
+      ],
+    });
+  });
+
+  test("long with a summary shows the summary; without one falls back to lines", () => {
+    const long = { endedAt: 3 * 60_000 };
+    expect(stretchBody(stretch({ ...long, summary: "They said hi." })).kind).toBe("summary");
+    expect(stretchBody(stretch({ ...long })).kind).toBe("lines");
+    expect(stretchBody(stretch({ ...long, utterances: [] })).kind).toBe("empty");
+  });
+});
+
+describe("thread items", () => {
+  test("messages and stretches by time, newest first; stretches older than the loaded page wait", () => {
+    const items = threadItems(
+      [row("m1", 100), row("m2", 300)],
+      [stretch({ id: "s1", startedAt: 200 }), stretch({ id: "old", startedAt: 50 })],
+    );
+    expect(items.map((i) => (i.kind === "msg" ? i.row.id : i.stretch.id))).toEqual(["m2", "s1", "m1"]);
+  });
+
+  test("with no messages, every stretch shows", () => {
+    expect(threadItems([], [stretch()]).length).toBe(1);
+  });
+
+  test("upsert and merge keep the newest status", () => {
+    const list = upsertStretch([stretch({ id: "a", startedAt: 1 })], stretch({ id: "b", startedAt: 2 }));
+    expect(list.map((s) => s.id)).toEqual(["b", "a"]);
+    const done = stretch({ id: "x", status: "done" });
+    const merged = mergeStretches([done], [stretch({ id: "x", status: "pending" })]);
+    expect(merged[0]!.status).toBe("done");
+  });
+});

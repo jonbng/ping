@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { describe, expect, test } from "bun:test";
 import { createHold } from "./hold";
 
 /** A hand-driven clock: timers fire only when the test advances time. */
@@ -149,4 +149,51 @@ test("kind ignore (a talk still settling): the whole press is nothing", () => {
   hold.leave();
   expect(calls).toEqual([]);
   expect(clock.pending()).toBe(0);
+});
+
+describe("latch", () => {
+  const make = (latchOk: boolean) => {
+    const log: string[] = [];
+    let fire: (() => void) | null = null;
+    const h = createHold({
+      thresholdMs: 100,
+      setTimer: (fn) => ((fire = fn), 1),
+      clearTimer: () => {},
+      onPrepare: () => log.push("prepare"),
+      onStart: () => log.push("start"),
+      onStop: () => log.push("stop"),
+      onCancel: () => log.push("cancel"),
+      onTap: () => log.push("tap"),
+      onLatch: () => (log.push("latch"), latchOk),
+    });
+    return { h, log, fire: () => fire?.() };
+  };
+
+  test("before the threshold there's nothing to latch", () => {
+    const { h, log } = make(true);
+    h.down();
+    expect(h.latch()).toBe(false);
+    expect(log).toEqual(["prepare"]);
+  });
+
+  test("a latched talk ends the press without stopping", () => {
+    const { h, log, fire } = make(true);
+    h.down();
+    fire();
+    expect(h.talking()).toBe(true);
+    expect(h.latch()).toBe(true);
+    h.up();
+    h.leave();
+    expect(log).toEqual(["prepare", "start", "latch"]);
+    expect(h.talking()).toBe(false);
+  });
+
+  test("a refused latch keeps the hold going", () => {
+    const { h, log, fire } = make(false);
+    h.down();
+    fire();
+    expect(h.latch()).toBe(false);
+    h.up();
+    expect(log).toEqual(["prepare", "start", "latch", "stop"]);
+  });
 });

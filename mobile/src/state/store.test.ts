@@ -95,3 +95,36 @@ test("heard before ended (played live): the placeholder keeps heard through ende
   useStore.getState().applyEvent({ type: "message", phase: "ended", msgId: "m1", from: F, to: ME, at: 7000, durationMs: 2000 });
   expect(useStore.getState().threads[F][0].heard).toBe(true);
 });
+
+// ---- live talk (spec 2026-12-01 §5) ----
+const fr = (id: string) => useStore.getState().friends.find((f) => f.id === id)!;
+
+test("presence and latches land on the friend; leaving clears their latches", () => {
+  const s = useStore.getState();
+  s.applyEvent({ type: "presence", friendId: F, here: true });
+  s.applyEvent({ type: "latch", by: F, with: ME, on: true });
+  s.applyLatch(ME, F, true);
+  expect(fr(F)).toMatchObject({ here: true, theirLatch: true, myLatch: true });
+  s.applyEvent({ type: "latch", by: F, with: G, on: true }); // not about me: ignored
+  expect(fr(G).theirLatch).toBeUndefined();
+  s.applyEvent({ type: "presence", friendId: F, here: false });
+  expect(fr(F)).toMatchObject({ here: false, theirLatch: false, myLatch: false });
+});
+
+test("latching to someone else clears my old latch", () => {
+  const s = useStore.getState();
+  s.applyLatch(ME, F, true);
+  s.applyLatch(ME, G, true);
+  expect(fr(F).myLatch).toBe(false);
+  expect(fr(G).myLatch).toBe(true);
+});
+
+test("live events upsert the stretch under the other person and bump them when it opens", () => {
+  const s = useStore.getState();
+  useStore.setState({ order: [G, F], stretches: {} });
+  const stretch = { id: "s", a: ME, b: F, startedAt: 1, endedAt: null, summary: null, status: "open" as const, utterances: [] };
+  s.applyEvent({ type: "live", stretch });
+  expect(useStore.getState().order[0]).toBe(F);
+  s.applyEvent({ type: "live", stretch: { ...stretch, status: "done", endedAt: 2 } });
+  expect(useStore.getState().stretches[F]!.map((x) => x.status)).toEqual(["done"]);
+});

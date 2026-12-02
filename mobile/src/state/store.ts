@@ -1,5 +1,6 @@
 import { create } from "zustand";
-import type { Friend, Me, MessageRow, ServerEvent } from "../api/client";
+import type { Friend, Me, MessageRow, ServerEvent, Stretch } from "../api/client";
+import { mergeStretches, upsertStretch } from "../talk/live";
 
 export type Mode = "name" | "make" | "field" | "focus" | "me" | "edit" | "add";
 
@@ -8,6 +9,8 @@ export type StoreState = {
   friends: Friend[];
   order: string[];
   threads: Record<string, MessageRow[]>;
+  /** Live stretches per friend, newest first (live talk spec §5.4). */
+  stretches: Record<string, Stretch[]>;
   mode: Mode;
   focusedId: string | null;
   setMe: (me: Me | null) => void;
@@ -18,6 +21,9 @@ export type StoreState = {
   applyEvent: (e: ServerEvent) => void;
   setFriends: (list: Friend[]) => void;
   setThread: (friendId: string, rows: MessageRow[]) => void;
+  setStretches: (friendId: string, page: Stretch[]) => void;
+  /** A latch change, from /events or the native control socket (both report it; applying twice is fine). */
+  applyLatch: (by: string, withId: string, on: boolean) => void;
 };
 
 // msgIds already counted (not persisted); reset whenever the server gives a fresh count.
@@ -40,6 +46,7 @@ export const useStore = create<StoreState>((set, get) => ({
   friends: [],
   order: [],
   threads: {},
+  stretches: {},
   mode: "field",
   focusedId: null,
   setMe: (me) => set({ me }),
@@ -52,6 +59,21 @@ export const useStore = create<StoreState>((set, get) => ({
     set({ friends: list, order: orderFrom(list) });
   },
   setThread: (friendId, rows) => set((s) => ({ threads: { ...s.threads, [friendId]: rows } })),
+  setStretches: (friendId, page) =>
+    set((s) => ({ stretches: { ...s.stretches, [friendId]: mergeStretches(s.stretches[friendId] ?? [], page) } })),
+  applyLatch: (by, withId, on) => {
+    const meId = get().me?.id;
+    if (!meId) return;
+    const other = by === meId ? withId : withId === meId ? by : null;
+    if (!other) return;
+    const field = by === meId ? "myLatch" : "theirLatch";
+    set((s) => ({
+      friends: s.friends.map((f) =>
+        // One latch of mine at a time: latching to someone clears my latch on everyone else.
+        f.id === other ? { ...f, [field]: on } : field === "myLatch" && on ? { ...f, myLatch: false } : f,
+      ),
+    }));
+  },
   applyEvent: (e) => {
     const s = get();
     const meId = s.me?.id;
@@ -159,6 +181,26 @@ export const useStore = create<StoreState>((set, get) => ({
             return;
           }
         }
+        return;
+      }
+      case "presence": {
+        set({
+          friends: s.friends.map((f) =>
+            // Leaving releases every latch with them (the relay does the same).
+            f.id === e.friendId ? { ...f, here: e.here, ...(e.here ? {} : { myLatch: false, theirLatch: false }) } : f,
+          ),
+        });
+        return;
+      }
+      case "latch":
+        get().applyLatch(e.by, e.with, e.on);
+        return;
+      case "live": {
+        const other = e.stretch.a === meId ? e.stretch.b : e.stretch.a;
+        set({
+          stretches: { ...s.stretches, [other]: upsertStretch(s.stretches[other] ?? [], e.stretch) },
+          order: e.stretch.status === "open" ? [other, ...s.order.filter((x) => x !== other)] : s.order,
+        });
         return;
       }
       case "heard": {

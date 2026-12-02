@@ -14,6 +14,7 @@ import Animated, {
 import { Blob } from "../blob/Blob";
 import type { Avatar } from "../blob/catalog";
 import type { Hold } from "../talk/hold";
+import { isLatchSlide, LATCH_DX } from "../talk/live";
 import type { Spot } from "./layout";
 import { UnheardDrop } from "./UnheardDrop";
 
@@ -45,6 +46,12 @@ type Props = {
   squeeze?: SharedValue<number>;
   /** Messages from them you haven't heard: the droplet circles the blob. */
   unheard?: boolean;
+  /** Live talk (spec §5.1): they're here (wider eyes), so a sideways slide during a hold latches (§5.3). */
+  awake?: boolean;
+  /** Live talk (spec §5.3): this person's mic is latched; a small mark sits at the blob's side. */
+  latched?: boolean;
+  /** Accessibility: the latch mark's label and action (your own blob: hang up). */
+  latchLabel?: string;
 };
 
 export function FriendBlob(p: Props) {
@@ -95,13 +102,27 @@ export function FriendBlob(p: Props) {
       { scale: size.value / base },
     ],
   }));
+  const latchOn = useSharedValue(p.latched ? 1 : 0);
+  useEffect(() => {
+    latchOn.value = withTiming(p.latched ? 1 : 0, FADE);
+  }, [p.latched, latchOn]);
+  const markStyle = useAnimatedStyle(() => ({
+    opacity: latchOn.value * shown.value,
+    transform: [
+      { translateX: x.value + size.value * 0.42 },
+      { translateY: y.value - MARK_H / 2 },
+      { scaleX: 0.6 + 0.4 * latchOn.value },
+    ],
+  }));
   const nameStyle = useAnimatedStyle(() => ({
     opacity: nameOn.value * shown.value,
     transform: [{ translateX: x.value - NAME_W / 2 }, { translateY: y.value + size.value / 2 + 6 }],
   }));
 
   const { hold } = p;
-  const blob = <Blob avatar={p.avatar} size={base} phase={p.phase} level={p.level} squeeze={p.squeeze} />;
+  const blob = (
+    <Blob avatar={p.avatar} size={base} phase={p.phase} level={p.level} squeeze={p.squeeze} awake={p.awake} />
+  );
 
   return (
     <>
@@ -115,7 +136,7 @@ export function FriendBlob(p: Props) {
             accessible
             accessibilityRole="button"
             accessibilityLabel={p.name}
-            accessibilityHint="tap to open, hold to talk"
+            accessibilityHint={p.awake ? "tap to open, hold to talk, slide sideways while talking for hands-free" : "tap to open, hold to talk"}
             onAccessibilityTap={p.onPress}
             onStartShouldSetResponder={() => true}
             onResponderTerminationRequest={() => false}
@@ -126,8 +147,17 @@ export function FriendBlob(p: Props) {
             onResponderMove={(e: GestureResponderEvent) => {
               const t = touch.current;
               if (!t) return;
-              const d = Math.hypot(e.nativeEvent.pageX - t.x, e.nativeEvent.pageY - t.y);
-              if (d > Math.max(DRAG_MIN, sizeNow.current * DRAG_OUT)) {
+              const dx = e.nativeEvent.pageX - t.x;
+              const dy = e.nativeEvent.pageY - t.y;
+              // Live talk: sliding sideways while talking to someone who's here goes hands-free.
+              const latchable = p.awake === true && hold.talking();
+              if (latchable && isLatchSlide(dx, dy) && hold.latch()) {
+                touch.current = null;
+                return;
+              }
+              const d = Math.hypot(dx, dy);
+              const out = Math.max(DRAG_MIN, sizeNow.current * DRAG_OUT, latchable ? LATCH_DX + 24 : 0);
+              if (d > out) {
                 touch.current = null;
                 hold.leave();
               }
@@ -167,6 +197,12 @@ export function FriendBlob(p: Props) {
           z={p.z}
         />
       ) : null}
+      <Animated.View
+        pointerEvents="none"
+        accessible={!!p.latched}
+        accessibilityLabel={p.latched ? p.latchLabel : undefined}
+        style={[styles.mark, { zIndex: p.z + 1, backgroundColor: inkMark }, markStyle]}
+      />
       {p.name ? (
         <Animated.View pointerEvents="none" style={[styles.name, { zIndex: p.z }, nameStyle]}>
           <Text style={styles.nameText} numberOfLines={1}>
@@ -178,8 +214,22 @@ export function FriendBlob(p: Props) {
   );
 }
 
+const MARK_W = 9;
+const MARK_H = 16;
+const inkMark = "#1d1e22";
+
 const styles = StyleSheet.create({
   blob: { position: "absolute", left: 0, top: 0 },
+  // The latch: a small flat half-pill hooked onto the blob's side (spec §5.3). No gloss, no glow.
+  mark: {
+    position: "absolute",
+    left: 0,
+    top: 0,
+    width: MARK_W,
+    height: MARK_H,
+    borderTopRightRadius: MARK_H / 2,
+    borderBottomRightRadius: MARK_H / 2,
+  },
   name: { position: "absolute", left: 0, top: 0, width: NAME_W, alignItems: "center" },
   nameText: { fontSize: 11.5, color: "#8d8e93" },
 });

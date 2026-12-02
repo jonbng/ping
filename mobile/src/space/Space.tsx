@@ -29,7 +29,7 @@ import { requestPermissions } from "./permissions";
 import { showStatus } from "./StatusPill";
 import { Thread } from "./Thread";
 import { stopReplay } from "../talk/replay";
-import { openFriend, useTalk, useTalkEvents } from "../talk/useTalk";
+import { openFriend, unlatch, useTalk, useTalkEvents } from "../talk/useTalk";
 import { levelFor, squeezeFor } from "../talk/values";
 import type { Friend } from "../api/client";
 
@@ -96,6 +96,9 @@ function TalkBlob(p: {
       level={levelFor(id)}
       squeeze={squeezeFor(id)}
       unheard={p.friend.unheard > 0}
+      awake={p.friend.here === true}
+      latched={p.friend.theirLatch === true}
+      latchLabel={`${p.friend.name} is hands-free`}
     />
   );
 }
@@ -193,7 +196,10 @@ export function Space() {
     Keyboard.dismiss();
     if (AWAY.includes(mode)) toField();
   };
+  const latchedWith = friends.find((f) => f.myLatch);
   const onMe = () => {
+    // Live talk spec §5.3: while hands-free, tapping yourself hangs up.
+    if (latchedWith) return unlatch(latchedWith.id);
     if (mode === "field" || mode === "focus") useStore.setState({ mode: "me", focusedId: null });
   };
 
@@ -350,6 +356,8 @@ export function Space() {
           onLongPress={() => router.push("/debug")}
           delayLongPress={600}
           level={level}
+          latched={!!latchedWith}
+          latchLabel={latchedWith ? `hands-free with ${latchedWith.name}, tap yourself to hang up` : undefined}
         />
 
         {threadFriend ? (
