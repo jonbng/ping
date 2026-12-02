@@ -27,6 +27,20 @@ fun decideSafely(read: () -> Inputs): Pair<Inputs?, Decision> {
   }
 }
 
+/**
+ * TEMPORARY testing aid (Jonathan, 2026-12-02): in debuggable builds every message plays out loud, whatever the
+ * gate decided, so the Loud path can be tested at night. Calls, other apps' recordings and failed reads still hold.
+ * The real decision stays in the rule ("debug:always-loud (was SILENT blocker:dnd)"). Release builds are untouched.
+ * Turn off by setting this to false.
+ */
+const val DEBUG_ALWAYS_LOUD = true
+
+fun debugAlwaysLoud(d: Decision, inputs: Inputs?, debuggable: Boolean): Decision {
+  if (!DEBUG_ALWAYS_LOUD || !debuggable || d.level == Level.LOUD) return d
+  if (inputs == null || inputs.inCall || inputs.otherRecording) return d
+  return Decision(Level.LOUD, "debug:always-loud (was ${d.level} ${d.rule})", d.caps)
+}
+
 /** Loud needs Talkie's own volume confirmed (VolumeArbiter fails closed): otherwise hold the message at Buzz. */
 fun afterVolume(d: Decision, leaseOk: Boolean): Decision =
   if (d.level != Level.LOUD || leaseOk) d else Decision(Level.BUZZ, d.rule + "+volume-failed", d.caps)

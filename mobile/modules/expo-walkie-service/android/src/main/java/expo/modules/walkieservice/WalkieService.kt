@@ -221,7 +221,9 @@ class WalkieService : Service() {
       try {
         val t0 = SystemClock.elapsedRealtime()
         var detail: ReadDetail? = null
-        val (inputs, first) = decideSafely { InputsReader(app, prefs).readDetailed().also { detail = it.detail }.inputs }
+        val (inputs, gated) = decideSafely { InputsReader(app, prefs).readDetailed().also { detail = it.detail }.inputs }
+        val debuggable = (app.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0
+        val first = debugAlwaysLoud(gated, inputs, debuggable)
         val readMs = SystemClock.elapsedRealtime() - t0
         if (inputs != null && inputs.atHome == true) clearQuietUntilHome(app, "home at wake")
         val d = if (first.level != Level.LOUD) first else {
