@@ -325,8 +325,12 @@ class WalkieModule : Module() {
     // Resolves whether it played. Runs on its own thread: a sound takes up to a second.
     AsyncFunction("playSoundId") { recipeJson: String, opts: Map<String, Any?>?, promise: Promise ->
       val recipe = parseSoundRecipe(recipeJson) ?: return@AsyncFunction promise.resolve(false)
-      val friendId = opts?.get("friendId") as? String
+      val friendId = (opts?.get("friendId") as? String)?.ifEmpty { null }
       val moment = opts?.get("moment") as? String ?: "maker"
+      val prefs = Prefs.of(ctx)
+      if (!shouldPlayMoment(moment, SoundMoments.read(ctx, prefs, friendId))) return@AsyncFunction promise.resolve(false)
+      // Recorded before playing, so a second arrival a moment later doesn't sound twice.
+      if (moment == "arrive" && friendId != null) prefs.setLastArriveSoundMs(friendId, System.currentTimeMillis())
       playSoundAsync(recipe, friendId, moment, promise)
     }
 
