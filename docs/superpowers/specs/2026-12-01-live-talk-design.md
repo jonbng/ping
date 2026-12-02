@@ -1,6 +1,6 @@
 # Live talk (calls without a call button) — design
 
-Status: draft, builder-checked · 2026-12-01 · builds on [the v0 design](2026-11-30-talkie-v0-design.md), [friends and field](2026-11-30-friends-and-field-design.md) and [playback safety](2026-12-01-playback-safety-design.md)
+Status: approved · 2026-12-02 · builds on [the v0 design](2026-11-30-talkie-v0-design.md), [friends and field](2026-11-30-friends-and-field-design.md) and [playback safety](2026-12-01-playback-safety-design.md)
 
 ## 1. Intent
 
