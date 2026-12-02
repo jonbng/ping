@@ -308,4 +308,10 @@ class GateTest {
     assertDecision(Level.LOUD, "home", decide(inputs(atHome = true, override = Override.Quiet(NOW_MS))))
     assertDecision(Level.BUZZ, "override:quiet", decide(inputs(atHome = true, override = Override.Quiet(NOW_MS + 1))))
   }
+
+  /** Sound IDs spec §5.4: a missed message at home on vibrate buzzes, it doesn't sound. */
+  @Test fun missedVibrateBuzzes() {
+    assertEquals(Level.BUZZ, missedLevel(decide(inputs(atHome = true, ringer = Ringer.VIBRATE, now = at(1, 20, 0)))))
+    assertEquals(Level.SOUND_ID, missedLevel(decide(inputs(atHome = true, now = at(1, 20, 0)))))
+  }
 }

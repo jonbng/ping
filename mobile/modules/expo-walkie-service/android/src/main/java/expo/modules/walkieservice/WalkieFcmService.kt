@@ -17,6 +17,7 @@ class WalkieFcmService : FirebaseMessagingService() {
     val d = message.data
     if (d["type"] == "missed") {
       val senderId = d["senderId"] ?: return WalkieLog.i("fcm", "missed message without senderId ignored")
+      announceMissed(senderId)
       MissedNotifier.post(this, senderId, d["senderName"] ?: "Someone", d["count"]?.toIntOrNull() ?: 1)
       return
     }
@@ -56,5 +57,26 @@ class WalkieFcmService : FirebaseMessagingService() {
       "/register",
       JSONObject().put("deviceId", cfg.deviceId).put("platform", "android").put("token", token),
     )
+  }
+
+  /**
+   * The sender's sound ID, their buzz or nothing, by the same decision as a wake (sound IDs spec §5.4), within
+   * the knock's 60 s window per friend. Never throws: the notification is posted either way.
+   */
+  private fun announceMissed(senderId: String) {
+    try {
+      val prefs = Prefs.of(this)
+      val t0 = SystemClock.elapsedRealtime()
+      val (inputs, d) = decideSafely { InputsReader(applicationContext, prefs).read() }
+      val level = missedLevel(d)
+      val played = Knock.playThrottled(this, prefs, senderId, level)
+      WalkieLog.i("missed", "$senderId level=$level rule=${d.rule} played=$played")
+      prefs.config?.let { cfg ->
+        DecisionLog.record(this, RelayClient(cfg), cfg.deviceId,
+          missedDecisionJson(senderId, System.currentTimeMillis(), inputs, d, SystemClock.elapsedRealtime() - t0))
+      }
+    } catch (e: Exception) {
+      WalkieLog.i("missed", "announce failed: ${e.message}")
+    }
   }
 }
