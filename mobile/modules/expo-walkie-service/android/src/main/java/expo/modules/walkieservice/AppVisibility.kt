@@ -3,7 +3,7 @@ package expo.modules.walkieservice
 import android.app.Activity
 import java.lang.ref.WeakReference
 
-/** Whether a Talkie activity is resumed, and which one. Set by WalkieModule; a cold wake process means false.
+/** Whether a Ping activity is resumed, and which one. Set by WalkieModule; a cold wake process means false.
  *  InputsReader also requires window focus, the screen on and the keyguard unlocked (spec §6.2). */
 object AppVisibility {
   @Volatile var foreground: Boolean = false

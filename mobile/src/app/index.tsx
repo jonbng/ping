@@ -20,7 +20,7 @@ export default function Index() {
   const [booted, setBooted] = useState(false);
 
   // Boot. If the relay can't be reached, retry with backoff behind a pill (plain background meanwhile).
-  // Any other failure (relay HTTP error, native configure rejection) stops with "couldn't start talkie".
+  // Any other failure (relay HTTP error, native configure rejection) stops with "couldn't start ping".
   useEffect(() => {
     let live = true;
     let timer: ReturnType<typeof setTimeout> | null = null;
@@ -63,12 +63,12 @@ export default function Index() {
       } catch (e) {
         if (!live) return;
         if (isRetryableBootError(e)) {
-          showStatus("can't reach talkie, retrying…", 0);
+          showStatus("can't reach ping, retrying…", 0);
           timer = setTimeout(attempt, delay);
           delay = Math.min(delay * 2, RETRY_MAX_MS);
         } else {
           console.warn("boot failed", e);
-          showStatus("couldn't start talkie", 0);
+          showStatus("couldn't start ping", 0);
         }
       }
     };

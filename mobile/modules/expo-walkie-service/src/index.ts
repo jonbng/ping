@@ -71,7 +71,7 @@ declare class ExpoWalkieServiceModule extends NativeModule<WalkieEvents> {
   getRecentDecisions(n: number): Promise<string[]>;
   /** The user opened this friend: clears the held notification and its count. */
   clearHeld(friendId: string): Promise<void>;
-  /** Synchronous: on takes Talkie's volume for an app replay (on the speaker it may raise it, per loudness), off gives it back. */
+  /** Synchronous: on takes Ping's volume for an app replay (on the speaker it may raise it, per loudness), off gives it back. */
   setReplayVolume(on: boolean): void;
 }
 

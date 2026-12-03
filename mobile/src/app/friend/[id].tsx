@@ -1,4 +1,4 @@
-// talkie://friend/<id>: the missed-message notification (and the held one, with ?replay=latest). Ask for that friend's focus (applied once boot
+// ping://friend/<id>: the missed-message notification (and the held one, with ?replay=latest). Ask for that friend's focus (applied once boot
 // is done and they're known), then back to the one screen.
 import { router, useLocalSearchParams } from "expo-router";
 import { useEffect } from "react";

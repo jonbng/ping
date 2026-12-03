@@ -99,7 +99,7 @@ fun pcm16Wav(samples: ShortArray, sampleRate: Int): ByteArray {
 const val SOUND_ID_PEAK = Short.MAX_VALUE / 2
 
 /**
- * Runs [play] under a volume lease, only if the lease is ok (fail closed: if Talkie couldn't confirm its
+ * Runs [play] under a volume lease, only if the lease is ok (fail closed: if Ping couldn't confirm its
  * level, nothing plays). The lease is always released. Returns whether [play] ran.
  */
 fun playIfVolumeOk(acquire: () -> VolumeArbiter.Lease, play: () -> Unit): Boolean {

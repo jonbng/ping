@@ -11,7 +11,7 @@ import android.provider.Settings
 import kotlin.math.pow
 import kotlin.math.roundToInt
 
-/** Talkie's own playback levels (spec §6.5). Tuned by ear on the Pixel. */
+/** Ping's own playback levels (spec §6.5). Tuned by ear on the Pixel. */
 object VolumeLevels {
   /** In-ear cap, as a fraction of the music stream's max index: never louder than this in headphones. */
   const val HEADPHONES = 0.35f
@@ -21,7 +21,7 @@ object VolumeLevels {
 
 /**
  * The user's loudness setting for playing out loud on the phone speaker: [makeupDb] of in-app gain through
- * [Loudener] (compressed and limited, so no clipping). Talkie never raises the system volume: the user's media
+ * [Loudener] (compressed and limited, so no clipping). Ping never raises the system volume: the user's media
  * volume is the ceiling, and other apps' audio is untouched. QUIET plays the audio as it arrived.
  * Headphones are not affected.
  */
@@ -99,7 +99,7 @@ interface VolumeWatch {
 
 /**
  * Watches Settings.System, where AudioService persists stream volumes, so a volume key press during
- * playback is noticed even if the index is back where Talkie set it by the time a lease is released.
+ * playback is noticed even if the index is back where Ping set it by the time a lease is released.
  * (AudioService persists with a short delay, so a notification may arrive a moment after the key press.)
  */
 class SettingsVolumeWatch(ctx: Context) : VolumeWatch {
@@ -126,7 +126,7 @@ class SettingsVolumeWatch(ctx: Context) : VolumeWatch {
 }
 
 /**
- * The volume session that survives process death: written before Talkie changes the volume, cleared when
+ * The volume session that survives process death: written before Ping changes the volume, cleared when
  * the session ends. If the process dies mid-playback, [reconcileVolume] puts the user's level back.
  */
 class VolumeStore(private val store: KeyValueStore) {
@@ -159,7 +159,7 @@ private class VolumePrefsStore(ctx: Context) : KeyValueStore {
 
 /**
  * At startup, before any session: if a previous process changed the volume and died, restore the user's
- * index, but only if the volume is still exactly what Talkie set. Always clears the saved session.
+ * index, but only if the volume is still exactly what Ping set. Always clears the saved session.
  */
 fun reconcileVolume(store: VolumeStore, vol: AudioVolume) {
   val saved = store.load() ?: return
@@ -172,20 +172,20 @@ fun reconcileVolume(store: VolumeStore, vol: AudioVolume) {
 }
 
 /**
- * Talkie's hold on the music stream volume (spec §6.5), shared by every playback in the process so a knock
+ * Ping's hold on the music stream volume (spec §6.5), shared by every playback in the process so a knock
  * and a message that overlap don't restore over each other.
  *
  * - Each new session (first acquire after none are active) resets its state, then captures the user's index.
- * - The session's first acquire may lower the volume to Talkie's level, never raise it above the user's
+ * - The session's first acquire may lower the volume to Ping's level, never raise it above the user's
  *   index. Later acquires in the same session may only lower it further, so overlapping playbacks never get
  *   louder mid-sound. A fraction of 1 never changes the volume: the lease then only confirms the volume can be
  *   read and watches for the user changing it ([VolumeSession.observe]).
  * - Any sign that the user changed the volume during the session (a [VolumeWatch] change, or an index that
- *   isn't the one Talkie expects at an acquire) latches: Talkie stops touching the volume until the
+ *   isn't the one Ping expects at an acquire) latches: Ping stops touching the volume until the
  *   session ends and keeps the user's level.
  * - The last release restores the user's index only if nothing latched and the current index still equals
- *   the last index Talkie set.
- * - Fails closed: a lease is [Lease.ok] only if the volume is known to be at Talkie's level (or
+ *   the last index Ping set.
+ * - Fails closed: a lease is [Lease.ok] only if the volume is known to be at Ping's level (or
  *   the user's own choice during this session). If reading or setting the volume threw, it isn't, and the
  *   caller must not play out loud.
  */
@@ -198,7 +198,7 @@ class VolumeArbiter(private val watch: VolumeWatch? = null, private val store: V
   private var userChanged = false
 
   /**
-   * One playback's hold on the session. [ok] is false if Talkie couldn't confirm its level: don't play
+   * One playback's hold on the session. [ok] is false if Ping couldn't confirm its level: don't play
    * out loud (Task 8 holds the message instead; the knock is skipped). Always [release] it.
    */
   inner class Lease internal constructor(val ok: Boolean) {
@@ -235,7 +235,7 @@ class VolumeArbiter(private val watch: VolumeWatch? = null, private val store: V
     userChanged = false
   }
 
-  /** The index Talkie expects right now: the last one it set, else the user's. */
+  /** The index Ping expects right now: the last one it set, else the user's. */
   private fun expected(): Int? = lastSet ?: userIndex
 
   private fun onVolumeChange() = synchronized(lock) {
@@ -268,7 +268,7 @@ class VolumeArbiter(private val watch: VolumeWatch? = null, private val store: V
   }
 
   /**
-   * Moves down to Talkie's level (never above the user's index), and only further down after the [first] acquire. True if the
+   * Moves down to Ping's level (never above the user's index), and only further down after the [first] acquire. True if the
    * volume is now at that level (or the user's choice).
    */
   private fun setLevel(v: AudioVolume, fraction: Float, first: Boolean): Boolean {
@@ -280,7 +280,7 @@ class VolumeArbiter(private val watch: VolumeWatch? = null, private val store: V
     val level = minOf(targetIndex(fraction, v.max), user)
     val target = if (first) level else minOf(level, current)
     if (target == current) return true
-    // Record what Talkie expects before setting, so its own change never looks like the user's.
+    // Record what Ping expects before setting, so its own change never looks like the user's.
     lastSet = target
     store?.save(user, target)
     v.set(target)

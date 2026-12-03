@@ -1,11 +1,11 @@
 {
   "expo": {
-    "name": "Talkie",
-    "slug": "talkie",
+    "name": "Ping",
+    "slug": "ping",
     "version": "1.0.0",
     "orientation": "portrait",
     "icon": "./assets/images/icon.png",
-    "scheme": "talkie",
+    "scheme": "ping",
     "userInterfaceStyle": "automatic",
     "ios": {
       "icon": "./assets/expo.icon"
@@ -18,7 +18,7 @@
         "monochromeImage": "./assets/images/android-icon-monochrome.png"
       },
       "predictiveBackGestureEnabled": false,
-      "package": "com.jonathanbangert.talkie",
+      "package": "com.jonathanbangert.ping",
       "googleServicesFile": "../secrets/google-services.json"
     },
     "web": {
@@ -49,7 +49,7 @@
       [
         "expo-camera",
         {
-          "cameraPermission": "Talkie uses the camera so you can send a photo with your voice.",
+          "cameraPermission": "Ping uses the camera so you can send a photo with your voice.",
           "recordAudioAndroid": false,
           "barcodeScannerEnabled": false
         }
@@ -57,7 +57,7 @@
       [
         "expo-media-library",
         {
-          "photosPermission": "Talkie shows your latest photos so you can send one to a friend.",
+          "photosPermission": "Ping shows your latest photos so you can send one to a friend.",
           "isAccessMediaLocationEnabled": false,
           "granularPermissions": ["photo"]
         }

@@ -1,4 +1,4 @@
-// Relay entry point. Env: PORT (8787), HOST (all interfaces), TALKIE_SECRET (required), PUBLIC_RELAY_URL,
+// Relay entry point. Env: PORT (8787), HOST (all interfaces), PING_SECRET (required), PUBLIC_RELAY_URL,
 // FCM_SERVICE_ACCOUNT (path; default ../secrets/fcm-service-account.json; FCM disabled if missing),
 // OPENAI_API_KEY (enables transcripts: streamed while people talk via gpt-live-transcribe, then a final pass
 // over the whole recording with gpt-transcribe, which also transcribes when a stream fails; "none" without it),
@@ -17,9 +17,9 @@ import { OpenAiRealtimeTranscriber } from "./realtime";
 import { OpenAiTranscriber } from "./transcribe";
 
 const port = Number(process.env.PORT ?? 8787);
-const secret = process.env.TALKIE_SECRET;
+const secret = process.env.PING_SECRET;
 if (!secret) {
-  console.error("TALKIE_SECRET is required");
+  console.error("PING_SECRET is required");
   process.exit(1);
 }
 const relayUrl = process.env.PUBLIC_RELAY_URL ?? `ws://localhost:${port}`;
@@ -58,7 +58,7 @@ const relay = startRelay({
   router: new PushRouter({ registry, fcm, relayUrl }),
   metricsFile: `${dataDir}/metrics.jsonl`,
   decisionsFile: `${dataDir}/decisions.jsonl`,
-  dbPath: `${dataDir}/talkie.sqlite`,
+  dbPath: `${dataDir}/ping.sqlite`,
   audioDir: `${dataDir}/audio`,
   transcriber: openAiKey ? new OpenAiTranscriber(openAiKey, { languages }) : undefined,
   streamingTranscriber: openAiKey ? new OpenAiRealtimeTranscriber(openAiKey, { languages, delay }) : undefined,

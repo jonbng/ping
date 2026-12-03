@@ -12,7 +12,7 @@ const { values: a } = parseArgs({
     gap: { type: "string", default: "10" },
     timeout: { type: "string", default: "20" },
     relay: { type: "string", default: process.env.RELAY ?? "ws://localhost:8787" },
-    secret: { type: "string", default: process.env.TALKIE_SECRET ?? "dev" },
+    secret: { type: "string", default: process.env.PING_SECRET ?? "dev" },
     "summary-only": { type: "boolean", default: false },
   },
 });
@@ -20,7 +20,7 @@ const n = Number(a.n);
 const httpBase = a.relay!.replace(/^ws/, "http");
 
 async function recent(count: number): Promise<MetricsEntry[]> {
-  const r = await fetch(`${httpBase}/metrics/recent?n=${count}`, { headers: { "x-talkie-secret": a.secret! } });
+  const r = await fetch(`${httpBase}/metrics/recent?n=${count}`, { headers: { "x-ping-secret": a.secret! } });
   if (!r.ok) throw new Error(`GET /metrics/recent → ${r.status}`);
   return (await r.json()) as MetricsEntry[];
 }

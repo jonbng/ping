@@ -70,7 +70,7 @@ class InputsReader(ctx: Context, private val prefs: Prefs) {
     val nm = ctx.getSystemService(NotificationManager::class.java)
     val am = ctx.getSystemService(AudioManager::class.java)
     val dnd = safeRead("dnd", quiet = true) { isDnd(nm.currentInterruptionFilter) }
-    // Talkie's own live talk puts the phone in communication mode: that isn't "a call" (live talk spec §5.6).
+    // Ping's own live talk puts the phone in communication mode: that isn't "a call" (live talk spec §5.6).
     val inCall = safeRead("inCall", quiet = true) { isInCall(am.mode) && !LiveAudio.active }
     val otherRec = safeRead("otherRecording", quiet = true) {
       otherRecording(am.activeRecordingConfigurations.map { it.clientAudioSessionId }, OwnRecording.snapshot())
@@ -414,7 +414,7 @@ internal fun otherRecording(activeSessionIds: List<Int>, own: Set<Int>): Boolean
 internal fun acceptSample(type: Int, eventNs: Long, registeredNs: Long): Boolean =
   type != Sensor.TYPE_ACCELEROMETER || eventNs >= registeredNs
 
-/** "Talkie open on screen" (spec §6.2): resumed, focused, screen on and unlocked. */
+/** "Ping open on screen" (spec §6.2): resumed, focused, screen on and unlocked. */
 internal fun isAppVisible(resumed: Boolean, focused: Boolean, interactive: Boolean, keyguardLocked: Boolean): Boolean =
   resumed && focused && interactive && !keyguardLocked
 

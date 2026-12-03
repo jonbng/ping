@@ -46,7 +46,7 @@ class KnockTest {
   }
 
   @Test fun heldLinkReplaysLatest() {
-    assertEquals("talkie://friend/mia?replay=latest", heldLink("mia"))
+    assertEquals("ping://friend/mia?replay=latest", heldLink("mia"))
   }
 
   @Test fun knockPcmIs250msQuietAndFaded() {

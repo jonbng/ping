@@ -36,9 +36,9 @@ const COPY: Record<string, string> = {
   already_friends: "you're already friends",
 };
 
-/** The pill for a failed request: the relay's known codes, "couldn't reach Talkie" for network failures. */
+/** The pill for a failed request: the relay's known codes, "couldn't reach Ping" for network failures. */
 export function errorCopy(e: unknown): string {
   if (e instanceof ApiError) return COPY[e.code] ?? "something went wrong";
-  if (e instanceof TypeError) return "couldn't reach Talkie";
+  if (e instanceof TypeError) return "couldn't reach Ping";
   return "something went wrong";
 }

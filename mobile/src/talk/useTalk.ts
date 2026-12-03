@@ -26,7 +26,7 @@ import { levelFor, squeezeFor } from "./values";
 
 export const HOLD_MS = 230;
 const SENT_MS = 1200;
-const MIC_COPY = "Talkie needs the microphone";
+const MIC_COPY = "Ping needs the microphone";
 const FAIL_COPY = "couldn't send";
 const EASE = Easing.bezier(0.22, 1, 0.36, 1);
 const SQUEEZE_IN = { duration: 140, easing: EASE };

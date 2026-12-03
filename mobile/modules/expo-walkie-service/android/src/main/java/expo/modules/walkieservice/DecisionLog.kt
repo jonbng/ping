@@ -38,7 +38,7 @@ fun debugAlwaysLoud(d: Decision, inputs: Inputs?, on: Boolean): Decision {
   return Decision(Level.LOUD, "debug:always-loud (was ${d.level} ${d.rule})", d.caps)
 }
 
-/** Loud needs Talkie's own volume confirmed (VolumeArbiter fails closed): otherwise hold the message at Buzz. */
+/** Loud needs Ping's own volume confirmed (VolumeArbiter fails closed): otherwise hold the message at Buzz. */
 fun afterVolume(d: Decision, leaseOk: Boolean): Decision =
   if (d.level != Level.LOUD || leaseOk) d else Decision(Level.BUZZ, d.rule + "+volume-failed", d.caps)
 

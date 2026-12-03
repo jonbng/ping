@@ -290,7 +290,7 @@ class RelayClient(private val cfg: WalkieConfig, private val http: OkHttpClient 
   fun post(path: String, body: JSONObject, onDone: ((ok: Boolean) -> Unit)? = null) {
     val req = Request.Builder()
       .url(httpBase() + path)
-      .header("x-talkie-secret", cfg.secret)
+      .header("x-ping-secret", cfg.secret)
       .header("Authorization", "Bearer ${cfg.token}")
       .post(body.toString().toRequestBody("application/json".toMediaType()))
       .build()

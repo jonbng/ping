@@ -19,7 +19,7 @@ const UPDATE_MS = 50;
 
 const useReplayState = create<{ s: ReplayState }>(() => ({ s: null }));
 
-// Playback safety (spec §6.4–§6.5): a replay plays at Talkie's capped volume, like a Loud wake. The native
+// Playback safety (spec §6.4–§6.5): a replay plays at Ping's capped volume, like a Loud wake. The native
 // lease is taken as soon as a replay starts loading (before any sound) and given back when it ends. It
 // never raises your volume.
 let capped = false;

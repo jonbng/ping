@@ -226,7 +226,7 @@ export default function Debug() {
   return (
     <ScrollView contentContainerStyle={styles.root} keyboardShouldPersistTaps="handled">
       <Text style={styles.label}>Relay: {RELAY_URL}</Text>
-      {!SECRET && <Text style={styles.error}>EXPO_PUBLIC_TALKIE_SECRET is not set (mobile/.env.local)</Text>}
+      {!SECRET && <Text style={styles.error}>EXPO_PUBLIC_PING_SECRET is not set (mobile/.env.local)</Text>}
       <Text style={styles.label}>I am</Text>
       <Text>
         {me ? `${me.name} · ${me.code}` : setup === "loading" ? "loading…" : "?"}

@@ -146,7 +146,7 @@ describe("relay server", () => {
     const { base, http, A, tA } = boot();
     const r = await fetch(`${http}/register`, {
       method: "POST",
-      headers: { "x-talkie-secret": "bad" },
+      headers: { "x-ping-secret": "bad" },
       body: "{}",
     });
     expect(r.status).toBe(401);
@@ -155,7 +155,7 @@ describe("relay server", () => {
 
   test("register, played and metrics endpoints accept valid bodies", async () => {
     const { http, B, tB } = boot();
-    const h = { "x-talkie-secret": SECRET, "content-type": "application/json", authorization: `Bearer ${tB}` };
+    const h = { "x-ping-secret": SECRET, "content-type": "application/json", authorization: `Bearer ${tB}` };
     const reg = await fetch(`${http}/register`, {
       method: "POST",
       headers: h,
@@ -183,13 +183,13 @@ describe("relay server", () => {
     const tx = await open(`${base}/tx?deviceId=${A}&token=${tA}&secret=${SECRET}`);
     tx.send(start("m9", A, B));
     await Bun.sleep(30);
-    const h = { "x-talkie-secret": SECRET, "content-type": "application/json" };
+    const h = { "x-ping-secret": SECRET, "content-type": "application/json" };
     for (const [role, marks] of [
       ["sender", { press: 0, startSent: 1 }],
       ["receiver", { woken: 0, rxConnected: 10, firstAudioOut: 20 }],
     ] as const)
       await fetch(`${http}/metrics`, { method: "POST", headers: h, body: JSON.stringify({ msgId: "m9", role, rttMs: 5, marks }) });
-    const r = await fetch(`${http}/metrics/recent?n=5`, { headers: { "x-talkie-secret": SECRET } });
+    const r = await fetch(`${http}/metrics/recent?n=5`, { headers: { "x-ping-secret": SECRET } });
     expect(r.status).toBe(200);
     const entries = (await r.json()) as { msgId: string }[];
     expect(entries.map((e) => e.msgId)).toEqual(["m9"]);
@@ -199,9 +199,9 @@ describe("relay server", () => {
 
   test("every non-2xx HTTP error body is JSON {error}", async () => {
     const { http, tA } = boot();
-    const bad = await fetch(`${http}/register`, { method: "POST", headers: { "x-talkie-secret": "bad" }, body: "{}" });
+    const bad = await fetch(`${http}/register`, { method: "POST", headers: { "x-ping-secret": "bad" }, body: "{}" });
     expect([bad.status, await bad.json()]).toEqual([401, { error: "unauthorized" }]);
-    const h = { "x-talkie-secret": SECRET, authorization: `Bearer ${tA}` };
+    const h = { "x-ping-secret": SECRET, authorization: `Bearer ${tA}` };
     const reg = await fetch(`${http}/register`, { method: "POST", headers: h, body: "{}" });
     expect([reg.status, await reg.json()]).toEqual([400, { error: "bad_request" }]);
     const nf = await fetch(`${http}/nope`, { method: "POST", headers: h, body: "{}" });
@@ -277,8 +277,8 @@ describe("relay server", () => {
 describe("message history", () => {
   const { mkdtempSync } = require("node:fs") as typeof import("node:fs");
   const { tmpdir } = require("node:os") as typeof import("node:os");
-  const H = (s: string, t: string) => ({ "x-talkie-secret": s, authorization: `Bearer ${t}` });
-  const bootH = () => boot({ audioDir: mkdtempSync(`${tmpdir()}/talkie-hist-`), log: () => {} });
+  const H = (s: string, t: string) => ({ "x-ping-secret": s, authorization: `Bearer ${t}` });
+  const bootH = () => boot({ audioDir: mkdtempSync(`${tmpdir()}/ping-hist-`), log: () => {} });
   const evs = async (base: string, token: string) => {
     const got: any[] = [];
     const ws = new WebSocket(`${base}/events?token=${token}&secret=${SECRET}`);
@@ -388,7 +388,7 @@ describe("message history", () => {
 
   test("a traversal msgId is refused with an error frame; no file appears outside audioDir", async () => {
     const { mkdirSync, existsSync } = require("node:fs") as typeof import("node:fs");
-    const root = mkdtempSync(`${tmpdir()}/talkie-trav-`);
+    const root = mkdtempSync(`${tmpdir()}/ping-trav-`);
     mkdirSync(`${root}/audio`);
     const { base, A, B, tA } = boot({ audioDir: `${root}/audio`, log: () => {} });
     const tx = await open(`${base}/tx?deviceId=${A}&token=${tA}&secret=${SECRET}`);
@@ -414,7 +414,7 @@ describe("message history", () => {
 
   test("a kept message is transcribed and both sides get the transcript event", async () => {
     const { base, A, B, tA, tB } = boot({
-      audioDir: mkdtempSync(`${tmpdir()}/talkie-tr-`),
+      audioDir: mkdtempSync(`${tmpdir()}/ping-tr-`),
       log: () => {},
       transcriber: { transcribe: async () => "hej" },
     });
@@ -433,7 +433,7 @@ describe("message history", () => {
   });
 
   test("with no transcriber both sides get status none", async () => {
-    const { base, A, B, tA, tB } = boot({ audioDir: mkdtempSync(`${tmpdir()}/talkie-tr-`), log: () => {} });
+    const { base, A, B, tA, tB } = boot({ audioDir: mkdtempSync(`${tmpdir()}/ping-tr-`), log: () => {} });
     const ea = await evs(base, tA);
     const eb = await evs(base, tB);
     const tx = await send(base, A, B, tA, "t2", 5);
@@ -491,7 +491,7 @@ describe("message history", () => {
       await Bun.sleep(80);
       const r = await fetch(`${http}/played`, {
         method: "POST",
-        headers: { "x-talkie-secret": SECRET, authorization: `Bearer ${tB}`, "content-type": "application/json" },
+        headers: { "x-ping-secret": SECRET, authorization: `Bearer ${tB}`, "content-type": "application/json" },
         body: JSON.stringify({ deviceId: B, msgId: "pl1" }),
       });
       expect(r.status).toBe(204);
@@ -519,7 +519,7 @@ describe("message history", () => {
       if (latePlayed)
         await fetch(`${http}/played`, {
           method: "POST",
-          headers: { "x-talkie-secret": SECRET, authorization: `Bearer ${tB}`, "content-type": "application/json" },
+          headers: { "x-ping-secret": SECRET, authorization: `Bearer ${tB}`, "content-type": "application/json" },
           body: JSON.stringify({ deviceId: B, msgId: id }),
         });
       await Bun.sleep(300);
@@ -557,13 +557,13 @@ describe("message history", () => {
       const post = (path: string, token: string, body: unknown) =>
         fetch(`${http}${path}`, {
           method: "POST",
-          headers: { "x-talkie-secret": SECRET, authorization: `Bearer ${token}`, "content-type": "application/json" },
+          headers: { "x-ping-secret": SECRET, authorization: `Bearer ${token}`, "content-type": "application/json" },
           body: JSON.stringify(body),
         });
       if (opts.held) expect((await post("/held", tB, { deviceId: B, msgId: id })).status).toBe(204);
       if (opts.playedAfter) expect((await post("/played", tB, { deviceId: B, msgId: id })).status).toBe(204);
       await Bun.sleep(350); // past fallback + grace
-      const unheard = ((await (await fetch(`${http}/friends`, { headers: { "x-talkie-secret": SECRET, authorization: `Bearer ${tB}` } })).json()) as any[])[0].unheard;
+      const unheard = ((await (await fetch(`${http}/friends`, { headers: { "x-ping-secret": SECRET, authorization: `Bearer ${tB}` } })).json()) as any[])[0].unheard;
       tx.close();
       evA.ws.close();
       evB.ws.close();
@@ -609,7 +609,7 @@ describe("message history", () => {
       fetch(`${http}${path}`, {
         method: "POST",
         headers: {
-          "x-talkie-secret": SECRET,
+          "x-ping-secret": SECRET,
           "content-type": "application/json",
           ...(token ? { authorization: `Bearer ${token}` } : {}),
         },
@@ -712,12 +712,12 @@ describe("decision log", () => {
   const post = (http: string, token: string, body: string) =>
     fetch(`${http}/metrics/decision`, {
       method: "POST",
-      headers: { "x-talkie-secret": SECRET, authorization: `Bearer ${token}`, "content-type": "application/json" },
+      headers: { "x-ping-secret": SECRET, authorization: `Bearer ${token}`, "content-type": "application/json" },
       body,
     });
 
   test("/metrics/decision appends a line", async () => {
-    const file = `${mkdtempSync(`${tmpdir()}/talkie-dec-`)}/decisions.jsonl`;
+    const file = `${mkdtempSync(`${tmpdir()}/ping-dec-`)}/decisions.jsonl`;
     const { http, B, tB } = boot({ decisionsFile: file, log: () => {} });
     const decision = { level: "BUZZ", rule: "ringer", inputs: { ringer: "vibrate" } };
     expect((await post(http, tB, JSON.stringify({ deviceId: B, msgId: "d1", decision }))).status).toBe(204);
@@ -730,10 +730,10 @@ describe("decision log", () => {
   });
 
   test("/metrics/decision validates auth, owner, body shape and size", async () => {
-    const file = `${mkdtempSync(`${tmpdir()}/talkie-dec-`)}/decisions.jsonl`;
+    const file = `${mkdtempSync(`${tmpdir()}/ping-dec-`)}/decisions.jsonl`;
     const { http, B, tA, tB } = boot({ decisionsFile: file, log: () => {} });
     const ok = (deviceId: string) => JSON.stringify({ deviceId, msgId: "d", decision: { level: "LOUD" } });
-    const noBearer = await fetch(`${http}/metrics/decision`, { method: "POST", headers: { "x-talkie-secret": SECRET }, body: ok(B) });
+    const noBearer = await fetch(`${http}/metrics/decision`, { method: "POST", headers: { "x-ping-secret": SECRET }, body: ok(B) });
     expect(noBearer.status).toBe(401);
     expect((await post(http, tA, ok(B))).status).toBe(403);
     expect((await post(http, tB, JSON.stringify({ deviceId: B, msgId: 3, decision: {} }))).status).toBe(400);
@@ -747,7 +747,7 @@ describe("decision log", () => {
   });
 
   test("/metrics/decision refuses a chunked body over 16 KiB (no Content-Length)", async () => {
-    const file = `${mkdtempSync(`${tmpdir()}/talkie-dec-`)}/decisions.jsonl`;
+    const file = `${mkdtempSync(`${tmpdir()}/ping-dec-`)}/decisions.jsonl`;
     const { http, B, tB } = boot({ decisionsFile: file, log: () => {} });
     const enc = new TextEncoder();
     const chunk = enc.encode("x".repeat(1024));
@@ -766,7 +766,7 @@ describe("decision log", () => {
     });
     const r = await fetch(`${http}/metrics/decision`, {
       method: "POST",
-      headers: { "x-talkie-secret": SECRET, authorization: `Bearer ${tB}`, "content-type": "application/json" },
+      headers: { "x-ping-secret": SECRET, authorization: `Bearer ${tB}`, "content-type": "application/json" },
       body: stream,
       // @ts-expect-error Bun/undici streaming request option
       duplex: "half",

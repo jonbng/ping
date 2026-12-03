@@ -32,10 +32,10 @@ private fun remaining(min: Long) = if (min >= 60) "${min / 60} h ${(min % 60).to
 
 /** The tile's label and subtitle. */
 fun tileText(o: Override?, nowMs: Long): Pair<String, String> = when (val s = shownOverride(o, nowMs)) {
-  null -> "Talkie: Auto" to "Decides when to play"
-  is Override.LoudOk -> "Talkie: Loud OK" to remaining(minutesLeft(s.untilMs, nowMs))
-  is Override.Quiet -> "Talkie: Quiet" to remaining(minutesLeft(s.untilMs, nowMs))
-  Override.QuietUntilHome -> "Talkie: Quiet" to "Until you're home"
+  null -> "Ping: Auto" to "Decides when to play"
+  is Override.LoudOk -> "Ping: Loud OK" to remaining(minutesLeft(s.untilMs, nowMs))
+  is Override.Quiet -> "Ping: Quiet" to remaining(minutesLeft(s.untilMs, nowMs))
+  Override.QuietUntilHome -> "Ping: Quiet" to "Until you're home"
 }
 
 class OverrideTile : TileService() {

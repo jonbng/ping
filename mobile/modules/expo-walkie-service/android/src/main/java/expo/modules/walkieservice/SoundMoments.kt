@@ -6,7 +6,7 @@ import android.media.AudioManager
 
 // When a sound ID may play in the app (sound IDs spec §5.3). "maker" is the user asking to hear one, so only
 // the hard blockers stop it. The moments (a friend arrives, is added, is tapped) also stay quiet when the phone
-// is on silent or vibrate, when Talkie isn't on screen, while something else plays or records, and a friend's
+// is on silent or vibrate, when Ping isn't on screen, while something else plays or records, and a friend's
 // arrive sound plays at most once per 10 minutes.
 
 const val ARRIVE_SOUND_WINDOW_MS = 10 * 60_000L

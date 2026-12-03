@@ -1,22 +1,22 @@
 const { withAppBuildGradle } = require('@expo/config-plugins');
 
-const MARKER = '// talkie-release-signing';
+const MARKER = '// ping-release-signing';
 
 // Appended after the generated android {} block. Secrets are read by Gradle at
 // build time from <repo>/secrets/release.properties; nothing is inlined here.
 const BLOCK = `
 ${MARKER}
-def talkieReleaseProps = rootProject.file('../../secrets/release.properties')
-if (talkieReleaseProps.exists()) {
-    def talkieProps = new Properties()
-    talkieReleaseProps.withInputStream { talkieProps.load(it) }
+def pingReleaseProps = rootProject.file('../../secrets/release.properties')
+if (pingReleaseProps.exists()) {
+    def pingProps = new Properties()
+    pingReleaseProps.withInputStream { pingProps.load(it) }
     android {
         signingConfigs {
             release {
-                storeFile rootProject.file('../../secrets/' + talkieProps['storeFile'])
-                storePassword talkieProps['storePassword']
-                keyAlias talkieProps['keyAlias']
-                keyPassword talkieProps['keyPassword']
+                storeFile rootProject.file('../../secrets/' + pingProps['storeFile'])
+                storePassword pingProps['storePassword']
+                keyAlias pingProps['keyAlias']
+                keyPassword pingProps['keyPassword']
             }
         }
         buildTypes {

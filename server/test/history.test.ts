@@ -11,7 +11,7 @@ import { UserStore } from "../src/users";
 
 let dir: string;
 beforeEach(() => {
-  dir = mkdtempSync(join(tmpdir(), "talkie-history-"));
+  dir = mkdtempSync(join(tmpdir(), "ping-history-"));
 });
 afterEach(() => {
   rmSync(dir, { recursive: true, force: true });
@@ -153,7 +153,7 @@ test("UserStore.friendsOf unheard agrees with the same rule", async () => {
 });
 
 test("ended is idempotent: second call keeps the row and does not reset transcript status", async () => {
-  const dir = mkdtempSync(`${tmpdir()}/talkie-idem-`);
+  const dir = mkdtempSync(`${tmpdir()}/ping-idem-`);
   const db = openDb(":memory:");
   const log = new MessageLog(db, dir);
   const m = {

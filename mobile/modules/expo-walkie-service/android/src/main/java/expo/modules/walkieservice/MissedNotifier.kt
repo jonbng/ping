@@ -44,7 +44,7 @@ object MissedNotifier {
       sys.createNotificationChannel(ch)
       try { sys.deleteNotificationChannel(OLD_CHANNEL_ID) } catch (_: Exception) {}
     }
-    val open = Intent(Intent.ACTION_VIEW, Uri.parse("talkie://friend/$senderId"))
+    val open = Intent(Intent.ACTION_VIEW, Uri.parse("ping://friend/$senderId"))
       .setPackage(ctx.packageName)
       .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
     val pi = PendingIntent.getActivity(ctx, senderId.hashCode(), open, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)

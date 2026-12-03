@@ -57,7 +57,7 @@ const CODE_PILL_DELAY_MS = 500;
 const CODE_PILL_MS = 2400;
 /** Native configure: one retry after this long, then the restart pill for RESTART_PILL_MS. */
 const CONFIGURE_RETRY_MS = 1000;
-const RESTART_PILL = "something went wrong — restart Talkie to talk";
+const RESTART_PILL = "something went wrong — restart Ping to talk";
 const RESTART_PILL_MS = 4000;
 /** Clearance kept between a focused input and the top of the soft keyboard. */
 const KEYBOARD_GAP = 16;
@@ -189,7 +189,7 @@ export function Space() {
       // Marking home needs location; ask for it here if onboarding was declined.
       const g = await requestSafetyPermissions();
       if (!g.location) {
-        showStatus("talkie needs your location for that", 2400);
+        showStatus("ping needs your location for that", 2400);
         return;
       }
       showStatus("finding where you are…", 0);

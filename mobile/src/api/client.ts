@@ -109,7 +109,7 @@ export function createApi(opts: {
   getToken: () => string | null | undefined;
 }): Api {
   const headers = (auth: boolean, json: boolean): Record<string, string> => {
-    const h: Record<string, string> = { "x-talkie-secret": opts.secret };
+    const h: Record<string, string> = { "x-ping-secret": opts.secret };
     if (json) h["content-type"] = "application/json";
     const t = opts.getToken();
     if (auth && t) h.authorization = `Bearer ${t}`;

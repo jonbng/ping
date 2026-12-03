@@ -3,7 +3,7 @@
 //   2. careful ↔ bold → setBold()
 //   3. "here's what a knock sounds like" → playSampleKnock(), then setSafetyOnboarded(true)
 // Bedtime isn't asked: the native side learns it from the phone's nights (SleepLearner.kt).
-// A denial or a failure never stops the steps: Talkie then just plays more quietly.
+// A denial or a failure never stops the steps: Ping then just plays more quietly.
 import { useEffect, useState } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 import Animated, { useAnimatedStyle, useSharedValue, withTiming } from "react-native-reanimated";
@@ -85,7 +85,7 @@ export function SafetySteps({ visible, titleTop, formTop, onDone }: Props) {
     <>
       {/* 1 */}
       <Step visible={shown(0)} titleTop={titleTop} formTop={formTop} title="are you home right now?"
-        sub="talkie plays out loud at home and stays quieter when it isn't sure">
+        sub="ping plays out loud at home and stays quieter when it isn't sure">
         <View style={styles.row}>
           <Go label="no" light busy={busy} onPress={() => onHome(false)} />
           <Go label="yes" busy={busy} onPress={() => onHome(true)} />
@@ -93,7 +93,7 @@ export function SafetySteps({ visible, titleTop, formTop, onDone }: Props) {
       </Step>
 
       {/* 2 */}
-      <Step visible={shown(1)} titleTop={titleTop} formTop={formTop} title="how careful should talkie be?"
+      <Step visible={shown(1)} titleTop={titleTop} formTop={formTop} title="how careful should ping be?"
         sub={bold ? "plays out loud more often, buzzes when it isn't sure" : "plays out loud only when it's sure it's OK"}>
         <CarefulBold bold={bold} onChange={setBoldState} />
         <View style={styles.gapTop}>

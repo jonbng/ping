@@ -1,4 +1,4 @@
-// The store side of talkie://friend/<id> (see ./pendingFocus): one instance, re-checked on every change.
+// The store side of ping://friend/<id> (see ./pendingFocus): one instance, re-checked on every change.
 import { createPendingFocus } from "./pendingFocus";
 import { useStore } from "./store";
 
@@ -14,7 +14,7 @@ export const requestFocus = (id: string): void => pf.request(id);
 export const focusLinksReady = (): void => pf.ready();
 export const clearPendingFocus = (): void => pf.clear();
 
-// The held notification's link (talkie://friend/<id>?replay=latest): once that friend's thread has loaded,
+// The held notification's link (ping://friend/<id>?replay=latest): once that friend's thread has loaded,
 // replay their newest unheard message (Thread takes it).
 let replayFor: string | null = null;
 export const requestReplayLatest = (id: string): void => {
