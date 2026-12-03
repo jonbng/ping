@@ -1,12 +1,13 @@
 // The space's touchables: a press that gives (Tap), the pill buttons (Button), and the pill input (Field).
 // Feedback is a quick, small settle (scale + dim) with the shared ease-out: no bounce, no ripple.
-import { useEffect, useState } from "react";
+import { type Ref, useEffect, useState } from "react";
 import {
   Pressable,
   Text,
   TextInput,
   type PressableProps,
   type StyleProp,
+  type TextInputInstance,
   type TextInputProps,
   type TextStyle,
   type ViewStyle,
@@ -100,10 +101,11 @@ export function Arrow({ onPress, disabled, label = "next" }: { onPress: () => vo
 }
 
 /** The pill input: deepens a shade while focused; ink caret and selection. */
-export function Field({ style, onFocus, onBlur, ...rest }: TextInputProps) {
+export function Field({ style, onFocus, onBlur, ref, ...rest }: TextInputProps & { ref?: Ref<TextInputInstance> }) {
   const [focused, setFocused] = useState(false);
   return (
     <TextInput
+      ref={ref}
       placeholderTextColor={MUTED}
       selectionColor={INK}
       cursorColor={INK}

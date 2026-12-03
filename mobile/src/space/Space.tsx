@@ -25,7 +25,7 @@ import { createBusyGate, retryOnce } from "./gate";
 import { CallView } from "./CallView";
 import { callLayout, callTranscriptBand, layout, ME, seatBeside, type Layout, type Spot } from "./layout";
 import { MeCard } from "./MeCard";
-import { NameStep } from "./NameStep";
+import { NAME_STEP_BOTTOM, NameStep } from "./NameStep";
 import { askBasics, offerAfterPermissions } from "./permissions";
 import { SafetySteps } from "./SafetySteps";
 import { SoundMaker } from "./SoundMaker";
@@ -268,7 +268,7 @@ export function Space() {
   // Keep the low inputs (name, friend code) above the soft keyboard: lift the whole space just enough.
   const [rootH, setRootH] = useState(height);
   const inputBottom =
-    mode === "name" ? y(386) + 44 : mode === "add" ? y(300) + 44 : making ? y(236) + 32 : 0;
+    mode === "name" ? y(386) + NAME_STEP_BOTTOM : mode === "add" ? y(300) + 44 : making ? y(236) + 32 : 0;
   const keyboard = useAnimatedKeyboard();
   const liftStyle = useAnimatedStyle(() => {
     const kb = keyboard.height.value;
