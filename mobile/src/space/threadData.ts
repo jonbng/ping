@@ -25,6 +25,7 @@ function combine(have: MessageRow, got: MessageRow): MessageRow {
     transcript: keepTranscript ? have.transcript : got.transcript,
     heard: got.heard || have.heard,
     levels: got.levels || have.levels,
+    photo: got.photo || have.photo,
   };
 }
 
@@ -48,7 +49,9 @@ export function sortThread(rows: readonly MessageRow[]): MessageRow[] {
 
 /** Still being said (no end yet): "…", a running duration, not replayable. */
 export const isLive = (r: MessageRow): boolean => r.endedAt === null;
-export const canReplay = (r: MessageRow): boolean => r.endedAt !== null;
+/** A photo sent on its own (photos design §4): nothing to play, no transcript. */
+export const isPhotoOnly = (r: MessageRow): boolean => r.photo === true && r.endedAt !== null && (r.durationMs ?? 0) === 0;
+export const canReplay = (r: MessageRow): boolean => r.endedAt !== null && !isPhotoOnly(r);
 /** Their finished message you haven't heard yet (live or replayed): drawn with a deeper tint. */
 export const isUnheard = (r: MessageRow, meId: string | null): boolean =>
   r.from !== meId && r.endedAt !== null && !r.heard;

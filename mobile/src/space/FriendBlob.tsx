@@ -2,7 +2,7 @@
 // spot it fades out where it was. Used for your own blob too (no name, long-press for /debug).
 // With `hold` (friends), the touch is driven entirely by the hold: tap = focus, hold = talk; no
 // Pressable, so no onPress/onLongPress can fire alongside it.
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, type ReactNode } from "react";
 import { Pressable, StyleSheet, Text, Vibration, View, type GestureResponderEvent } from "react-native";
 import Animated, {
   Easing,
@@ -58,7 +58,15 @@ type Props = {
   /** Screen readers: what this blob is (your own blob has no name), and extra actions (e.g. "talk live"). */
   label?: string;
   actions?: { name: string; label: string; run: () => void }[];
+  /**
+   * Without `hold`: dragging the blob away from where it sits (photos design §2.1: pull yourself out). Fires
+   * once per touch, after which the touch is neither a tap nor a long press.
+   */
+  onPull?: () => void;
 };
+
+/** A pull starts once the finger has moved this far. */
+const PULL_PX = 22;
 
 export function FriendBlob(p: Props) {
   const { spot, base } = p;
@@ -188,6 +196,8 @@ export function FriendBlob(p: Props) {
           >
             {blob}
           </View>
+        ) : p.onPull ? (
+          <PullArea {...p}>{blob}</PullArea>
         ) : (
           <Pressable
             style={StyleSheet.absoluteFill}
@@ -215,6 +225,58 @@ export function FriendBlob(p: Props) {
         </Animated.View>
       ) : null}
     </>
+  );
+}
+
+/** Tap, long press, or pull (your own blob). A responder, so a pull can't also become a tap. */
+function PullArea(p: Props & { children: ReactNode }) {
+  const t = useRef<{ x: number; y: number; done: boolean; timer: ReturnType<typeof setTimeout> | null } | null>(null);
+  const clear = () => {
+    if (t.current?.timer) clearTimeout(t.current.timer);
+    t.current = null;
+  };
+  return (
+    <View
+      style={StyleSheet.absoluteFill}
+      accessible
+      accessibilityRole="button"
+      accessibilityLabel={p.label ?? p.name}
+      accessibilityActions={p.actions?.map(({ name, label }) => ({ name, label }))}
+      onAccessibilityAction={(e) => p.actions?.find((a) => a.name === e.nativeEvent.actionName)?.run()}
+      onAccessibilityTap={p.onPress}
+      onStartShouldSetResponder={() => true}
+      onResponderTerminationRequest={() => false}
+      onResponderGrant={(e: GestureResponderEvent) => {
+        clear();
+        const cur = { x: e.nativeEvent.pageX, y: e.nativeEvent.pageY, done: false, timer: null as ReturnType<typeof setTimeout> | null };
+        if (p.onLongPress)
+          cur.timer = setTimeout(() => {
+            cur.timer = null;
+            if (cur.done) return;
+            cur.done = true;
+            p.onLongPress?.();
+          }, p.delayLongPress ?? 500);
+        t.current = cur;
+      }}
+      onResponderMove={(e: GestureResponderEvent) => {
+        const cur = t.current;
+        if (!cur || cur.done) return;
+        if (Math.hypot(e.nativeEvent.pageX - cur.x, e.nativeEvent.pageY - cur.y) < PULL_PX) return;
+        cur.done = true;
+        if (cur.timer) clearTimeout(cur.timer);
+        cur.timer = null;
+        Vibration.vibrate(10);
+        p.onPull?.();
+      }}
+      onResponderRelease={() => {
+        const cur = t.current;
+        clear();
+        if (cur && !cur.done) p.onPress?.();
+      }}
+      onResponderTerminate={clear}
+    >
+      {p.children}
+    </View>
   );
 }
 

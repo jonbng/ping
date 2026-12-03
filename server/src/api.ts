@@ -1,7 +1,8 @@
 // JSON routes for identity and friends. Returns null for paths it does not own.
 import { validateProfile, validateProfilePatch } from "./avatar";
-import type { EventHub } from "./events";
+import type { EventHub, ServerEvent } from "./events";
 import type { MessageLog } from "./history";
+import { MSG_ID_RE } from "./protocol";
 import { AlreadyFriendsError, type User, type UserStore } from "./users";
 
 export interface ApiDeps {
@@ -12,11 +13,38 @@ export interface ApiDeps {
   presenceOf?: (me: string, friend: string) => { here: boolean; theirLatch: boolean; myLatch: boolean };
 }
 
+/** A phone photo, resized by the app, is well under this. */
+export const MAX_PHOTO_BYTES = 8 * 1024 * 1024;
+
 const err = (status: number, error: string) => Response.json({ error }, { status });
 
 export function createApi(deps: ApiDeps): (req: Request, url: URL, me: User | undefined) => Promise<Response | null> {
   const { users, hub } = deps;
   const withCode = (u: User) => ({ ...users.toPublic(u), code: u.code });
+
+  /** PUT /messages/:id/photo?to=<friend> (photos design §4): a JPEG for my message to them, or on its own. */
+  const putPhoto = async (req: Request, url: URL, me: User, id: string, messages: MessageLog): Promise<Response> => {
+    const to = url.searchParams.get("to");
+    if (!to || to === me.id) return err(400, "bad_request");
+    if (!users.areFriends(me.id, to)) return err(403, "not_friends");
+    if (!MSG_ID_RE.test(id)) return err(400, "bad_request");
+    if (Number(req.headers.get("content-length") ?? 0) > MAX_PHOTO_BYTES) return err(413, "too_large");
+    const bytes = new Uint8Array(await req.arrayBuffer());
+    if (bytes.length > MAX_PHOTO_BYTES) return err(413, "too_large");
+    if (bytes.length < 4 || bytes[0] !== 0xff || bytes[1] !== 0xd8 || bytes[2] !== 0xff) return err(415, "not_jpeg");
+    const r = await messages.attachPhoto(id, me.id, to, bytes);
+    if (r === "forbidden") return err(403, "forbidden");
+    if (r.created) {
+      // A photo on its own is a finished message, like one that just ended.
+      const ended: ServerEvent = { type: "message", phase: "ended", msgId: id, from: me.id, to, at: r.endedAt ?? Date.now(), durationMs: 0 };
+      hub.emit(me.id, ended);
+      hub.emit(to, ended);
+    }
+    const e: ServerEvent = { type: "photo", msgId: id, from: me.id, to };
+    hub.emit(me.id, e);
+    hub.emit(to, e);
+    return new Response(null, { status: 204 });
+  };
 
   return async (req, url, me) => {
     const route = `${req.method} ${url.pathname}`;
@@ -35,11 +63,14 @@ export function createApi(deps: ApiDeps): (req: Request, url: URL, me: User | un
       return Response.json({ id: user.id, code: user.code, token, user: users.toPublic(user) }, { status: 201 });
     }
 
-    const msgRoute = url.pathname.match(/^\/messages\/([^/]+)\/(audio|heard)$/);
+    const msgRoute = url.pathname.match(/^\/messages\/([^/]+)\/(audio|heard|photo)$/);
     const isMsg =
       !!deps.messages &&
       (route === "GET /messages" ||
-        (msgRoute !== null && ((msgRoute[2] === "audio" && req.method === "GET") || (msgRoute[2] === "heard" && req.method === "POST"))));
+        (msgRoute !== null &&
+          ((msgRoute[2] === "audio" && req.method === "GET") ||
+            (msgRoute[2] === "heard" && req.method === "POST") ||
+            (msgRoute[2] === "photo" && (req.method === "GET" || req.method === "PUT")))));
     if (!isMsg && !["GET /me", "PATCH /me", "POST /friends", "GET /friends"].includes(route)) return null;
     if (!me) return err(401, "unauthorized");
 
@@ -63,7 +94,14 @@ export function createApi(deps: ApiDeps): (req: Request, url: URL, me: User | un
       } catch {
         return err(404, "not_found");
       }
+      if (msgRoute![2] === "photo" && req.method === "PUT") return putPhoto(req, url, me, id, messages);
       const row = messages.get(id);
+      if (msgRoute![2] === "photo") {
+        if (!row || (row.from !== me.id && row.to !== me.id)) return err(404, "not_found");
+        const path = messages.photoPath(id);
+        if (!path || !(await Bun.file(path).exists())) return err(404, "not_found");
+        return new Response(Bun.file(path), { headers: { "content-type": "image/jpeg", "cache-control": "private, max-age=31536000, immutable" } });
+      }
       if (msgRoute![2] === "audio") {
         if (!row || (row.from !== me.id && row.to !== me.id)) return err(404, "not_found");
         const path = messages.audioPath(id);

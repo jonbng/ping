@@ -66,6 +66,7 @@ export function openDb(path: string): Database {
     CREATE INDEX IF NOT EXISTS live_utterances_stretch ON live_utterances(stretch_id, started_at);
   `);
   fillMissingSounds(db);
+  addPhotoColumn(db);
   return db;
 }
 
@@ -79,4 +80,10 @@ function fillMissingSounds(db: Database): void {
   db.transaction(() => {
     for (const r of rows) set.run(soundJson(defaultSound(r.color, r.eyes, r.shape)), r.id);
   })();
+}
+
+/** Photos (photos design §4): a JPEG on disk per message, added to databases made before photos. */
+function addPhotoColumn(db: Database): void {
+  const cols = db.query("PRAGMA table_info(messages)").all() as { name: string }[];
+  if (!cols.some((c) => c.name === "photo_path")) db.exec("ALTER TABLE messages ADD COLUMN photo_path TEXT");
 }

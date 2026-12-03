@@ -20,6 +20,8 @@ export type MessageRow = {
   transcriptStatus: TranscriptStatus | null;
   heard: boolean;
   levels: string; // base64
+  /** A photo goes with it (photos design §4). */
+  photo: boolean;
 };
 
 type Raw = {
@@ -34,10 +36,11 @@ type Raw = {
   transcript_status: TranscriptStatus | null;
   heard_at: number | null;
   levels: Uint8Array | null;
+  photo_path: string | null;
 };
 
 const COLS =
-  "id, from_id, to_id, started_at, ended_at, duration_ms, truncated, transcript, transcript_status, heard_at, levels";
+  "id, from_id, to_id, started_at, ended_at, duration_ms, truncated, transcript, transcript_status, heard_at, levels, photo_path";
 
 function toRow(r: Raw): MessageRow {
   return {
@@ -52,6 +55,7 @@ function toRow(r: Raw): MessageRow {
     transcriptStatus: r.transcript_status,
     heard: r.heard_at !== null,
     levels: r.levels ? Buffer.from(r.levels).toString("base64") : "",
+    photo: r.photo_path !== null,
   };
 }
 
@@ -74,6 +78,11 @@ export class MessageLog {
   async ended(m: StoredMessage): Promise<{ kept: boolean; durationMs: number }> {
     if (!MSG_ID_RE.test(m.msgId)) throw new Error(`invalid msgId`);
     if (m.frames.length === 0) {
+      // Nothing was said, but a photo came with it: it stays, as a photo on its own.
+      const r = this.db
+        .query("UPDATE messages SET ended_at = COALESCE(ended_at, ?), duration_ms = 0, transcript_status = 'none' WHERE id = ? AND photo_path IS NOT NULL")
+        .run(m.endedAt ?? this.now(), m.msgId);
+      if (r.changes > 0) return { kept: true, durationMs: 0 };
       this.db.query("DELETE FROM messages WHERE id = ?").run(m.msgId);
       return { kept: false, durationMs: 0 };
     }
@@ -114,6 +123,39 @@ export class MessageLog {
   audioPath(id: string): string | undefined {
     const r = this.db.query("SELECT audio_path FROM messages WHERE id = ?").get(id) as { audio_path: string | null } | null;
     return r?.audio_path ?? undefined;
+  }
+
+  photoPath(id: string): string | undefined {
+    const r = this.db.query("SELECT photo_path FROM messages WHERE id = ?").get(id) as { photo_path: string | null } | null;
+    return r?.photo_path ?? undefined;
+  }
+
+  /**
+   * Stores a JPEG for message `id` from `from` to `to` (photos design §4). If that message exists (my voice
+   * message to them), the photo goes with it; otherwise it becomes a finished photo on its own. Returns
+   * "forbidden" if the id belongs to someone else's message, and whether a new row was made.
+   */
+  async attachPhoto(id: string, from: string, to: string, jpeg: Uint8Array): Promise<"forbidden" | { created: boolean; endedAt: number | null }> {
+    if (!MSG_ID_RE.test(id)) throw new Error("invalid msgId");
+    const have = this.db.query("SELECT from_id, to_id, ended_at FROM messages WHERE id = ?").get(id) as
+      | { from_id: string; to_id: string; ended_at: number | null }
+      | null;
+    if (have && (have.from_id !== from || have.to_id !== to)) return "forbidden";
+    mkdirSync(this.audioDir, { recursive: true });
+    const path = join(this.audioDir, `${id}.jpg`);
+    await Bun.write(path, jpeg);
+    if (have) {
+      this.db.query("UPDATE messages SET photo_path = ? WHERE id = ?").run(path, id);
+      return { created: false, endedAt: have.ended_at };
+    }
+    const t = this.now();
+    this.db
+      .query(
+        `INSERT INTO messages (id, from_id, to_id, codec, started_at, ended_at, duration_ms, truncated, transcript_status, photo_path)
+           VALUES (?, ?, ?, 'photo', ?, ?, 0, 0, 'none', ?)`,
+      )
+      .run(id, from, to, t, t, path);
+    return { created: true, endedAt: t };
   }
 
   page(me: string, friend: string, before?: number, limit = 50): MessageRow[] {

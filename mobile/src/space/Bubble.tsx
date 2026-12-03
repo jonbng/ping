@@ -13,7 +13,10 @@ import Animated, {
 } from "react-native-reanimated";
 import type { MessageRow } from "../api/client";
 import { useReplaying } from "../talk/replay";
-import { canReplay, durationLabel, isLive, isUnheard, transcriptLabel } from "./threadData";
+import { Stamp } from "../photo/Stamp";
+import { usePhoto } from "../photo/state";
+import { api } from "../state/session";
+import { canReplay, durationLabel, isLive, isPhotoOnly, isUnheard, transcriptLabel } from "./threadData";
 import { EASE, FAINT, INK } from "./ui";
 
 export const MINE_BG = "#eae9e5";
@@ -84,8 +87,26 @@ function BubbleView({ row, meId, tint, unheardTint, onPress }: Props) {
   }, [playing, row.durationMs, fill, fillOn]);
   const fillStyle = useAnimatedStyle(() => ({ width: `${fill.value * 100}%`, opacity: fillOn.value }));
 
+  // Photos design §3: the stamp sits on top; a photo on its own has no pill.
+  const photoOnly = isPhotoOnly(row);
+  const openPhoto = () => {
+    usePhoto.getState().view(row.id);
+    // Seeing a photo on its own is hearing it; a voice message's photo develops when it's played.
+    if (photoOnly && unheard) api.markHeard(row.id).catch((e) => console.warn("markHeard failed", e));
+  };
+
   return (
     <Animated.View style={[styles.wrap, mine ? styles.mineWrap : styles.theirWrap, enterStyle]}>
+      {row.photo ? (
+        <Stamp
+          msgId={row.id}
+          undeveloped={unheard}
+          frame={mine ? MINE_BG : tint}
+          wash={unheardTint}
+          onOpen={openPhoto}
+        />
+      ) : null}
+      {photoOnly ? null : (
       <Pressable
         // Always enabled: a live bubble must still take the tap (else it reaches the thread's
         // background and leaves focus); it just does nothing until it can be replayed.
@@ -101,6 +122,7 @@ function BubbleView({ row, meId, tint, unheardTint, onPress }: Props) {
         <Text style={styles.text}>{transcriptLabel(row)}</Text>
         <Text style={styles.dur}>{durationLabel(row, meId, now)}</Text>
       </Pressable>
+      )}
     </Animated.View>
   );
 }
@@ -109,8 +131,8 @@ export const Bubble = memo(BubbleView);
 
 const styles = StyleSheet.create({
   wrap: { maxWidth: "80%" },
-  mineWrap: { alignSelf: "flex-end" },
-  theirWrap: { alignSelf: "flex-start" },
+  mineWrap: { alignSelf: "flex-end", alignItems: "flex-end" },
+  theirWrap: { alignSelf: "flex-start", alignItems: "flex-start" },
   pill: { paddingVertical: 9, paddingHorizontal: 15, borderRadius: 20, overflow: "hidden" },
   fill: { position: "absolute", left: 0, top: 0, bottom: 0, backgroundColor: "rgba(0,0,0,0.06)" },
   text: { fontSize: 15, lineHeight: 20, color: INK },

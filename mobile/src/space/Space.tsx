@@ -28,6 +28,10 @@ import { MeCard } from "./MeCard";
 import { NameStep } from "./NameStep";
 import { askBasics, offerAfterPermissions } from "./permissions";
 import { SafetySteps } from "./SafetySteps";
+import { Lens } from "../photo/Lens";
+import { Pebbles } from "../photo/Pebbles";
+import { usePhoto } from "../photo/state";
+import { PhotoViewer } from "../photo/Viewer";
 import { requestSafetyPermissions } from "./safetyPermissions";
 import { nextOverride, overrideLabel } from "./safety";
 import { showStatus } from "./StatusPill";
@@ -57,7 +61,7 @@ const KEYBOARD_GAP = 16;
 const THREAD_TOP = 236;
 const THREAD_BOTTOM = 660 - 92;
 /** Modes that settle back into the field on back / tapping empty space. */
-const AWAY: readonly Mode[] = ["focus", "me", "edit", "add"];
+const AWAY: readonly Mode[] = ["focus", "me", "edit", "add", "lens"];
 
 function toField() {
   useStore.setState({ mode: "field", focusedId: null });
@@ -440,6 +444,21 @@ export function Space() {
   };
 
   const meSpot = at(spots[ME]);
+  // Photos (photos design §2): every blob in root coordinates, for dropping a photo on a friend.
+  const rootSpots = useMemo(() => {
+    const out: Layout = {};
+    for (const [id, sp] of Object.entries(spots)) out[id] = { ...sp, y: sp.y + insets.top };
+    return out;
+  }, [spots, insets.top]);
+  const place = useCallback(
+    (dx: number, dy: number, size: number): Spot => ({ x: dx * sx, y: insets.top + dy * sy, size: size * sx }),
+    [sx, sy, insets.top],
+  );
+  // Pull yourself out of the corner: your blob becomes the camera.
+  const openLens = () => {
+    if (call.phase !== "none" || latchedWith) return;
+    if (mode === "field" || mode === "focus") useStore.setState({ mode: "lens", focusedId: null });
+  };
 
   return (
     <View style={styles.root} onLayout={(e) => setRootH(e.nativeEvent.layout.height)}>
@@ -460,7 +479,7 @@ export function Space() {
               z={rowZ(f.id)}
               phase={-(i + 1) * 1.7}
               seat={waitingOn ? at(spots[ME]) : undefined}
-              dim={call.phase === "waiting" && !waitingOn}
+              dim={(call.phase === "waiting" && !waitingOn) || mode === "lens"}
               sub={
                 inCall && call.phase === "call" && !f.theirLatch
                   ? "holds to talk"
@@ -482,6 +501,8 @@ export function Space() {
           onPress={onMe}
           onLongPress={() => router.push("/debug")}
           delayLongPress={600}
+          onPull={openLens}
+          actions={mode === "field" || mode === "focus" ? [{ name: "camera", label: "take or send a photo", run: openLens }] : undefined}
           level={level}
           label={
             call.phase === "call"
@@ -530,6 +551,14 @@ export function Space() {
           <Text style={styles.hintText}>tap yourself to add a friend</Text>
         </FadeIn>
 
+        <Lens
+          avatar={me ?? PLACEHOLDER}
+          spot={mode === "lens" ? meSpot : undefined}
+          open={mode === "lens"}
+          onShot={(shot) => usePhoto.getState().setShot(shot)}
+        />
+        <Pebbles open={mode === "lens"} place={place} spots={rootSpots} />
+
         <NameStep visible={mode === "name"} titleTop={y(340)} formTop={y(386)} onSubmit={onName} />
 
         <BlobMaker
@@ -557,6 +586,7 @@ export function Space() {
         />
 
         <AddFriend visible={mode === "add"} top={y(300)} busy={busy} onAdd={onAddFriend} />
+        <PhotoViewer />
       </Animated.View>
     </View>
   );
