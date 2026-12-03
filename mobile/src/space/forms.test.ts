@@ -34,6 +34,7 @@ test("errorCopy maps relay codes and network failures", () => {
   expect(errorCopy(new ApiError(409, "already_friends"))).toBe("you're already friends");
   expect(errorCopy(new ApiError(400, "bad_profile"))).toBe("something went wrong");
   expect(errorCopy(new TypeError("Network request failed"))).toBe("couldn't reach Ping");
+  expect(errorCopy(new Error("fetch failed: Unable to resolve host"))).toBe("couldn't reach Ping");
   expect(errorCopy(new Error("boom"))).toBe("something went wrong");
 });
 

@@ -1,5 +1,5 @@
 // Pure helpers for the name / blob-maker / add-friend states (unit-tested under bun).
-import { ApiError, type Profile } from "../api/client";
+import { ApiError, isNetworkError, type Profile } from "../api/client";
 import { sameSound } from "../sound/catalog";
 
 export const NAME_MAX = 16;
@@ -39,6 +39,6 @@ const COPY: Record<string, string> = {
 /** The pill for a failed request: the relay's known codes, "couldn't reach Ping" for network failures. */
 export function errorCopy(e: unknown): string {
   if (e instanceof ApiError) return COPY[e.code] ?? "something went wrong";
-  if (e instanceof TypeError) return "couldn't reach Ping";
+  if (isNetworkError(e)) return "couldn't reach Ping";
   return "something went wrong";
 }
