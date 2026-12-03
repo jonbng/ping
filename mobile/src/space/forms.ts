@@ -1,5 +1,6 @@
 // Pure helpers for the name / blob-maker / add-friend states (unit-tested under bun).
 import { ApiError, type Profile } from "../api/client";
+import { sameSound } from "../sound/catalog";
 
 export const NAME_MAX = 16;
 const CONTROL = /[\u0000-\u001f\u007f-\u009f]/;
@@ -25,6 +26,7 @@ export function profilePatch(before: Profile, after: Profile): Partial<Profile> 
   if (before.color !== after.color) out.color = after.color;
   if (before.eyes !== after.eyes) out.eyes = after.eyes;
   if (before.shape !== after.shape) out.shape = after.shape;
+  if (after.sound && !sameSound(before.sound, after.sound)) out.sound = after.sound;
   return out;
 }
 

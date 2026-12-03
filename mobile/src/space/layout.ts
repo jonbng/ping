@@ -43,6 +43,8 @@ const ME_CENTER: Partial<Record<Mode, Spot>> = {
   edit: { x: 160, y: 156, size: 130 },
   name: { x: 160, y: 220, size: 120 },
   make: { x: 160, y: 156, size: 130 },
+  sound: { x: 160, y: 146, size: 120 },
+  editSound: { x: 160, y: 146, size: 120 },
   safety: { x: 160, y: 150, size: 110 },
 };
 
@@ -95,7 +97,7 @@ export function layout(
     row(order.filter((id) => id !== focused), out);
   } else {
     out[ME] = ME_CENTER[effective]!;
-    if (effective !== "name" && effective !== "make" && effective !== "safety") row(order, out);
+    if (effective !== "name" && effective !== "make" && effective !== "sound" && effective !== "safety") row(order, out);
   }
 
   const sx = screen.w / DESIGN_W;
