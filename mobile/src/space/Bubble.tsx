@@ -14,12 +14,13 @@ import Animated, {
 import type { MessageRow } from "../api/client";
 import { useReplaying } from "../talk/replay";
 import { Stamp } from "../photo/Stamp";
-import { usePhoto } from "../photo/state";
 import { api } from "../state/session";
 import { canReplay, durationLabel, isLive, isPhotoOnly, isUnheard, transcriptLabel } from "./threadData";
 import { EASE, FAINT, INK } from "./ui";
 
 export const MINE_BG = "#eae9e5";
+/** Behind your own photo as it opens. */
+const MINE_BLOOM = "#dcdbd6";
 const ENTER = { duration: 400, easing: EASE };
 const FILL_OUT = { duration: 300, easing: EASE };
 const HEARD = { duration: 600, easing: EASE };
@@ -90,7 +91,6 @@ function BubbleView({ row, meId, tint, unheardTint, onPress }: Props) {
   // Photos design §3: the stamp sits on top; a photo on its own has no pill.
   const photoOnly = isPhotoOnly(row);
   const openPhoto = () => {
-    usePhoto.getState().view(row.id);
     // Seeing a photo on its own is hearing it; a voice message's photo develops when it's played.
     if (photoOnly && unheard) api.markHeard(row.id).catch((e) => console.warn("markHeard failed", e));
   };
@@ -103,6 +103,7 @@ function BubbleView({ row, meId, tint, unheardTint, onPress }: Props) {
           undeveloped={unheard}
           frame={mine ? MINE_BG : tint}
           wash={unheardTint}
+          color={mine ? MINE_BLOOM : unheardTint}
           onOpen={openPhoto}
         />
       ) : null}
