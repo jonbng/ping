@@ -33,12 +33,115 @@ a {
   color: var(--coral);
 }
 
-.mark {
-  width: clamp(100px, 16vw, 128px);
-  height: auto;
+.logo {
+  --mark: clamp(100px, 16vw, 128px);
+  position: relative;
   display: block;
+  width: calc(var(--mark) * 2.45);
+  height: var(--mark);
   margin: 0 auto 28px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  touch-action: none;
+  -webkit-touch-callout: none;
+  -webkit-tap-highlight-color: transparent;
+  user-select: none;
+}
+
+.logo:focus-visible {
+  outline: 2px solid var(--coral);
+  outline-offset: 6px;
+  border-radius: 999px;
+}
+
+.logo-stage {
+  position: absolute;
+  inset: 0;
   filter: drop-shadow(0 3px 32px rgba(255, 107, 74, 0.35));
+}
+
+.mark {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: var(--mark);
+  height: var(--mark);
+  overflow: visible;
+}
+
+.you,
+.arc,
+.friend {
+  transition-property: transform, opacity;
+  transition-duration: 220ms;
+  transition-timing-function: cubic-bezier(0.23, 1, 0.32, 1);
+}
+
+.you,
+.arc {
+  transform: translate3d(-50%, -50%, 0);
+}
+
+.friend {
+  opacity: 0;
+  transform: translate3d(calc(-50% + 22%), -50%, 0) scale(0.96);
+}
+
+.logo:active .you,
+.logo:active .arc,
+.logo:active .friend {
+  transition-duration: 480ms;
+}
+
+.logo:active .arc {
+  transition-delay: 40ms;
+}
+
+.logo:active .friend {
+  transition-delay: 80ms;
+}
+
+.logo:active .you {
+  transform: translate3d(calc(-50% - 18%), -50%, 0);
+}
+
+.logo:active .arc {
+  transform: translate3d(calc(-50% + 6%), -50%, 0);
+}
+
+.logo:active .friend {
+  opacity: 1;
+  transform: translate3d(calc(-50% + 62%), -50%, 0) scale(1);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .you,
+  .arc,
+  .friend {
+    transition-property: opacity;
+    transition-duration: 160ms;
+    transition-delay: 0ms;
+  }
+
+  .logo:active .you,
+  .logo:active .arc,
+  .logo:active .friend {
+    transition-delay: 0ms;
+    transition-duration: 160ms;
+  }
+
+  .logo:active .you,
+  .logo:active .arc {
+    transform: translate3d(-50%, -50%, 0);
+  }
+
+  .friend,
+  .logo:active .friend {
+    transform: translate3d(calc(-50% + 78%), -50%, 0) scale(1);
+  }
 }
 
 h1 {
