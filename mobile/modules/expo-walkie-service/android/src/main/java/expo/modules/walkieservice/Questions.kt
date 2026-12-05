@@ -20,7 +20,8 @@ object Questions {
   fun btText(name: String) = "Is '$name' headphones, a car or a speaker?"
   const val HOME_TEXT = "Is this home?"
 
-  fun askBtKind(ctx: Context, address: String, name: String) {
+  /** True if the question was posted. */
+  fun askBtKind(ctx: Context, address: String, name: String): Boolean {
     val addr = normBtAddress(address)
     val id = btNotificationId(addr)
     fun answer(kind: BtKind, label: String) = NotificationCompat.Action(
@@ -30,7 +31,7 @@ object Questions {
         .putExtra(AnswerReceiver.EXTRA_KIND, kind.name)
         .putExtra(AnswerReceiver.EXTRA_NOTIFICATION_ID, id)),
     )
-    post(ctx, id, btText(name)) {
+    return post(ctx, id, btText(name)) {
       addAction(answer(BtKind.HEADPHONES, "Headphones"))
       addAction(answer(BtKind.CAR, "Car"))
       addAction(answer(BtKind.SPEAKER, "Speaker"))
@@ -60,11 +61,11 @@ object Questions {
       PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
     )
 
-  private fun post(ctx: Context, id: Int, text: String, actions: NotificationCompat.Builder.() -> Unit) {
+  private fun post(ctx: Context, id: Int, text: String, actions: NotificationCompat.Builder.() -> Unit): Boolean {
     val nm = NotificationManagerCompat.from(ctx)
     if (!nm.areNotificationsEnabled()) {
       WalkieLog.i("questions", "notifications disabled; not asking \"$text\"")
-      return
+      return false
     }
     val sys = ctx.getSystemService(NotificationManager::class.java)
     if (sys.getNotificationChannel(CHANNEL_ID) == null) {
@@ -76,11 +77,13 @@ object Questions {
       .setAutoCancel(true)
       .apply(actions)
       .build()
-    try {
+    return try {
       nm.notify(id, n)
       WalkieLog.i("questions", "asked \"$text\"")
+      true
     } catch (e: SecurityException) {
       WalkieLog.i("questions", "notify refused: ${e.message}")
+      false
     }
   }
 }
@@ -153,6 +156,15 @@ fun nextNightCheck(now: LocalDateTime, s: SleepWindows): LocalDateTime {
 }
 
 const val NIGHT_CHECK_AFTER_MIN = 60L
+
+/** Asks about a Bluetooth device once: only if it has no kind and wasn't asked, and it counts as asked only
+ *  once [post] succeeded (notifications off → asked again on the next connect). */
+fun askBtOnce(prefs: Prefs, address: String, post: () -> Boolean): Boolean {
+  if (prefs.btKind(address) != null || prefs.btAsked(address)) return false
+  if (!post()) return false
+  prefs.markBtAsked(address)
+  return true
+}
 
 fun shouldAskHome(home: Home?, nightsSeen: Int, declined: Boolean): Boolean =
   home == null && nightsSeen >= 2 && !declined

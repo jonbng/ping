@@ -40,35 +40,58 @@ class InputsReaderTest {
     assertTrue(isNear(1f, 10f))
   }
 
+  private fun d(type: Int, addr: String? = null, kind: BtKind? = null, guess: Boolean = false) = OutDev(type, addr, kind, guess)
+  private val spk = d(AudioDeviceInfo.TYPE_BUILTIN_SPEAKER)
+  private val ear = d(AudioDeviceInfo.TYPE_BUILTIN_EARPIECE)
+
   @Test fun wiredIsWired() {
-    val spk = AudioDeviceInfo.TYPE_BUILTIN_SPEAKER
-    assertEquals(Route.WIRED, routeFor(listOf(spk, AudioDeviceInfo.TYPE_WIRED_HEADPHONES), null, null))
-    assertEquals(Route.WIRED, routeFor(listOf(spk, AudioDeviceInfo.TYPE_WIRED_HEADSET), null, null))
-    assertEquals(Route.WIRED, routeFor(listOf(spk, AudioDeviceInfo.TYPE_USB_HEADSET), null, null))
-    // Wired beats a Bluetooth device that's also present.
-    assertEquals(Route.WIRED, routeFor(listOf(AudioDeviceInfo.TYPE_BLUETOOTH_A2DP, AudioDeviceInfo.TYPE_WIRED_HEADSET), "AA", BtKind.SPEAKER))
-    assertEquals(Route.SPEAKER, routeFor(listOf(spk, AudioDeviceInfo.TYPE_BUILTIN_EARPIECE), null, null))
-    assertEquals(Route.SPEAKER, routeFor(emptyList(), null, null))
+    assertEquals(Route.WIRED, routeFor(listOf(spk, d(AudioDeviceInfo.TYPE_WIRED_HEADPHONES))))
+    assertEquals(Route.WIRED, routeFor(listOf(spk, d(AudioDeviceInfo.TYPE_WIRED_HEADSET))))
+    assertEquals(Route.WIRED, routeFor(listOf(spk, d(AudioDeviceInfo.TYPE_USB_HEADSET))))
+    // Wired next to confirmed Bluetooth headphones: headphones either way.
+    assertEquals(Route.WIRED, routeFor(listOf(d(AudioDeviceInfo.TYPE_WIRED_HEADSET), d(AudioDeviceInfo.TYPE_BLUETOOTH_A2DP, "AA", BtKind.HEADPHONES))))
+  }
+
+  @Test fun builtInOnlyIsSpeaker() {
+    assertEquals(Route.SPEAKER, routeFor(listOf(spk, ear)))
+    assertEquals(Route.SPEAKER, routeFor(listOf(spk, ear, d(AudioDeviceInfo.TYPE_BUILTIN_SPEAKER_SAFE),
+      d(AudioDeviceInfo.TYPE_TELEPHONY), d(AudioDeviceInfo.TYPE_REMOTE_SUBMIX))))
+    assertEquals(Route.SPEAKER, routeFor(emptyList()))
+  }
+
+  @Test fun wiredPlusBtSpeakerIsNotHeadphones() {
+    // We can't be sure which one plays: the safest wins, wired doesn't.
+    assertEquals(Route.BT_SPEAKER, routeFor(listOf(spk, d(AudioDeviceInfo.TYPE_WIRED_HEADPHONES), d(AudioDeviceInfo.TYPE_BLUETOOTH_A2DP, "AA", BtKind.SPEAKER))))
+    assertEquals(Route.BT_UNKNOWN, routeFor(listOf(d(AudioDeviceInfo.TYPE_WIRED_HEADSET), d(AudioDeviceInfo.TYPE_BLUETOOTH_A2DP, "AA"))))
+    assertEquals(Route.BT_UNKNOWN, routeFor(listOf(d(AudioDeviceInfo.TYPE_USB_HEADSET), d(AudioDeviceInfo.TYPE_HDMI))))
+  }
+
+  @Test fun externalOutputIsNotSpeaker() {
+    for (t in listOf(
+      AudioDeviceInfo.TYPE_USB_DEVICE, AudioDeviceInfo.TYPE_USB_ACCESSORY, AudioDeviceInfo.TYPE_DOCK,
+      AudioDeviceInfo.TYPE_HDMI, AudioDeviceInfo.TYPE_HDMI_ARC, AudioDeviceInfo.TYPE_LINE_ANALOG,
+      AudioDeviceInfo.TYPE_LINE_DIGITAL, AudioDeviceInfo.TYPE_AUX_LINE, AudioDeviceInfo.TYPE_HEARING_AID,
+      AudioDeviceInfo.TYPE_BLE_BROADCAST, 9999,
+    )) assertEquals("type $t", Route.BT_UNKNOWN, routeFor(listOf(spk, d(t))))
   }
 
   @Test fun confirmedBtUsesKind() {
-    val a2dp = listOf(AudioDeviceInfo.TYPE_BUILTIN_SPEAKER, AudioDeviceInfo.TYPE_BLUETOOTH_A2DP)
-    assertEquals(Route.BT_HEADPHONES, routeFor(a2dp, "AA", BtKind.HEADPHONES))
-    assertEquals(Route.BT_CAR, routeFor(a2dp, "AA", BtKind.CAR))
-    assertEquals(Route.BT_SPEAKER, routeFor(a2dp, "AA", BtKind.SPEAKER))
+    fun a2dp(kind: BtKind?, guess: Boolean = false) = routeFor(listOf(spk, d(AudioDeviceInfo.TYPE_BLUETOOTH_A2DP, "AA", kind, guess)))
+    assertEquals(Route.BT_HEADPHONES, a2dp(BtKind.HEADPHONES))
+    assertEquals(Route.BT_CAR, a2dp(BtKind.CAR))
+    assertEquals(Route.BT_SPEAKER, a2dp(BtKind.SPEAKER))
     // The confirmed kind wins over the class guess.
-    assertEquals(Route.BT_SPEAKER, routeFor(a2dp, "AA", BtKind.SPEAKER, guessedHeadphones = true))
-    assertEquals(Route.BT_HEADPHONES, routeFor(listOf(AudioDeviceInfo.TYPE_BLE_HEADSET), "AA", BtKind.HEADPHONES))
+    assertEquals(Route.BT_SPEAKER, a2dp(BtKind.SPEAKER, guess = true))
+    assertEquals(Route.BT_HEADPHONES, routeFor(listOf(d(AudioDeviceInfo.TYPE_BLE_HEADSET, "AA", BtKind.HEADPHONES))))
   }
 
   @Test fun unconfirmedBtGuessedHeadphonesIsUnconfirmed() {
-    val a2dp = listOf(AudioDeviceInfo.TYPE_BLUETOOTH_A2DP)
-    assertEquals(Route.BT_HEADPHONES_UNCONFIRMED, routeFor(a2dp, "AA", null, guessedHeadphones = true))
-    assertEquals(Route.BT_UNKNOWN, routeFor(a2dp, "AA", null, guessedHeadphones = false))
+    assertEquals(Route.BT_HEADPHONES_UNCONFIRMED, routeFor(listOf(d(AudioDeviceInfo.TYPE_BLUETOOTH_A2DP, "AA", null, true))))
+    assertEquals(Route.BT_UNKNOWN, routeFor(listOf(d(AudioDeviceInfo.TYPE_BLUETOOTH_A2DP, "AA", null, false))))
     // No address (permission missing): unknown, never headphones.
-    assertEquals(Route.BT_UNKNOWN, routeFor(a2dp, null, null, guessedHeadphones = true))
+    assertEquals(Route.BT_UNKNOWN, routeFor(listOf(d(AudioDeviceInfo.TYPE_BLUETOOTH_A2DP, null, null, true))))
     // A BLE speaker is a Bluetooth route, not the phone's speaker.
-    assertEquals(Route.BT_UNKNOWN, routeFor(listOf(AudioDeviceInfo.TYPE_BLE_SPEAKER), "AA", null))
+    assertEquals(Route.BT_UNKNOWN, routeFor(listOf(d(AudioDeviceInfo.TYPE_BLE_SPEAKER, "AA"))))
   }
 
   @Test fun safestRouteWinsWhenSeveralBtDevices() {
@@ -76,6 +99,29 @@ class InputsReaderTest {
     assertEquals(Route.BT_UNKNOWN, safestRoute(listOf(Route.BT_UNKNOWN, Route.BT_CAR)))
     assertEquals(Route.BT_HEADPHONES_UNCONFIRMED, safestRoute(listOf(Route.BT_HEADPHONES, Route.BT_HEADPHONES_UNCONFIRMED)))
     assertEquals(Route.BT_HEADPHONES, safestRoute(listOf(Route.BT_HEADPHONES)))
+    assertEquals(Route.BT_CAR, safestRoute(listOf(Route.WIRED, Route.BT_CAR)))
+  }
+
+  @Test fun actualMediaRouteBeatsTheOutputList() {
+    assertEquals(listOf(1), mediaDevices(listOf(1), listOf(1, 2, 3)))
+    assertEquals(listOf(1, 2, 3), mediaDevices(emptyList(), listOf(1, 2, 3)))
+    assertEquals(listOf(1, 2, 3), mediaDevices(null, listOf(1, 2, 3)))
+  }
+
+  @Test fun accelerometerSampleMustBeFresh() {
+    assertFalse(acceptSample(android.hardware.Sensor.TYPE_ACCELEROMETER, eventNs = 99, registeredNs = 100))
+    assertTrue(acceptSample(android.hardware.Sensor.TYPE_ACCELEROMETER, eventNs = 100, registeredNs = 100))
+    // Proximity and light report on change: their cached first value is fine.
+    assertTrue(acceptSample(android.hardware.Sensor.TYPE_PROXIMITY, eventNs = 1, registeredNs = 100))
+    assertTrue(acceptSample(android.hardware.Sensor.TYPE_LIGHT, eventNs = 1, registeredNs = 100))
+  }
+
+  @Test fun appVisibleNeedsResumedFocusedScreenOnUnlocked() {
+    assertTrue(isAppVisible(resumed = true, focused = true, interactive = true, keyguardLocked = false))
+    assertFalse(isAppVisible(resumed = false, focused = true, interactive = true, keyguardLocked = false))
+    assertFalse(isAppVisible(resumed = true, focused = false, interactive = true, keyguardLocked = false))
+    assertFalse(isAppVisible(resumed = true, focused = true, interactive = false, keyguardLocked = false))
+    assertFalse(isAppVisible(resumed = true, focused = true, interactive = true, keyguardLocked = true))
   }
 
   @Test fun homeBssidWinsOverStaleGeofence() {
@@ -91,6 +137,8 @@ class InputsReaderTest {
     assertEquals(false, atHome("11:22:33:44:55:66", home, false, 1 * HOUR))
     assertNull(atHome(null, home, null, 0L))
     assertNull(atHome("aa:bb:cc:dd:ee:ff", null, null, 0L))
+    // No home saved: a leftover geofence verdict means nothing.
+    assertNull(atHome(null, null, true, 1L))
     // A geofence verdict from the future (clock change) isn't trusted.
     assertNull(atHome(null, home, true, -1L))
   }

@@ -24,12 +24,10 @@ class BtWatcher : BroadcastReceiver() {
       else -> return
     }
     val address = safeRead("btAddress", quiet = null) { device.address } ?: return
-    val prefs = Prefs.of(ctx)
-    if (prefs.btKind(address) != null || prefs.btAsked(address)) return
-    prefs.markBtAsked(address)
     val name = safeRead("btName", quiet = null) { device.name }?.takeIf { it.isNotBlank() } ?: "this device"
-    WalkieLog.i("questions", "new Bluetooth audio device $address")
-    Questions.askBtKind(ctx, address, name)
+    if (askBtOnce(Prefs.of(ctx), address) { Questions.askBtKind(ctx, address, name) }) {
+      WalkieLog.i("questions", "new Bluetooth audio device $address")
+    }
   }
 
   @Suppress("DEPRECATION")
