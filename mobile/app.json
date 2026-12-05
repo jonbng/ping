@@ -8,7 +8,8 @@
     "scheme": "ping",
     "userInterfaceStyle": "automatic",
     "ios": {
-      "icon": "./assets/expo.icon"
+      "icon": "./assets/expo.icon",
+      "bundleIdentifier": "com.jonathanbangert.ping"
     },
     "android": {
       "adaptiveIcon": {
@@ -19,7 +20,18 @@
       },
       "predictiveBackGestureEnabled": false,
       "package": "com.jonathanbangert.ping",
-      "googleServicesFile": "../secrets/google-services.json"
+      "googleServicesFile": "../secrets/google-services.json",
+      "permissions": [
+        "android.permission.RECORD_AUDIO",
+        "android.permission.MODIFY_AUDIO_SETTINGS",
+        "android.permission.FOREGROUND_SERVICE",
+        "android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK",
+        "android.permission.CAMERA",
+        "android.permission.READ_EXTERNAL_STORAGE",
+        "android.permission.WRITE_EXTERNAL_STORAGE",
+        "android.permission.READ_MEDIA_VISUAL_USER_SELECTED",
+        "android.permission.READ_MEDIA_IMAGES"
+      ]
     },
     "web": {
       "favicon": "./assets/images/favicon.png"
@@ -59,7 +71,9 @@
         {
           "photosPermission": "Ping shows your latest photos so you can send one to a friend.",
           "isAccessMediaLocationEnabled": false,
-          "granularPermissions": ["photo"]
+          "granularPermissions": [
+            "photo"
+          ]
         }
       ],
       "./plugins/withReleaseSigning"
