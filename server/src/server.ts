@@ -4,9 +4,9 @@ import { timingSafeEqual } from "node:crypto";
 import { createApi } from "./api";
 import { openDb } from "./db";
 import { MessageLog } from "./history";
-import { mkdtempSync } from "node:fs";
+import { appendFileSync, mkdirSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { EventHub, type ServerEvent } from "./events";
 import { UserStore, type User } from "./users";
 import { DeliveryQueue } from "./deliveryQueue";
@@ -30,6 +30,8 @@ export interface RelayOptions {
   router: Waker;
   registry?: Registry;
   metricsFile?: string;
+  /** JSON-lines file for the phones' playback decisions (spec §6.7). Without it, decisions are accepted and dropped. */
+  decisionsFile?: string;
   waitForStartMs?: number;
   /** End a message as truncated when its sender sends nothing for this long (half-open socket). Default 5000. */
   txIdleMs?: number;
@@ -102,7 +104,8 @@ export function startRelay(opts: RelayOptions): Relay {
   // Messages whose delivery failed before the relay knew whether they have any audio. A missed push is only
   // sent once the message turns out to be kept (a zero-frame message is discarded and must never notify).
   const missedCandidates = new Set<string>();
-  const graceTimers = new Set<ReturnType<typeof setTimeout>>();
+  // Pending missed pushes after a no_ack, by msgId, so a late /held can cancel one.
+  const graceTimers = new Map<string, ReturnType<typeof setTimeout>>();
   const missedGraceMs = opts.missedGraceMs ?? 30_000;
   const notifyMissed = (msgId: string) => {
     try {
@@ -129,18 +132,20 @@ export function startRelay(opts: RelayOptions): Relay {
     log,
     endAckFallbackMs: opts.endAckFallbackMs,
     onFinished: (_receiverId, msgId, reason) => {
-      if (reason === "played") return;
+      // Held: the phone posted its own notification, which replaces the missed push (spec §6.4).
+      if (reason === "played" || reason === "held") return;
       if (reason === "no_ack") {
-        // The receiver was connected: give a slow player time to report /played before calling it missed.
+        // The receiver was connected: give a slow player time to report /played or /held before calling it missed.
         const t = setTimeout(() => {
-          graceTimers.delete(t);
+          graceTimers.delete(msgId);
           try {
             considerMissed(msgId);
           } catch (e) {
             log(`[missed] ${msgId} FAILED ${e}`);
           }
         }, missedGraceMs);
-        graceTimers.add(t);
+        clearTimeout(graceTimers.get(msgId));
+        graceTimers.set(msgId, t);
         return;
       }
       considerMissed(msgId);
@@ -225,6 +230,37 @@ export function startRelay(opts: RelayOptions): Relay {
   };
   const str = (v: unknown): v is string => typeof v === "string" && v.length > 0;
 
+  // Spec §6.7: one record per wake, appended as a JSON line for later review and training.
+  const DECISION_MAX_BYTES = 16 * 1024;
+  const decision = async (req: Request, me: User | undefined): Promise<Response> => {
+    if (!me) return jerr(401, "unauthorized");
+    if (Number(req.headers.get("content-length") ?? 0) > DECISION_MAX_BYTES) return jerr(413, "too_large");
+    const raw = await req.arrayBuffer();
+    if (raw.byteLength > DECISION_MAX_BYTES) return jerr(413, "too_large");
+    let b: Record<string, unknown>;
+    try {
+      b = JSON.parse(new TextDecoder().decode(raw));
+    } catch {
+      return jerr(400, "bad_request");
+    }
+    const d = b?.decision;
+    if (!b || !str(b.deviceId) || !str(b.msgId) || typeof d !== "object" || d === null || Array.isArray(d))
+      return jerr(400, "bad_request");
+    if (b.deviceId !== me.id) return jerr(403, "forbidden");
+    if (opts.decisionsFile) {
+      try {
+        mkdirSync(dirname(opts.decisionsFile), { recursive: true });
+        // The device's fields can't overwrite who sent it, which message, or when.
+        const line = { ...(d as Record<string, unknown>), at: new Date().toISOString(), deviceId: b.deviceId, msgId: b.msgId };
+        appendFileSync(opts.decisionsFile, JSON.stringify(line) + "\n");
+      } catch (e) {
+        log(`[decision] ${b.msgId} FAILED ${e}`);
+        return jerr(500, "write_failed");
+      }
+    }
+    return new Response(null, { status: 204 });
+  };
+
   const server = Bun.serve<WsData, never>({
     port: opts.port,
     hostname: opts.hostname,
@@ -268,6 +304,7 @@ export function startRelay(opts: RelayOptions): Relay {
       if (req.method === "GET" && url.pathname === "/metrics/recent")
         return Response.json(metrics.recent(Number(url.searchParams.get("n") ?? 20) || 20));
       if (req.method !== "POST") return jerr(404, "not_found");
+      if (url.pathname === "/metrics/decision") return decision(req, me);
       const b = await body(req);
       switch (url.pathname) {
         case "/register":
@@ -288,6 +325,27 @@ export function startRelay(opts: RelayOptions): Relay {
             if (row) hub.emit(b.deviceId, { type: "heard", msgId: row.id, from: row.from });
           }
           return new Response(null, { status: 204 });
+        case "/held": {
+          if (!me) return unauthorized();
+          if (!str(b.deviceId) || !str(b.msgId)) return jerr(400, "bad_request");
+          if (b.deviceId !== me.id) return jerr(403, "forbidden");
+          const msgId = b.msgId;
+          queue.onHeld(b.deviceId, msgId);
+          const row = messages.get(msgId);
+          // Not the receiver's message, or already heard: a harmless no-op, like a stale /played.
+          if (!row || row.to !== b.deviceId || row.heard) return new Response(null, { status: 204 });
+          // Held after the end-ack fallback already fired: the phone's notification replaces the missed push.
+          const pending = graceTimers.get(msgId);
+          if (pending) {
+            clearTimeout(pending);
+            graceTimers.delete(msgId);
+          }
+          missedCandidates.delete(msgId);
+          const e: ServerEvent = { type: "held", msgId, from: row.from, to: row.to };
+          hub.emit(row.from, e);
+          hub.emit(row.to, e);
+          return new Response(null, { status: 204 });
+        }
         case "/metrics":
           if (!str(b.msgId) || (b.role !== "sender" && b.role !== "receiver") || typeof b.marks !== "object")
             return jerr(400, "bad_request");
@@ -427,7 +485,7 @@ export function startRelay(opts: RelayOptions): Relay {
     transcriptions,
     stop() {
       clearInterval(sweeper);
-      for (const t of graceTimers) clearTimeout(t);
+      for (const t of graceTimers.values()) clearTimeout(t);
       graceTimers.clear();
       server.stop(true);
     },

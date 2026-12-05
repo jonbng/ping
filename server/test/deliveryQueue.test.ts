@@ -158,6 +158,30 @@ describe("DeliveryQueue", () => {
     expect(fin).toEqual(["B:p1:played", "B:u1:undeliverable", "B:c1:connect_timeout", "B:n1:no_ack"]);
   });
 
+  test("held frees the queue and wakes the next message", () => {
+    const fin: string[] = [];
+    const t2 = fakeTimers();
+    const got: string[] = [];
+    const q2 = new DeliveryQueue({
+      deliver: (r, m) => got.push(`${r}:${m}`),
+      setTimer: t2.setTimer,
+      clearTimer: t2.clearTimer,
+      onFinished: (r, m, why) => fin.push(`${r}:${m}:${why}`),
+    });
+    q2.enqueue("B", "h1");
+    q2.enqueue("B", "h2");
+    q2.onRxConnected("B", "h1");
+    q2.onMessageEnded("h1");
+    q2.onHeld("B", "h2"); // not current: ignored
+    expect(got).toEqual(["B:h1"]);
+    q2.onHeld("B", "h1");
+    expect(got).toEqual(["B:h1", "B:h2"]);
+    expect(q2.current("B")).toBe("h2");
+    expect(fin).toEqual(["B:h1:held"]);
+    t2.advance(5_000); // the end-ack fallback of h1 was cancelled
+    expect(fin).toEqual(["B:h1:held"]);
+  });
+
   test("an onFinished that throws does not stall the next queued message", () => {
     const got: string[] = [];
     const logs: string[] = [];
