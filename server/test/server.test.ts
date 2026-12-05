@@ -541,7 +541,9 @@ describe("message history", () => {
 
     // Receiver connects, the message ends, the phone holds it and posts /held (or not).
     const heldFlow = async (id: string, opts: { held?: "before_fallback" | "after_fallback"; playedAfter?: boolean }) => {
-      const b = boot({ endAckFallbackMs: 40, missedGraceMs: 250, log: () => {} }, { via: "control" });
+      // "before_fallback" must not race the end-ack fallback: make it far longer than the test.
+      const endAckFallbackMs = opts.held === "before_fallback" ? 60_000 : 40;
+      const b = boot({ endAckFallbackMs, missedGraceMs: 250, log: () => {} }, { via: "control" });
       const { base, http, A, B, tA, tB } = b;
       const evA = await evsM(base, tA);
       const evB = await evsM(base, tB);
@@ -603,14 +605,96 @@ describe("message history", () => {
       expect(r.evB.filter((e) => e.type === "heard")).toEqual([{ type: "heard", msgId: "hd4", from: r.A }]);
     });
 
-    test("/held from another user is 403; bad body is 400; unknown message is a no-op 204", async () => {
-      const r = await heldFlow("hd5", {});
-      expect((await r.post("/held", r.tA, { deviceId: r.B, msgId: "hd5" })).status).toBe(403);
-      expect((await r.post("/held", r.tB, { deviceId: r.B })).status).toBe(400);
-      expect((await r.post("/held", r.tB, { deviceId: r.B, msgId: "nope" })).status).toBe(204);
-      // The sender can't hold its own message: no-op, no event, still unheard.
-      expect((await r.post("/held", r.tA, { deviceId: r.A, msgId: "hd5" })).status).toBe(204);
+    const postAs = (http: string, token: string | undefined, path: string, body: unknown) =>
+      fetch(`${http}${path}`, {
+        method: "POST",
+        headers: {
+          "x-talkie-secret": SECRET,
+          "content-type": "application/json",
+          ...(token ? { authorization: `Bearer ${token}` } : {}),
+        },
+        body: JSON.stringify(body),
+      });
+
+    test("/held auth and validation: 401, 403, 400; unknown and the sender's own message are no-ops", async () => {
+      const { base, http, A, B, tA, tB } = boot({ endAckFallbackMs: 60_000, log: () => {} }, { via: "control" });
+      const evA = await evsM(base, tA);
+      const evB = await evsM(base, tB);
+      const tx = await open(`${base}/tx?deviceId=${A}&token=${tA}&secret=${SECRET}`);
+      tx.send(start("hd5", A, B));
+      tx.send(frame(0));
+      const rx = await open(`${base}/rx/hd5?deviceId=${B}&token=${tB}&secret=${SECRET}`);
+      collect(rx);
+      tx.send(JSON.stringify({ type: "end" }));
+      await Bun.sleep(50);
+      expect((await postAs(http, undefined, "/held", { deviceId: B, msgId: "hd5" })).status).toBe(401);
+      expect((await postAs(http, tA, "/held", { deviceId: B, msgId: "hd5" })).status).toBe(403);
+      expect((await postAs(http, tB, "/held", { deviceId: B })).status).toBe(400);
+      expect((await postAs(http, tB, "/held", { deviceId: B, msgId: "nope" })).status).toBe(204);
+      expect((await postAs(http, tA, "/held", { deviceId: A, msgId: "hd5" })).status).toBe(204);
+      await Bun.sleep(50);
+      expect(relay!.queue.current(B)).toBe("hd5");
       expect(relay!.messages.get("hd5")?.heard).toBe(false);
+      expect([...evA.got, ...evB.got].filter((e) => e.type === "held")).toEqual([]);
+      tx.close();
+      evA.ws.close();
+      evB.ws.close();
+    });
+
+    test("/held wakes the next queued message; a repeated /held emits once", async () => {
+      const { base, http, wakes, A, B, tA, tB } = boot({ endAckFallbackMs: 60_000, log: () => {} }, { via: "control" });
+      const evB = await evsM(base, tB);
+      const tx1 = await open(`${base}/tx?deviceId=${A}&token=${tA}&secret=${SECRET}`);
+      tx1.send(start("hq1", A, B));
+      tx1.send(frame(0));
+      const rx = await open(`${base}/rx/hq1?deviceId=${B}&token=${tB}&secret=${SECRET}`);
+      collect(rx);
+      tx1.send(JSON.stringify({ type: "end" }));
+      const tx2 = await open(`${base}/tx?deviceId=${A}&token=${tA}&secret=${SECRET}`);
+      tx2.send(start("hq2", A, B));
+      tx2.send(frame(0));
+      tx2.send(JSON.stringify({ type: "end" }));
+      await Bun.sleep(80);
+      expect(wakes).toEqual([`${B}:hq1`]);
+      expect((await postAs(http, tB, "/held", { deviceId: B, msgId: "hq1" })).status).toBe(204);
+      await Bun.sleep(30);
+      expect(wakes).toEqual([`${B}:hq1`, `${B}:hq2`]);
+      expect(relay!.queue.current(B)).toBe("hq2");
+      expect((await postAs(http, tB, "/held", { deviceId: B, msgId: "hq1" })).status).toBe(204);
+      await Bun.sleep(30);
+      expect(evB.got.filter((e) => e.type === "held").map((e) => e.msgId)).toEqual(["hq1"]);
+      tx1.close();
+      tx2.close();
+      evB.ws.close();
+    });
+
+    test("/held for a message still queued behind another: no event, its missed push still goes out", async () => {
+      const { base, http, missed, A, B, tA, tB } = boot({ endAckFallbackMs: 40, missedGraceMs: 150, log: () => {} }, { via: "control" });
+      const evB = await evsM(base, tB);
+      const tx1 = await open(`${base}/tx?deviceId=${A}&token=${tA}&secret=${SECRET}`);
+      tx1.send(start("qq1", A, B));
+      tx1.send(frame(0));
+      const rx1 = await open(`${base}/rx/qq1?deviceId=${B}&token=${tB}&secret=${SECRET}`);
+      collect(rx1);
+      const tx2 = await open(`${base}/tx?deviceId=${A}&token=${tA}&secret=${SECRET}`);
+      tx2.send(start("qq2", A, B));
+      tx2.send(frame(0));
+      tx2.send(JSON.stringify({ type: "end" }));
+      await Bun.sleep(30);
+      expect(relay!.queue.pending(B)).toEqual(["qq2"]);
+      expect((await postAs(http, tB, "/held", { deviceId: B, msgId: "qq2" })).status).toBe(204);
+      expect(relay!.queue.pending(B)).toEqual(["qq2"]);
+      tx1.send(JSON.stringify({ type: "end" })); // qq1 → no_ack after 40 ms, then qq2 is delivered
+      await Bun.sleep(100);
+      expect(relay!.queue.current(B)).toBe("qq2");
+      const rx2 = await open(`${base}/rx/qq2?deviceId=${B}&token=${tB}&secret=${SECRET}`);
+      collect(rx2);
+      await Bun.sleep(400); // qq2: fallback 40 + grace 150
+      expect(missed.map((m) => m.count)).toEqual([2, 2]);
+      expect(evB.got.filter((e) => e.type === "held")).toEqual([]);
+      tx1.close();
+      tx2.close();
+      evB.ws.close();
     });
 
     test("a discarded (zero-frame) message never triggers a missed push", async () => {
@@ -647,7 +731,7 @@ describe("decision log", () => {
 
   test("/metrics/decision validates auth, owner, body shape and size", async () => {
     const file = `${mkdtempSync(`${tmpdir()}/talkie-dec-`)}/decisions.jsonl`;
-    const { http, A, B, tA, tB } = boot({ decisionsFile: file, log: () => {} });
+    const { http, B, tA, tB } = boot({ decisionsFile: file, log: () => {} });
     const ok = (deviceId: string) => JSON.stringify({ deviceId, msgId: "d", decision: { level: "LOUD" } });
     const noBearer = await fetch(`${http}/metrics/decision`, { method: "POST", headers: { "x-talkie-secret": SECRET }, body: ok(B) });
     expect(noBearer.status).toBe(401);
@@ -660,6 +744,34 @@ describe("decision log", () => {
     const big = JSON.stringify({ deviceId: B, msgId: "d", decision: { pad: "x".repeat(17_000) } });
     expect((await post(http, tB, big)).status).toBe(413);
     expect(existsSync(file)).toBe(false);
-    expect(A).not.toBe(B);
+  });
+
+  test("/metrics/decision refuses a chunked body over 16 KiB (no Content-Length)", async () => {
+    const file = `${mkdtempSync(`${tmpdir()}/talkie-dec-`)}/decisions.jsonl`;
+    const { http, B, tB } = boot({ decisionsFile: file, log: () => {} });
+    const enc = new TextEncoder();
+    const chunk = enc.encode("x".repeat(1024));
+    let sent = 0;
+    const stream = new ReadableStream<Uint8Array>({
+      pull(c) {
+        if (sent === 0) c.enqueue(enc.encode(`{"deviceId":"${B}","msgId":"d","decision":{"pad":"`));
+        if (sent >= 20) {
+          c.enqueue(enc.encode(`"}}`));
+          c.close();
+          return;
+        }
+        sent++;
+        c.enqueue(chunk);
+      },
+    });
+    const r = await fetch(`${http}/metrics/decision`, {
+      method: "POST",
+      headers: { "x-talkie-secret": SECRET, authorization: `Bearer ${tB}`, "content-type": "application/json" },
+      body: stream,
+      // @ts-expect-error Bun/undici streaming request option
+      duplex: "half",
+    });
+    expect(r.status).toBe(413);
+    expect(existsSync(file)).toBe(false);
   });
 });
