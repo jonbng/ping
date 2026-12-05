@@ -16,6 +16,7 @@ class Player(
   private val onFirstAudio: (seq: Long) -> Unit,
   private val onDrained: () -> Unit,
   private val onError: (String) -> Unit = {},
+  private val onFrameWritten: (ByteArray) -> Unit = {},
 ) {
   @Volatile private var running = false
   /** Total time played faster than 1.0x (receiver mark catchUpMs). */
@@ -102,6 +103,7 @@ class Player(
       if (first) { first = false; onFirstAudio(f.seq) }
       track.write(f.payload, 0, f.payload.size)
       onWritten(f.payload.size)
+      try { onFrameWritten(f.payload) } catch (_: Exception) {}
       if (catchUpEnabled) {
         val want = catchUp.speedFor(buffer.queuedMs())
         if (want != speed) {

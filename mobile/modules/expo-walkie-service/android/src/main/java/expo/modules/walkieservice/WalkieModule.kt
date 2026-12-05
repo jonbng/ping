@@ -31,6 +31,7 @@ class WalkieModule : Module() {
       "onIncomingTransmission",
       "onTransmissionEnded",
       "onLatencyMarks",
+      "onLevel",
       "onError",
     )
 
