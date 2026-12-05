@@ -8,7 +8,9 @@
 // (default deepseek-ai/DeepSeek-V4.1-Flash-1017).
 import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
+import { ElevenLabsPhraseTranslator } from "./liveTranslation";
 import { createElevenLabs } from "./elevenlabs";
+import { ApnsSender } from "./push/apns";
 import { FcmSender, parseServiceAccount } from "./push/fcm";
 import { PushRouter } from "./push/router";
 import { BunRegistry } from "./registry.bun";
@@ -42,6 +44,14 @@ if (existsSync(saPath)) {
   console.warn(`[fcm] DISABLED: no service account at ${saPath}. Only warm-mode (control socket) wakes will work.`);
 }
 
+// Keep the .p8 signing key on the server, outside the app and source tree.
+const apnsKeyPath = process.env.APNS_KEY_PATH;
+const apns = apnsKeyPath && process.env.APNS_KEY_ID && process.env.APNS_TEAM_ID
+  ? new ApnsSender({ privateKey: readFileSync(apnsKeyPath, "utf8"), keyId: process.env.APNS_KEY_ID,
+      teamId: process.env.APNS_TEAM_ID, bundleId: process.env.APNS_BUNDLE_ID ?? "dk.johannes.ping.ios" })
+  : undefined;
+if (!apns) console.warn("[apns] DISABLED: set APNS_KEY_PATH, APNS_KEY_ID, APNS_TEAM_ID for iOS background voice");
+
 const openAiKey = process.env.OPENAI_API_KEY;
 const elevenLabsKey = process.env.ELEVENLABS_API_KEY;
 const languages = (process.env.TRANSCRIBE_LANGUAGES ?? "da,en").split(",").map((l) => l.trim()).filter(Boolean);
@@ -64,8 +74,9 @@ const relay = await startRelay({
   hostname: process.env.HOST,
   secret,
   registry,
-  router: new PushRouter({ registry, fcm, relayUrl }),
+  router: new PushRouter({ registry, fcm, apns, relayUrl }),
   translations,
+  voiceTranslator: elevenLabsKey && deepInfraKey ? new ElevenLabsPhraseTranslator(elevenLabsKey, deepInfraKey, process.env.ELEVENLABS_TRANSLATION_VOICE_ID, process.env.DEEPINFRA_TRANSLATION_MODEL) : undefined,
   metricsFile: `${dataDir}/metrics.jsonl`,
   decisionsFile: `${dataDir}/decisions.jsonl`,
   dbPath: `${dataDir}/ping.sqlite`,

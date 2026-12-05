@@ -25,6 +25,7 @@ import { BunLiveLog } from "./liveLog.bun";
 import { Presence, type ControlSink } from "./presence";
 import { StreamNumbers } from "./streams";
 import type { LiveTranscript, StreamingTranscriber } from "./realtime";
+import { LiveVoiceTranslation, type VoiceTranslator } from "./liveTranslation";
 import type { Summarizer } from "./summarize";
 
 export interface Waker {
@@ -34,6 +35,7 @@ export interface Waker {
 }
 
 export interface RelayOptions {
+  voiceTranslator?: VoiceTranslator;
   port: number;
   hostname?: string;
   secret: string;
@@ -104,6 +106,7 @@ type WsData =
       to?: string;
       /** Live audio goes to the receiver over its /ctl under this stream number, when it can take it. */
       streamNo?: number;
+      translated?: boolean;
       /** Frames forwarded so far this message (samples the steady-delay mark mid-stream). */
       framesIn?: number;
       /** Frames stashed while a "start" is still in flight (its friendship check / speech context
@@ -139,7 +142,18 @@ export async function startRelay(opts: RelayOptions): Promise<Relay> {
       headers: { "content-type": init.contentType, ...(init.cacheControl ? { "cache-control": init.cacheControl } : {}) },
     });
   };
+  const voicePreferences = (id: string) => db.query("SELECT enabled, language FROM voice_translation_settings WHERE user_id=?").get(id) as { enabled: number; language: string } | null;
+  const voiceStreams = new Map<string, { session: LiveVoiceTranslation; end(): void }>();
   const api = createApi({
+    voiceTranslation: {
+      available: !!opts.voiceTranslator && !!opts.streamingTranscriber,
+      set: async (id, enabled, language) => {
+        db.query("INSERT INTO voice_translation_settings VALUES (?, ?, ?) ON CONFLICT(user_id) DO UPDATE SET enabled=excluded.enabled, language=excluded.language").run(id, enabled ? 1 : 0, language);
+        if (!enabled) for (const [msgId, voice] of voiceStreams) {
+          if (store.get(msgId)?.to === id) { voice.session.abort(); voice.end(); }
+        }
+      },
+    },
     users,
     hub,
     messages,
@@ -289,6 +303,8 @@ export async function startRelay(opts: RelayOptions): Promise<Relay> {
       .finish()
       .then(
         async (streamed) => {
+          const voice = voiceStreams.get(id);
+          if (voice) void voice.session.finish(streamed).finally(() => voice.end());
           const final = await finalPass(id, job).catch((err) => {
             log(`[transcribe] ${id} final pass FAILED ${err}; keeping the streamed text`);
             return undefined;
@@ -296,6 +312,7 @@ export async function startRelay(opts: RelayOptions): Promise<Relay> {
           job.save(id, "done", final || streamed);
         },
         (err) => {
+          voiceStreams.get(id)?.end();
           log(`[stream] ${id} FAILED ${err}; transcribing the saved audio instead`);
           job.queue().enqueue(id);
         },
@@ -440,6 +457,7 @@ export async function startRelay(opts: RelayOptions): Promise<Relay> {
   /** Streams the text-so-far to both people: a message's bubble, or an utterance line in the open stretch. */
   const openStream = (msgId: string, from: string, to: string, stretchId: string | undefined, ctx: SpeechContext): LiveTranscript =>
     opts.streamingTranscriber!.open((text) => {
+      voiceStreams.get(msgId)?.session.text(text);
       const startedAt = store.get(msgId)?.startedAt ?? Date.now();
       const e: ServerEvent = stretchId
         ? { type: "utterance", stretchId, utterance: { id: msgId, speaker: from, startedAt, endedAt: Date.now(), text, status: "pending" } }
@@ -461,7 +479,7 @@ export async function startRelay(opts: RelayOptions): Promise<Relay> {
     }
     // Streaming over the receiver's /ctl: forward as it arrives, so the receiver plays it live without
     // opening a socket (the store still buffers everything for fallback and history).
-    if (d.live && d.streamNo !== undefined) {
+    if (d.live && d.streamNo !== undefined && !d.translated) {
       if (!presence.sendBytes(d.to!, encodeStreamFrame(d.streamNo, bytes))) fallBackToCold(d);
       else {
         d.framesIn = (d.framesIn ?? 0) + 1;
@@ -485,7 +503,7 @@ export async function startRelay(opts: RelayOptions): Promise<Relay> {
     // end work, right after the last forwarded frame, so the receiver can finish playback promptly.
     const streamNo = data.streamNo;
     data.streamNo = undefined;
-    if (streamNo !== undefined && data.live) presence.send(data.to!, { type: "streamEnd", stream: streamNo, msgId, truncated });
+    if (streamNo !== undefined && data.live && !data.translated) presence.send(data.to!, { type: "streamEnd", stream: streamNo, msgId, truncated });
     store.end(msgId, truncated);
     queue.onMessageEnded(msgId);
     if (!data.stretchId) queue.setTransmitting(data.deviceId, false);
@@ -548,6 +566,8 @@ export async function startRelay(opts: RelayOptions): Promise<Relay> {
     const m = d.msgId ? store.get(d.msgId) : undefined;
     if (!m || !d.live) return;
     liveInFlight.delete(m.msgId);
+    voiceStreams.get(m.msgId)?.session.abort();
+    voiceStreams.get(m.msgId)?.end();
     d.live = false;
     // Its frames stopped going over the receiver's /ctl; the cold path replays them from frame 0 over /rx.
     d.streamNo = undefined;
@@ -698,8 +718,17 @@ export async function startRelay(opts: RelayOptions): Promise<Relay> {
           if (!str(b.deviceId) || !str(b.token) || (b.platform !== "android" && b.platform !== "ios"))
             return jerr(400, "bad_request");
           if (b.deviceId !== me.id) return jerr(403, "forbidden");
-          await registry.upsert({ deviceId: b.deviceId, platform: b.platform, token: b.token });
+          if (b.platform === "ios" && (!/^[a-f0-9]{2,512}$/i.test(b.token) || b.token.length % 2 !== 0 ||
+              (b.environment !== "development" && b.environment !== "production"))) return jerr(400, "bad_request");
+          await registry.upsert({ deviceId: b.deviceId, platform: b.platform, token: b.token,
+            ...(b.platform === "ios" ? { environment: b.environment as "development" | "production" } : {}) });
           log(`[register] ${b.deviceId} (${b.platform})`);
+          return new Response(null, { status: 204 });
+        case "/unregister":
+          if (!me) return unauthorized();
+          if (!str(b.deviceId) || !str(b.token)) return jerr(400, "bad_request");
+          if (b.deviceId !== me.id) return jerr(403, "forbidden");
+          await registry.remove(me.id, b.token);
           return new Response(null, { status: 204 });
         case "/played":
           if (!me) return unauthorized();
@@ -773,20 +802,37 @@ export async function startRelay(opts: RelayOptions): Promise<Relay> {
           };
           log(`[ctl] ${d.deviceId} attached`);
         } else if (d.kind === "rx") {
+          let translated: LiveVoiceTranslation | undefined;
+          let transcript: LiveTranscript | undefined;
+          const preference = voicePreferences(d.deviceId);
+          const startTranslation = () => {
+            if (!preference?.enabled || !opts.voiceTranslator || !opts.streamingTranscriber) return;
+            translated = new LiveVoiceTranslation(opts.voiceTranslator, preference.language, (frame) => {
+              if (d.closed) return false;
+              ws.send(frame);
+              return true;
+            }, () => { sendJson(ws, { type: "error", code: "translation_failed" }); ws.close(1011); },
+              () => !d.closed && !!voicePreferences(d.deviceId)?.enabled && voicePreferences(d.deviceId)?.language === preference.language);
+            transcript = opts.streamingTranscriber.open((text) => translated?.text(text));
+          };
           store
             .subscribe(
               d.msgId,
               {
-                onFrame: (f) => ws.send(f),
+                onFrame: (f) => transcript ? transcript.push(decodeFrame(f).payload) : ws.send(f),
                 onEnd: (truncated) => {
-                  sendJson(ws, { type: "end", truncated });
-                  ws.close(1000);
+                  const end = () => { if (!d.closed) { sendJson(ws, { type: "end", truncated }); ws.close(1000); } };
+                  if (transcript && translated) {
+                    const voice = translated;
+                    void transcript.finish().then((text) => voice.finish(text)).then(end, () => { voice.abort(); ws.close(1011); });
+                  } else end();
                 },
               },
               // Only the sender or recipient may listen. Checked once the message exists (rx may connect first).
               (m) => {
                 if (m.from !== d.deviceId && m.to !== d.deviceId) return false;
                 if (m.to === d.deviceId) {
+                  startTranslation();
                   metrics.server(d.msgId, { rxAccepted: Date.now() });
                   queue.onRxConnected(d.deviceId, d.msgId);
                 }
@@ -795,8 +841,8 @@ export async function startRelay(opts: RelayOptions): Promise<Relay> {
             )
             .then((off) => {
               // The socket may have closed while we waited for "start": don't leave a subscriber behind.
-              if (d.closed) off();
-              else d.unsubscribe = off;
+              if (d.closed) { transcript?.abort(); translated?.abort(); off(); }
+              else d.unsubscribe = () => { transcript?.abort(); translated?.abort(); off(); };
             })
             .catch((e) => {
               if (e instanceof ForbiddenError) {
@@ -894,6 +940,7 @@ export async function startRelay(opts: RelayOptions): Promise<Relay> {
               d.stash = undefined;
               return sendJson(ws, { type: "error", code: "bad_request", message: String(e) });
             }
+            d.translated = false;
             d.msgId = c.msgId;
             d.to = c.to;
             armTxIdle(d);
@@ -912,6 +959,32 @@ export async function startRelay(opts: RelayOptions): Promise<Relay> {
             // The message ended while the awaits were in flight (a fast press → release): endTx already
             // ingested the stash and finished it. Nothing more to set up here.
             if (d.ended) return;
+            d.streamNo = d.live && presence.canStream(c.to) ? streams.next(c.to) : undefined;
+            const preference = voicePreferences(c.to);
+            if (preference?.enabled && d.live && d.streamNo !== undefined && opts.voiceTranslator && opts.streamingTranscriber) {
+              const streamNo = d.streamNo;
+              let started = false;
+              let closed = false;
+              const end = () => {
+                if (closed) return;
+                closed = true;
+                if (started) presence.send(c.to, { type: "streamEnd", stream: streamNo, msgId: c.msgId });
+                voiceStreams.delete(c.msgId);
+              };
+              const session = new LiveVoiceTranslation(opts.voiceTranslator, preference.language, (frame) => {
+                if (closed || !presence.canStream(c.to)) return false;
+                if (!started) {
+                  started = true;
+                  presence.send(c.to, { type: "incoming", msgId: c.msgId, from: c.from, senderName: sender?.name ?? c.senderName ?? c.from, serverSentAt: Date.now(), live: true, stream: streamNo });
+                }
+                return presence.sendBytes(c.to, encodeStreamFrame(streamNo, frame));
+              }, () => {
+                presence.send(c.to, { type: "error", code: "translation_failed", message: "Couldn't translate this voice" });
+                end();
+              }, () => !!voicePreferences(c.to)?.enabled && voicePreferences(c.to)?.language === preference.language && presence.canStream(c.to));
+              d.translated = true;
+              voiceStreams.set(c.msgId, { session, end });
+            }
             if (opts.streamingTranscriber && c.codec === "pcm16/16000") d.stream = openStream(c.msgId, c.from, c.to, d.stretchId, ctx!);
             // Whatever arrived during the awaits goes in now, in seq order.
             const stash = d.stash;
@@ -931,8 +1004,7 @@ export async function startRelay(opts: RelayOptions): Promise<Relay> {
               // The receiver takes live audio over this same socket (here {streams:true}): no /rx connection
               // per utterance, so the first word isn't delayed by a TLS handshake plus a replay from frame 0.
               // Without it, the receiver replays over /rx, as before.
-              d.streamNo = presence.canStream(c.to) ? streams.next(c.to) : undefined;
-              const sent = presence.send(c.to, {
+              const sent = d.translated || presence.send(c.to, {
                 type: "incoming",
                 msgId: c.msgId,
                 from: c.from,
@@ -996,6 +1068,7 @@ export async function startRelay(opts: RelayOptions): Promise<Relay> {
       while (finishing.size) await Promise.all([...finishing]);
     },
     stop() {
+      for (const voice of voiceStreams.values()) { voice.session.abort(); voice.end(); }
       live.stop();
       clearInterval(sweeper);
       for (const t of graceTimers.values()) clearTimeout(t);

@@ -409,3 +409,52 @@ describe("live audio over /ctl (streams)", () => {
     expect(e.breakdown.steadyTotal).toBeUndefined(); // no sender marks came with it
   });
 });
+
+test("enabled Danish voice translation replaces live PCM and survives the end of the sender's phrase", async () => {
+  let onText!: (text: string) => void;
+  let finishSpeech!: (pcm: Uint8Array) => void;
+  const p = await boot({
+    streamingTranscriber: { open: (fn) => { onText = fn; return { push: () => {}, finish: async () => "Hello world.", abort: () => {} }; } },
+    voiceTranslator: { speak: async (_text, language) => { expect(language).toBe("da"); return new Promise((resolve) => { finishSpeech = resolve; }); } },
+  });
+  const preference = await fetch(`${p.http}/me/translation`, { method: "PUT", headers: { "x-ping-secret": SECRET, authorization: `Bearer ${p.tB}`, "content-type": "application/json" }, body: JSON.stringify({ enabled: true, language: "da" }) });
+  expect(preference.status).toBe(204);
+  const a = await here(p.ws, p.qA);
+  const b = await openCtl(`${p.ws}/ctl?${p.qB}`);
+  b.ws.send(JSON.stringify({ type: "here", on: true, streams: true }));
+  await tick();
+  const tx = await open(`${p.ws}/tx?${p.qA}`);
+  send(tx, start("translated-live", p.A, p.B));
+  await tick();
+  tx.ws.send(frame(0));
+  onText("Hello world.");
+  await tick();
+  expect(b.streams).toEqual([]);
+  expect(b.texts.some((t) => t.type === "incoming")).toBe(false);
+  send(tx, { type: "end" });
+  await tick();
+  finishSpeech(new Uint8Array(1280));
+  await tick();
+  expect(b.streams.map((f) => f.seq)).toEqual([0, 1]);
+  expect(b.texts.filter((t) => t.type === "incoming").length).toBe(1);
+  expect(b.texts.filter((t) => t.type === "streamEnd").length).toBe(1);
+});
+
+test("enabled translation also replaces automatic /rx voice playback", async () => {
+  const p = await boot({
+    streamingTranscriber: { open: () => ({ push: () => {}, finish: async () => "Hello world.", abort: () => {} }) },
+    voiceTranslator: { speak: async (_text, language) => { expect(language).toBe("da"); return new Uint8Array(1280); } },
+  });
+  await fetch(`${p.http}/me/translation`, { method: "PUT", headers: { "x-ping-secret": SECRET, authorization: `Bearer ${p.tB}`, "content-type": "application/json" }, body: JSON.stringify({ enabled: true, language: "da" }) });
+  const tx = await open(`${p.ws}/tx?${p.qA}`);
+  send(tx, start("translated-rx", p.A, p.B));
+  await tick();
+  const rx = await open(`${p.ws}/rx/translated-rx?${p.qB}`);
+  tx.ws.send(frame(0));
+  await tick();
+  expect(rx.frames).toEqual([]);
+  send(tx, { type: "end" });
+  await tick();
+  expect(rx.frames).toEqual([0, 1]);
+  expect(rx.texts.some((t) => t.type === "end")).toBe(true);
+});

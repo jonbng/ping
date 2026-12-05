@@ -5,11 +5,12 @@ export interface Registration {
   deviceId: string;
   platform: "android" | "ios";
   token: string;
+  environment?: "development" | "production";
   updatedAt: number;
 }
 
 export interface Registry {
   upsert(r: Omit<Registration, "updatedAt">): Promise<void>;
-  remove(deviceId: string): Promise<void>;
+  remove(deviceId: string, token?: string): Promise<void>;
   get(deviceId: string): Promise<Registration | undefined>;
 }

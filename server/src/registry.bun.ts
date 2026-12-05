@@ -24,7 +24,8 @@ export class BunRegistry implements Registry {
     writeFileSync(this.file, JSON.stringify([...this.regs.values()], null, 2));
   }
 
-  async remove(deviceId: string): Promise<void> {
+  async remove(deviceId: string, token?: string): Promise<void> {
+    if (token !== undefined && this.regs.get(deviceId)?.token !== token) return;
     if (this.regs.delete(deviceId)) this.persist();
   }
 

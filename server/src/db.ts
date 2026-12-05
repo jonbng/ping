@@ -66,6 +66,9 @@ export function openDb(path: string): Database {
       status TEXT NOT NULL
     );
     CREATE INDEX IF NOT EXISTS live_utterances_stretch ON live_utterances(stretch_id, started_at);
+    CREATE TABLE IF NOT EXISTS voice_translation_settings (
+      user_id TEXT PRIMARY KEY, enabled INTEGER NOT NULL DEFAULT 0, language TEXT NOT NULL
+    );
     CREATE TABLE IF NOT EXISTS translations (
       message_id TEXT NOT NULL,
       language TEXT NOT NULL,

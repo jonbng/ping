@@ -30,6 +30,10 @@ export type AssetLoader = (
 ) => Promise<Response | null>;
 
 export interface ApiDeps {
+  voiceTranslation?: {
+    available: boolean;
+    set(userId: string, enabled: boolean, language: string): Promise<void>;
+  };
   users: UserStore;
   hub: EventSink;
   messages?: MessageLog;
@@ -84,6 +88,15 @@ export function createApi(deps: ApiDeps): (req: Request, url: URL, me: User | un
         return undefined;
       }
     };
+
+    if (route === "PUT /me/translation") {
+      if (!me) return err(401, "unauthorized");
+      const p = await json() as { enabled?: unknown; language?: unknown } | undefined;
+      if (!p || typeof p.enabled !== "boolean" || !["en", "da", "de", "es", "fr", "sv", "no", "it", "pt", "nl"].includes(p.language as string)) return err(400, "bad_request");
+      if (!deps.voiceTranslation?.available) return err(503, "voice_translation_unavailable");
+      await deps.voiceTranslation.set(me.id, p.enabled, p.language as string);
+      return new Response(null, { status: 204 });
+    }
 
     /**
      * GET/POST /messages/:id/translation?language=<code> (the translation feature): the recipient

@@ -163,12 +163,26 @@ Worker secrets, set from `server/workers` with `npx wrangler secret put <NAME>`:
 
 Both apps use `mobile/src/space/MeCard.tsx`. Open your own profile → **translation**,
 choose your native language, and enable **translate messages** (off by default).
-Received messages are dubbed when replayed; live audio and your own recordings stay
-in the original language. Dubbing can take a few minutes. Turning it off prevents
-future submissions; it cannot cancel a project already submitted to ElevenLabs.
+Incoming voice is translated phrase by phrase on the Bun relay, including live calls
+and automatic message playback. Scribe transcribes speech, DeepInfra translates it,
+and ElevenLabs Flash speaks it at 16 kHz. This works through the normal Creator APIs,
+with a delay while each phrase is processed and a synthetic voice. Recorded replays
+use ElevenLabs dubbing, which can take minutes. Your own recordings stay in the
+original language. Turning it off stops future phrase generation; it cannot cancel
+a dubbing project already submitted to ElevenLabs.
 
-The relay reads `ELEVENLABS_API_KEY` as a Worker secret (`wrangler secret put ELEVENLABS_API_KEY`
-from `server/workers`). Enable Dubbing access on the key. Jobs are deduplicated
-per message and language. The authenticated status response returns a temporary
-signed audio URL; playback sends no Ping credentials to that URL. The app bundle and
-the Worker must both be updated to use this feature.
+The Bun relay reads `ELEVENLABS_API_KEY` from its server environment. The Cloudflare
+relay uses the same name as a Worker secret (`wrangler secret put ELEVENLABS_API_KEY`
+from `server/workers`). Enable Dubbing access on the key. Both backends deduplicate
+jobs per message/language. The authenticated status response returns a temporary
+signed audio URL; playback sends no Ping credentials to that URL. App bundles and
+the backend must both be updated to use this feature.
+
+Spoken translation additionally requires `DEEPINFRA_API_KEY` and an ElevenLabs key
+with Speech to Text and Text to Speech permissions. `ELEVENLABS_TRANSLATION_VOICE_ID`
+optionally selects the output voice (default George); `DEEPINFRA_TRANSLATION_MODEL`
+optionally selects the text translation model. Settings are persisted on the Bun
+relay through authenticated `PUT /me/translation`, so the switch controls incoming
+voice rather than just local replay. A missing voice backend returns 503 and the app
+keeps the previous setting. The Workers backend supports recorded dubbing and live audio; spoken translation
+runs on the Bun relay.

@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { Alert, Modal, ScrollView, Switch, Text, View } from "react-native";
 import { Tap } from "../space/controls";
 import { type } from "../space/ui";
+import { api } from "../state/session";
 import { LANGUAGES, useTranslation } from "./preferences";
 
 export function TranslationSettings() {
@@ -11,7 +12,7 @@ export function TranslationSettings() {
   const load = p.load;
   useEffect(() => { void load(); }, [load]);
   const save = (language: string | null, enabled: boolean) => {
-    void p.save({ language, enabled }).catch(() => Alert.alert("Couldn't save translation settings", "Please try again."));
+    void p.save({ language, enabled }, () => api.setVoiceTranslation({ language: language!, enabled })).catch(() => Alert.alert("Couldn't save translation settings", "The relay may need the voice translation update or API configuration. Your setting was not changed."));
   };
   return <>
     <Tap accessibilityRole="button" accessibilityLabel={`Translation settings: ${p.enabled ? "on" : "off"}`} onPress={() => setOpen(true)} style={{ padding: 14 }}>
@@ -35,7 +36,7 @@ export function TranslationSettings() {
         <Text style={type.small}>{l.name}</Text>
       </Tap>)}
     </View>}
-    <Text style={type.small}>Translate received messages when you replay them. Audio is sent to ElevenLabs and may take a few minutes. Live messages play in their original language.</Text>
+    <Text style={type.small}>Translate incoming voice into your language, including conversations while both apps are open. Speech is transcribed, translated by DeepInfra, then spoken by ElevenLabs with a short delay. Recorded replays use ElevenLabs dubbing.</Text>
       <Tap accessibilityRole="button" accessibilityLabel="Close translation settings" onPress={() => setOpen(false)} style={{ paddingVertical: 12 }}>
         <Text style={type.body}>done</Text>
       </Tap>

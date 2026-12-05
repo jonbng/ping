@@ -10,6 +10,8 @@
 import { AppState, type NativeEventSubscription } from "react-native";
 import * as Walkie from "../../modules/expo-walkie-service/src";
 import { createApi, type ServerEvent } from "../api/client";
+import { useTranslation } from "../translation/preferences";
+import { showStatus } from "../space/StatusPill";
 import { connectEvents } from "../api/events";
 import { httpBase, RELAY_URL, SECRET } from "../config";
 import { clearPendingFocus } from "./deeplink";
@@ -49,6 +51,12 @@ export function resetToOnboarding(): void {
 
 function open(t: string) {
   if (closeEvents) return;
+  void useTranslation.getState().load().then(async () => {
+    const p = useTranslation.getState();
+    if (p.language) await api.setVoiceTranslation({ enabled: p.enabled, language: p.language });
+  }).catch(() => {
+    if (useTranslation.getState().enabled) showStatus("voice translation needs a relay update");
+  });
   closeEvents = connectEvents({
     url: RELAY_URL,
     secret: SECRET,

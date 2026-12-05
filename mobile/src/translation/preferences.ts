@@ -10,7 +10,7 @@ export const LANGUAGES = [
 ] as const;
 const KEY = "ping.translation.v1";
 type Preferences = { enabled: boolean; language: string | null };
-type State = Preferences & { ready: boolean; saving: boolean; load(): Promise<void>; save(p: Preferences): Promise<void> };
+type State = Preferences & { ready: boolean; saving: boolean; load(): Promise<void>; save(p: Preferences, sync?: () => Promise<void>): Promise<void> };
 let loading: Promise<void> | undefined;
 export const useTranslation = create<State>((set, get) => ({
   enabled: false, language: null, ready: false, saving: false,
@@ -23,11 +23,12 @@ export const useTranslation = create<State>((set, get) => ({
     } catch { /* Missing or unreadable preferences remain off. */ }
     finally { set({ ready: true }); }
   })(),
-  save: async (p) => {
+  save: async (p, sync) => {
     if (!get().ready || get().saving) return;
     if (!LANGUAGES.some((l) => l.code === p.language)) throw new Error("Choose your native language first");
     set({ saving: true });
     try {
+      if (sync) await sync();
       await SecureStore.setItemAsync(KEY, JSON.stringify(p));
       set(p);
     } finally { set({ saving: false }); }
