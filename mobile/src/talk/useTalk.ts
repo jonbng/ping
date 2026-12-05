@@ -14,13 +14,14 @@ import * as Walkie from "../../modules/expo-walkie-service/src";
 import type { MessageRow } from "../api/client";
 import { heldCopy } from "../space/safety";
 import { hideStatusIf, showStatus } from "../space/StatusPill";
-import { onServerEvent } from "../state/session";
+import { api, onServerEvent } from "../state/session";
 import { useStore } from "../state/store";
 import { useCall } from "./call";
 import { createTalkGate, type TalkTicket } from "./gate";
 import { createHold, type Hold } from "./hold";
 import { createLevelWatch, LEVEL_STALE_MS } from "./levels";
-import { stopReplay } from "./replay";
+import { replay, stopReplay } from "./replay";
+import { mergeThread } from "../space/threadData";
 import { levelFor, squeezeFor } from "./values";
 
 export const HOLD_MS = 230;
@@ -258,6 +259,73 @@ export function unlatch(friendId: string) {
   Walkie.setLatched(friendId, false).catch(warn("unlatch failed"));
 }
 
+/**
+ * Join a call without the hold-and-slide: tap yourself when invited, or the screen reader's "talk live"
+ * action. Starts a live talk to them and locks it in at once. The relay confirms it (onLatch), or rejects it
+ * if they've gone, which ends the talk and the call (see the onLatch listener).
+ */
+export async function joinCall(friendId: string): Promise<void> {
+  const store = useStore.getState();
+  const meId = store.me?.id;
+  if (!meId || store.friends.find((f) => f.id === friendId)?.here !== true) return;
+  const ticket = gate.enter();
+  if (!ticket) return; // a talk is still settling
+  let started = false;
+  try {
+    if (!(await micGranted())) {
+      showStatus(MIC_COPY);
+      return;
+    }
+    stopReplay();
+    const { msgId } = await Walkie.startTransmitting(friendId, true);
+    started = true;
+    lastOut = { msgId, friendId };
+    useStore.getState().applyLatch(meId, friendId, true);
+    await Walkie.setLatched(friendId, true);
+    useCall.getState().enter(friendId);
+  } catch (e) {
+    const code = (e as { code?: string } | null)?.code;
+    showStatus(code === "E_NO_MIC_PERMISSION" ? MIC_COPY : FAIL_COPY);
+    // Started but couldn't lock in: don't leave the mic running.
+    if (started) Walkie.stopTransmitting().catch(warn("stopTransmitting failed"));
+    useStore.getState().applyLatch(meId, friendId, false);
+  } finally {
+    ticket.settled({ needsStop: false });
+    ticket.released();
+  }
+}
+
+/**
+ * "Sam is talking · tap to listen" during a call (live talk spec §5.5): plays Sam's held message over the
+ * call, without leaving it. If Sam is still talking, it plays as soon as the message ends.
+ */
+async function listenTo(from: string, msgId: string) {
+  const find = () => useStore.getState().threads[from]?.find((r) => r.id === msgId);
+  if (!find()) {
+    try {
+      const rows = await api.messages(from);
+      const s = useStore.getState();
+      s.setThread(from, mergeThread(s.threads[from] ?? [], rows));
+    } catch (e) {
+      console.warn("history fetch failed", e);
+    }
+  }
+  const row = find();
+  if (!row) return showStatus("couldn't play that");
+  const play = (r: NonNullable<ReturnType<typeof find>>) => replay(r, (v) => showVoiceLevel(from, v));
+  if (row.endedAt !== null) return play(row);
+  showStatus(`${nameOf(from)} is still talking · it plays when they're done`, 2400);
+  const stop = useStore.subscribe(() => {
+    const r = find();
+    if (r && r.endedAt !== null) {
+      stop();
+      clearTimeout(giveUp);
+      play(r);
+    }
+  });
+  const giveUp = setTimeout(stop, 120_000);
+}
+
 /** Who I'm latched to, if anyone. */
 export function latchedTo(): string | null {
   return useStore.getState().friends.find((f) => f.myLatch)?.id ?? null;
@@ -365,7 +433,10 @@ export function useTalkEvents(): void {
       Walkie.addListener("onTransmissionHeld", (e) => {
         const partner = inStretchWith();
         if (!partner || partner === e.from) return;
-        showStatus(`${nameOf(e.from) || "someone"} is talking · tap to listen`, 5000, () => openFriend(e.from));
+        // On a call the screen stays on the call: play it over the call. Otherwise open them.
+        showStatus(`${nameOf(e.from) || "someone"} is talking · tap to listen`, 5000, () =>
+          useCall.getState().phase === "call" ? void listenTo(e.from, e.msgId) : openFriend(e.from),
+        );
       }),
       Walkie.addListener("onError", (e) => {
         const s = current;

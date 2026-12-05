@@ -122,17 +122,20 @@ export function seatBeside(friend: Spot, screen: { w: number; h: number }): Spot
   return { x: x * sx, y: y * sy, size: size * sx };
 }
 
+/** Who is locked in on a call: both of you, only you, or only them (you're invited). */
+export type CallWho = "both" | "me" | "them";
+
 /**
  * On a call: just the two of you, side by side near the top, the transcript below. Both locked in, you
- * touch; when only you are, they sit a little apart and smaller (they talk by holding).
+ * touch; otherwise whoever isn't locked in sits a little apart and smaller.
  */
-export function callLayout(friendId: string, both: boolean, screen: { w: number; h: number }): Layout {
+export function callLayout(friendId: string, who: CallWho, screen: { w: number; h: number }): Layout {
   const sx = screen.w / DESIGN_W;
   const sy = screen.h / DESIGN_H;
   const s = (x: number, y: number, size: number): Spot => ({ x: x * sx, y: y * sy, size: size * sx });
-  return both
-    ? { [friendId]: s(108, 150, 116), [ME]: s(212, 150, 116) }
-    : { [friendId]: s(92, 156, 102), [ME]: s(224, 150, 116) };
+  if (who === "both") return { [friendId]: s(108, 150, 116), [ME]: s(212, 150, 116) };
+  if (who === "me") return { [friendId]: s(92, 156, 102), [ME]: s(224, 150, 116) };
+  return { [friendId]: s(96, 150, 116), [ME]: s(228, 156, 102) };
 }
 
 /** Where the call's transcript sits: under the two blobs, down to just above the hint line. */

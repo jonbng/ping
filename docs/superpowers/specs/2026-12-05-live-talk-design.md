@@ -1,6 +1,6 @@
 # Live talk (calls without a call button) — design
 
-Status: approved · 2026-12-05 · builds on [the v0 design](2026-12-05-talkie-v0-design.md), [friends and field](2026-12-05-friends-and-field-design.md) and [playback safety](2026-12-05-playback-safety-design.md)
+Status: approved · 2026-12-05 · §5.1, §5.3, §5.5 and §8 revised 2026-12-05 (the call UI) · builds on [the v0 design](2026-12-05-talkie-v0-design.md), [friends and field](2026-12-05-friends-and-field-design.md) and [playback safety](2026-12-05-playback-safety-design.md)
 
 ## 1. Intent
 
@@ -64,7 +64,7 @@ All three keep the buffered relay for cold wakes. They differ in how audio trave
 
 ### 5.1 Presence ("here")
 - A person is **here** while Talkie is in the foreground on their phone, on any state of the field (not only in your Focus). Locking the screen or going Home means not here. The screen turning off because the phone is held to the ear (proximity sensor, §5.6) does **not** count as leaving.
-- A friend who is here looks subtly awake: for example, eyes a little wider and turned toward the middle. It's quiet, not a green dot or a badge. *(Builder's call on the exact look, within the friends spec's motion rules: no floating, no overshoot.)*
+- **Away vs. here is in the eyes** (decided with Jonathan, 2026-12-05, from the call prototype): a friend who is away looks drowsy, lids half down (eyes at ~42% height, a little lower). A friend who is here has their eyes fully open, and about once every 6 s glances up toward your blob in the corner for a second. No green dot, no badge. Richer states (sleeping, in school…) are a later idea.
 - Presence changes are pushed over `/events` (§6.1) and settle within about a second.
 
 ### 5.2 Talking while both are here
@@ -73,24 +73,26 @@ All three keep the buffered relay for cold wakes. They differ in how audio trave
 - **Interrupting:** if they're talking to you (held or latched), you can hold their blob and talk back at the same time. Both of you hear each other.
 - Held talk is still a **message**: stored with its audio and transcript, and shown as a bubble, as in the friends spec. Only latched talk is transcript-only (§5.4).
 
-### 5.3 The latch
-- **Latching:** while holding a friend's blob, slide your finger sideways (either direction) past a threshold (about 60 dp) and let go. A haptic tick confirms it. Your mic stays open. *(Builder's call on the threshold and on whether the slide follows the finger with resistance.)*
-- The latch is offered only when the friend is here. If they aren't, sliding does nothing and the hold works as plain push-to-talk.
-- The latch engages immediately on the phone and is confirmed by the relay. If the relay rejects it (the friend just left), it releases with a different haptic, and what you said so far is kept as a held message, so no words are lost.
-- **What it looks like:** your own blob (top-right) shows a small latch mark while your mic is latched. When the friend is latched too, both blobs show it and ripple with their own voices. That's the call. There's no call screen and no timer in the middle of the field.
+### 5.3 The call (locking in)
+Revised 2026-12-05 with Jonathan, from two prototypes (`.superpowers/brainstorm/latch/`). The first one, a lock that buds out of the friend and is dragged onto your blob, was rejected. The second, "sit next to them", was chosen. The latch underneath (relay, native, utterances) is unchanged; only how it looks and how you get there changed. A call is a **state of the space**, like Focus.
 
+- **Holding a friend who is here:** at the talk cue, your own blob drops down from the corner and waits beside them, under "slide onto yourself to stay on". Everyone else fades back. Letting go anywhere else floats you back up: it was just a message. A friend who isn't here gets the plain hold.
+- **Sliding onto yourself locks you in** (a short buzz). That's the latch. Everyone else leaves, and you two sit side by side near the top. The live transcript runs underneath (§8): their lines on the left, yours on the right in a softer grey, word by word as they stream in.
   ```
-   field, both latched                        ┌──┐
-                                              │me│◖  ← my latch mark
-        ╭───────╮                             └──┘
-       (  Mia ~~ )◖   ← Mia latched, rippling with her voice
-        ╰───────╯
-     ( Theo )   ( Sam )
+     ( Mia )( you )        ← both locked in: touching, joined
+   wait, are you home already
+               yeah just got in, the bus was empty
+   ok so saturday. are you driving or is Theo
+        you're both on · tap yourself to hang up
   ```
-- **Unlatching ("hanging up"):** tap your own blob's latch mark, or hold-and-slide back on the friend. Your mic closes with a tick. If the other person is still latched, they're just talking hands-free to you, and you can still hear them (you're here). It goes back to messages once neither is latched.
-- **One latch at a time:** you can be latched to one friend only. Latching to someone else first unlatches the current one.
-- **The friend leaves** (screen off, app backgrounded) while you're latched: your latch releases with a haptic and a short pill ("Mia left"). The last thing you said before they left is delivered to them as a normal message through the cold path, so they still get it. It's cut from the last pause of 1 s or more within the final ~10 s; if there's no such pause, the whole current utterance is sent. Some words they already heard live may arrive again; that's accepted. *(Builder's-check call.)*
-- **You leave** while latched: your latch releases, and capture stops. Talkie never keeps a latched mic running in the background.
+- **Who's locked in:** when you both are, you scoot together until you touch, joined by a short liquid neck from their color into yours. When only you are, they sit a little apart and smaller, with "holds to talk" under their name (they talk by holding). A "seat" under locked-in blobs was tried and rejected as unclear.
+- **Invited:** if a friend locks in with you while you're in the app, your screen moves into the call view. They're locked in, you sit apart and smaller, and their words already stream in. "{name} is on · tap yourself to join." Tapping yourself joins: it starts a live talk and locks it in at once. Tapping the empty background dismisses it until they lock in again. In the field, a friend who is locked in and waiting shows "on · hold to join" under their name.
+- **Hanging up:** tap yourself. You float back to the corner, everyone returns, and "saved to your history with {name}" shows. The talk is in your history as a live stretch pill (§5.4).
+- **Screen readers:** a friend who is here has a "talk live" action (joins directly). Your own blob is labelled with what tapping it does (hang up / join).
+- The latch is offered only when the friend is here, engages at once on the phone, and is confirmed by the relay. If the relay rejects it (they just left), the call ends with "{name} isn't here", and what you said so far is kept as a held message.
+- **One latch at a time:** holding someone else ends the current one.
+- **The friend leaves** (screen off, app backgrounded) while you're locked in: the call ends ("{name} left"). The last thing you said before they left reaches them as a normal message through the cold path, cut from the last pause of 1 s or more within the final ~10 s, or the whole current utterance if there's no such pause. Words they already heard live may arrive again; that's accepted.
+- **You leave** the app: the call ends and capture stops. Talkie never keeps a latched mic running in the background. *(Open: whether an active call should survive the screen turning off, e.g. phone in a pocket with headphones. Jonathan's call.)*
 
 ### 5.4 History
 - A **live stretch** starts when either person latches and ends when neither is latched (plus a few seconds of grace, so an unlatch and re-latch don't split it).
@@ -115,7 +117,7 @@ All three keep the buffered relay for cold wakes. They differ in how audio trave
 
 ### 5.5 Other people during a live conversation
 - Messages from different people still queue (Jonathan).
-- **During a live stretch** (either latch on), a message from a third person does **not** auto-play over the conversation. It takes playback safety's **held** path: the phone acks it as held (so the relay's queue moves on and Sam sees "will hear it later"), Sam's blob ripples silently, and a pill shows "Sam is talking · tap to listen". Tapping plays it, which ducks the live audio to a low level while it plays. If not tapped, it waits in history. *(Builder's-check call: the queue can't wait for the call to end, which could take an hour.)*
+- **During a live stretch** (either latch on), a message from a third person does **not** auto-play over the conversation. It takes playback safety's **held** path: the phone acks it as held (so the relay's queue moves on and Sam sees "will hear it later"), Sam's blob ripples silently, and a pill shows "Sam is talking · tap to listen". Tapping plays it over the call without leaving it (if Sam is still talking, it plays once the message ends). *(Built without ducking the call's audio; ducking needs native work.)* If not tapped, it waits in history. *(Builder's-check call: the queue can't wait for the call to end, which could take an hour.)*
 - So the phone plays at most **two streams at once**: the conversation partner's, plus one tapped third-party message.
 - Outside a live stretch, with both here and just holding to talk, the existing per-receiver queue applies to everyone except the person you're talking with.
 
@@ -174,11 +176,13 @@ All three keep the buffered relay for cold wakes. They differ in how audio trave
 
 ## 8. JS / UI
 
-- Presence and latch state come from `/events` into the existing app state.
-- The hold gesture on a friend's blob gains a horizontal slide that latches (§5.3), offered only when that friend is here.
-- The blob visuals in §5.1 and §5.3 (here, latch mark, ripple on both sides).
+- Presence and latch state come from `/events` (and the native `onLatch`) into the app store.
+- The call is its own small state (`talk/call.ts`: none → waiting → call, or invited), layered over the store's mode. `space/layout.ts` adds the seat beside a friend and the call layouts (both / only you / only them). `space/CallView.tsx` draws the transcript, the join and the hint. `Space.tsx` swaps layouts and dims the others.
+- The gesture: `FriendBlob` tracks the finger in root coordinates and locks in when it reaches your waiting blob (`hold.latch`).
+- **Transcript:** word by word. The relay streams each live utterance's text as `utterance` events (gpt-realtime-whisper, added separately). The call view merges those with held messages between you since the call began (`callLines`).
+- The eyes in §5.1 (`Blob` `awake` / `glance`).
 - The live-stretch pill in Focus (§5.4), with its expand behavior.
-- The "Sam is talking · tap to listen" pill during a live stretch (§5.5), and the "Mia left" pill (§5.3).
+- The pills: "{name} is talking · tap to listen" (§5.5), "{name} left", "{name} isn't here", "saved to your history with {name}".
 
 ## 9. Measuring it
 
