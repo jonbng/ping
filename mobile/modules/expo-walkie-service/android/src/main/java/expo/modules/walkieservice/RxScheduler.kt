@@ -24,6 +24,9 @@ class RxScheduler<T>(private val recentCapacity: Int = 64) {
     return null
   }
 
+  /** True if [id] is waiting behind the active message (not active, not a duplicate). */
+  @Synchronized fun isQueued(id: String): Boolean = queue.any { it.first == id }
+
   /** Marks [id] as played. Returns the next queued item to start, or null. Ignored if [id] isn't active. */
   @Synchronized fun finish(id: String): T? {
     if (id != active) return null
