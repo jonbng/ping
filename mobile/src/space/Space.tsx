@@ -1,6 +1,6 @@
 // The one screen (spec §5.2). Every state is a layout of the same blobs; nothing navigates.
 import { router, useFocusEffect } from "expo-router";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { BackHandler, Keyboard, Pressable, StyleSheet, Text, useWindowDimensions, View } from "react-native";
 import Animated, {
   Easing,
@@ -21,6 +21,7 @@ import { AddFriend } from "./AddFriend";
 import { BlobMaker } from "./BlobMaker";
 import { cleanName, errorCopy, profilePatch } from "./forms";
 import { FriendBlob } from "./FriendBlob";
+import { createBusyGate, retryOnce } from "./gate";
 import { layout, ME, type Spot } from "./layout";
 import { MeCard } from "./MeCard";
 import { NameStep } from "./NameStep";
@@ -36,6 +37,10 @@ const FIRST_BLOB: Avatar = { color: "#ff6b4a", eyes: "dots", shape: "pebble" };
 /** The "your code is …" pill after onboarding: shown once the blob has flown to its corner. */
 const CODE_PILL_DELAY_MS = 500;
 const CODE_PILL_MS = 2400;
+/** Native configure: one retry after this long, then the restart pill for RESTART_PILL_MS. */
+const CONFIGURE_RETRY_MS = 1000;
+const RESTART_PILL = "something went wrong — restart Talkie to talk";
+const RESTART_PILL_MS = 4000;
 /** Clearance kept between a focused input and the top of the soft keyboard. */
 const KEYBOARD_GAP = 16;
 /** Modes that settle back into the field on back / tapping empty space. */
@@ -70,12 +75,10 @@ export function Space() {
   // The blob being made / edited (states 2 and "edit"); your `me` blob draws from it meanwhile.
   const [draftName, setDraftName] = useState("");
   const [draft, setDraft] = useState<Avatar>(FIRST_BLOB);
-  const [busy, setBusyState] = useState(false);
-  const busyRef = useRef(false); // for the back handler, which outlives renders
-  const setBusy = (b: boolean) => {
-    busyRef.current = b;
-    setBusyState(b);
-  };
+  // One request at a time. The gate's flag flips synchronously, so a second tap that lands before
+  // React re-renders is ignored; `busy` (state) only drives the disabled buttons.
+  const [busy, setBusy] = useState(false);
+  const [gate] = useState(() => createBusyGate(setBusy));
   const making = mode === "make" || mode === "edit";
 
   // 380 ms wobble as feedback for each pick (the blob's `level`: wobble above 0.02).
@@ -122,7 +125,7 @@ export function Space() {
       const sub = BackHandler.addEventListener("hardwareBackPress", () => {
         const m = useStore.getState().mode;
         if (m === "make") {
-          if (busyRef.current) return true; // creating you: stay put
+          if (gate.isBusy()) return true; // creating you: stay put
           useStore.getState().setMode("name");
           return true;
         }
@@ -131,7 +134,7 @@ export function Space() {
         return true;
       });
       return () => sub.remove();
-    }, []),
+    }, [gate]),
   );
 
   const onBackground = () => {
@@ -157,11 +160,10 @@ export function Space() {
     wobble();
   };
 
-  const finishMake = async () => {
+  const finishMake = () => {
     const name = cleanName(draftName);
-    if (!name || busy) return;
-    setBusy(true);
-    try {
+    if (!name) return;
+    void gate.run(async () => {
       // Nothing is kept unless both the relay user and the stored identity exist.
       let created;
       try {
@@ -171,27 +173,35 @@ export function Space() {
         showStatus(errorCopy(e));
         return;
       }
+      let configured = true;
       try {
-        await Walkie.configure({
-          relayUrl: RELAY_URL,
-          deviceId: created.id,
-          secret: SECRET,
-          displayName: created.user.name,
-          token: created.token,
-        });
+        await retryOnce(
+          () =>
+            Walkie.configure({
+              relayUrl: RELAY_URL,
+              deviceId: created.id,
+              secret: SECRET,
+              displayName: created.user.name,
+              token: created.token,
+            }),
+          CONFIGURE_RETRY_MS,
+        );
       } catch (e) {
-        // Boot configures again on every launch; the space works meanwhile.
-        console.warn("native configure failed", e);
+        // The field still works (boot configures again on the next launch); talking doesn't until then.
+        console.warn("native configure failed twice", e);
+        configured = false;
       }
       startSession(created.token);
       useStore.getState().setMe({ ...created.user, code: created.code });
-      await requestPermissions({ batteryOfferAfterMs: CODE_PILL_DELAY_MS + CODE_PILL_MS + 400 });
+      // Pills in sequence: your code, then (if configure failed) the restart line, then the battery offer.
+      const restartAt = CODE_PILL_DELAY_MS + CODE_PILL_MS + 300;
+      const batteryAt = (configured ? restartAt : restartAt + RESTART_PILL_MS + 300) + 100;
+      await requestPermissions({ batteryOfferAfterMs: batteryAt });
       useStore.setState({ mode: "field", focusedId: null });
       const code = created.code;
       setTimeout(() => showStatus(`your code is ${code}`, CODE_PILL_MS), CODE_PILL_DELAY_MS);
-    } finally {
-      setBusy(false);
-    }
+      if (!configured) setTimeout(() => showStatus(RESTART_PILL, RESTART_PILL_MS), restartAt);
+    });
   };
 
   // ---- edit my blob ----
@@ -202,49 +212,58 @@ export function Space() {
     useStore.getState().setMode("edit");
   };
 
-  const finishEdit = async () => {
+  const finishEdit = () => {
     const name = cleanName(draftName);
-    if (!me || !name || busy) return;
+    if (!me || !name || gate.isBusy()) return;
     const patch = profilePatch(me, { name, ...draft });
     if (Object.keys(patch).length === 0) {
       useStore.getState().setMode("me");
       return;
     }
-    setBusy(true);
-    try {
-      const updated = await api.updateMe(patch);
-      useStore.getState().setMe(updated);
-      if (patch.name !== undefined) {
-        // The native service announces you by this name ("{name} is talking").
-        const id = await loadIdentity();
-        if (id) {
-          Walkie.configure({ relayUrl: RELAY_URL, deviceId: id.id, secret: SECRET, displayName: updated.name, token: id.token })
-            .catch((e) => console.warn("native configure failed", e));
-        }
+    void gate.run(async () => {
+      let updated;
+      try {
+        updated = await api.updateMe(patch);
+      } catch (e) {
+        showStatus(errorCopy(e));
+        return;
       }
+      useStore.getState().setMe(updated);
       if (useStore.getState().mode === "edit") useStore.getState().setMode("me");
-    } catch (e) {
-      showStatus(errorCopy(e));
-    } finally {
-      setBusy(false);
-    }
+      if (patch.name !== undefined) {
+        // The native service announces you by this name ("{name} is talking"). In the background:
+        // the edit is already saved; only a second failure is worth a pill.
+        const displayName = updated.name;
+        loadIdentity()
+          .then((id) => {
+            if (!id) return;
+            return retryOnce(
+              () => Walkie.configure({ relayUrl: RELAY_URL, deviceId: id.id, secret: SECRET, displayName, token: id.token }),
+              CONFIGURE_RETRY_MS,
+            );
+          })
+          .catch((e) => {
+            console.warn("native configure failed twice", e);
+            showStatus(RESTART_PILL, RESTART_PILL_MS);
+          });
+      }
+    });
   };
 
   // ---- add a friend ----
   const onAddFriend = async (code: string): Promise<boolean> => {
-    if (busy) return false;
-    setBusy(true);
-    try {
-      const friend = await api.addFriend(code);
-      useStore.getState().applyEvent({ type: "friend", friend });
-      toField();
-      return true;
-    } catch (e) {
-      showStatus(errorCopy(e));
-      return false;
-    } finally {
-      setBusy(false);
-    }
+    const added = await gate.run(async () => {
+      try {
+        const friend = await api.addFriend(code);
+        useStore.getState().applyEvent({ type: "friend", friend });
+        toField();
+        return true;
+      } catch (e) {
+        showStatus(errorCopy(e));
+        return false;
+      }
+    });
+    return added === true;
   };
 
   const rowZ = (id: string) => {
