@@ -1,0 +1,71 @@
+name: Build Skia iOS device app
+
+on:
+  push:
+    branches:
+      - 'codex/ios-skia-device-build-*'
+    paths:
+      - '.github/workflows/build-ios-device.yml'
+      - 'IOS/**'
+      - 'mobile/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-26
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: IOS/package-lock.json
+      - name: Verify the shared Android UI
+        run: |
+          node - <<'JS'
+          const fs = require('fs');
+          for (const name of ['src', 'assets', 'modules']) {
+            if (fs.realpathSync('IOS/' + name) !== fs.realpathSync('mobile/' + name)) {
+              throw new Error('iOS must use the shared Android ' + name);
+            }
+          }
+          JS
+          xcodebuild -version
+      - name: Install JavaScript dependencies
+        working-directory: IOS
+        run: npm ci --no-audit --no-fund
+      - name: Generate the native host
+        working-directory: IOS
+        run: npx expo prebuild --platform ios --no-install
+      - name: Install native dependencies
+        working-directory: IOS/ios
+        run: pod install
+      - name: Build unsigned device app
+        run: |
+          set -o pipefail
+          xcodebuild -workspace IOS/ios/Ping.xcworkspace -scheme Ping \
+            -configuration Release -destination 'generic/platform=iOS' \
+            -derivedDataPath "$RUNNER_TEMP/ping-build" \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
+            DEBUG_INFORMATION_FORMAT=dwarf GCC_GENERATE_DEBUGGING_SYMBOLS=NO \
+            COMPILER_INDEX_STORE_ENABLE=NO build | tee "$RUNNER_TEMP/ping-build.log"
+          app="$RUNNER_TEMP/ping-build/Build/Products/Release-iphoneos/Ping.app"
+          test -f "$app/main.jsbundle"
+          printf '{"renderer":"shared-android-skia","commit":"%s"}\n' "$GITHUB_SHA" > "$app/PingSkiaBuild.json"
+          tar -czf "$RUNNER_TEMP/Ping-Skia-device.tar.gz" -C "$(dirname "$app")" Ping.app
+      - uses: actions/upload-artifact@v4
+        if: success()
+        with:
+          name: Ping-Skia-device
+          path: ${{ runner.temp }}/Ping-Skia-device.tar.gz
+          retention-days: 1
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: Ping-Skia-build-log
+          path: ${{ runner.temp }}/ping-build.log
+          retention-days: 1
