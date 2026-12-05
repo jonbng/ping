@@ -41,7 +41,8 @@ class EarlyTxEntry(val socket: TxSocket, val marks: Marks) : Closeable {
 
 /** "start" leaves from the button handler, before the foreground service spins up (spec C1). */
 object EarlyTx {
-  private val pending = Pending<EarlyTxEntry>()
+  // Closed after 30 s if the service never takes it, so no /tx socket lingers in the background.
+  private val pending = Pending<EarlyTxEntry>(30_000L, schedule = Pending.daemonSchedule)
 
   fun put(msgId: String, socket: TxSocket, marks: Marks) {
     pending.sweep()
@@ -49,6 +50,8 @@ object EarlyTx {
   }
 
   fun take(msgId: String): EarlyTxEntry? = pending.take(msgId)
+
+  fun discard(msgId: String) = pending.discard(msgId)
 }
 
 /** The pre-connected send socket kept while the app is visible (spec C1). */
