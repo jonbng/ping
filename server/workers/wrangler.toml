@@ -6,11 +6,10 @@ main = "src/index.ts"
 compatibility_date = "2026-11-20"
 
 # Public entry point (the app's RELAY_URL and the FCM wake payload's relayUrl both say this).
-# The workers.dev preview stays on as the bench/trial hostname; this is the one new builds use.
+# The only public host: workers.dev is off (wrangler disables it once a route exists).
 routes = [
   { pattern = "api.joinping.dk", custom_domain = true },
 ]
-workers_dev = true
 
 [vars]
 PUBLIC_RELAY_URL = "wss://api.joinping.dk"
