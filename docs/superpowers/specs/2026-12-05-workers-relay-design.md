@@ -28,10 +28,10 @@ Move the relay off the Oracle VPS (Caddy + systemd + rsync deploys + state on on
 - **Durable Objects (DOs)** accept and own WebSocket upgrades (`WebSocketPair`, `ctx.acceptWebSocket(server, tags)`). A DO with only hibernatable sockets is evicted from memory when idle; the sockets stay connected and wake the DO on the next message. Per-socket state survives via `ws.serializeAttachment` / `deserializeAttachment`; sockets are found again via `ctx.getWebSockets(tag)`.
 - **Alarms:** one alarm per DO (`ctx.storage.setAlarm`). We use them as the backstop for every in-memory timer (§9).
 - **Plain-Worker WebSockets** (no DO) pin the isolate and die on eviction — fine for nothing we run; all our sockets live in DOs.
-- **Outbound WebSockets** work from DOs via `fetch` with `Upgrade: websocket` → `resp.webSocket` (custom headers included — this is how the OpenAI realtime session authenticates). An open outbound WebSocket prevents DO eviction for up to 15 minutes — far more than our 15 s final-transcript window.
+- **Outbound WebSockets** work from DOs via `fetch` with `Upgrade: websocket` → `resp.webSocket` (custom headers included — this is how the ElevenLabs realtime session authenticates). An open outbound WebSocket prevents DO eviction for up to 15 minutes — far more than our 15 s final-transcript window.
 - **D1** is serverless SQLite with bindings usable from Workers and DOs (async API). **R2** is S3-compatible storage. Both have free tiers comfortably above our scale.
 - **Billing:** a Workers Paid plan ($5/mo) is required for DOs at production scale. Frame messages over hibernatable sockets bill as DO requests at CF's WebSocket discount (≈ 20 messages per billed request at the time of writing — verify at build); a 10-minute PCM message at 50 frames/s is ≈ 750 billed requests. At friends-PoC volume this lands inside the paid plan's included requests plus a dollar or two.
-- **CPU:** per-message CPU limits are generous; our per-frame work (8-byte header parse, base64, 16→24 kHz upsample) is microseconds.
+- **CPU:** per-message CPU limits are generous; our per-frame work (8-byte header parse, base64 into the Scribe stream) is microseconds.
 - **DO memory cap 128 MB.** A 10-minute PCM buffer is ~19 MB; the retention sweep (10 min after end) keeps a handful at most.
 
 ## 4. Approaches considered
@@ -73,7 +73,7 @@ Move the relay off the Oracle VPS (Caddy + systemd + rsync deploys + state on on
 
 | Object | id | Owns |
 |---|---|---|
-| `UserDO` | `userId` | `/ctl` and `/events` sockets (hibernating), presence + its timeout, the per-receiver `DeliveryQueue` with missed/held bookkeeping, wake routing (warm ctl → FCM), the user's `/tx` socket while pressed, FCM OAuth token cache |
+| `UserDO` | `userId` | `/ctl` and `/events` sockets (hibernating), presence + its timeout, the per-receiver `DeliveryQueue` with missed/held bookkeeping, wake routing (warm ctl → FCM), the user's `/tx` socket for a whole call (rolled starts), stream-number counter, FCM OAuth token cache |
 | `PairDO` | `pair:<min>:<max>` | message buffers (`MessageStore`) while in flight, `/rx` sockets, latch + live state + stretch/utterance flow, the streaming transcription session (outbound WS), batch transcription queue, end-of-message persistence (D1 row + R2 WAV) |
 | `TelemetryDO` | `"global"` | `MetricsBook` (server marks + both device reports per message), playback-decision records, `/metrics/recent`, batched R2 appends |
 
@@ -92,10 +92,12 @@ Pair resolution for `/rx`: new builds send `?from=<senderId>` (additive; the sen
 
 ### 6.1 UserDO
 
-- **`/ctl`:** `acceptWebSocket` + attachment `{deviceId, here, streams, lastSeen}`. The warm-mode wake and live-audio sink stay as today (`Presence`, `PushRouter` logic moves in). Presence timeout (10 s) = in-memory timer while warm + a DO alarm backstop; on wake, the alarm handler demotes anyone whose `lastSeen` is stale.
+- **`/ctl`:** `acceptWebSocket` + attachment `{deviceId, here, streams, lastSeen}`. The warm-mode wake and live-audio sink stay as today (`Presence`, `PushRouter` logic moves in). `hello {caps:{txRoll}}` is sent on **every** (re)connect — the phone keeps its caps process-wide and treats absence as an old relay (live-ctl handoff #4). Presence timeout (10 s) = in-memory timer while warm + a DO alarm backstop; on wake, the alarm handler demotes anyone whose `lastSeen` is stale.
 - **`/events`:** hibernating, tagged `events:<userId>`; `EventHub.emit` becomes an RPC target `UserDO.emit(userId, e)` that pushes to local sockets.
 - **Delivery queue:** `DeliveryQueue` moves in unchanged (it already takes injected timers). `enqueue`, `onRxConnected`, `onPlayed`, `onHeld`, `onMessageEnded`, `setTransmitting` become RPC entry points. Wake: if a ctl socket is here/attached → send `incoming` (warm mode); else read the registry from D1 (cached in DO memory after the first wake) and POST FCM. `notifyMissed` likewise.
-- **`/tx`:** one socket per press. Per-socket attachment `{msgId, ended, lastFrameAt}`; the 5 s idle timer is in-memory + alarm-backed (the half-open case must survive hibernation, §9). "start" → friendship check against a 60 s cached friends/profile list, then RPC `PairDO(from,to).start(...)`; each binary frame → RPC `PairDO.append(msgId, bytes)`; "end"/close/idle → RPC `PairDO.end(msgId, truncated)`.
+- **Live ordering invariant (handoff #1):** `incoming` → frames → `streamEnd` all traverse the receiver's UserDO on its one ctl socket, in order. `streamEnd` must not take a different RPC path than the frames it closes — one `ctlBytes`-style entry point that appends to the socket's write order, not separate fire-and-forget RPCs that can race.
+- **Stream numbers** are assigned inside `UserDO(to)` — a monotonic per-device counter with zero relay-global state, **persisted across DO eviction/restart** (storage or the socket attachment): a fresh DO resetting to 1 could reuse a number the phone still has registered as a live stream (handoff #2).
+- **`/tx`:** one socket per **call**, not per press — rolled starts reset per-message state on the same socket (handoff #3; superseded: this section once said "per press"). Per-socket attachment `{msgId, ended, starting, lastFrameAt}`; the 5 s idle timer arms only while a message is in flight (never between utterances) and is in-memory + alarm-backed. "start" → friendship check against a 60 s cached friends/profile list, then RPC `PairDO(from,to).start(...)`; each binary frame → RPC `PairDO.append(msgId, bytes)`; "end"/close/idle → RPC `PairDO.end(msgId, truncated)`. A dead rolled socket is the client's problem: it detects it via its own pings and connects fresh for the next utterance.
 - **FCM token:** cached in DO storage `{value, expiresAt}`, refreshed inline when within margin (once per ~45 min per warm user, ~100–300 ms, rare). The VPS's 45 s keep-warm loop is dropped — connection pooling is Cloudflare's problem now.
 
 ### 6.2 PairDO
@@ -103,7 +105,7 @@ Pair resolution for `/rx`: new builds send `?from=<senderId>` (additive; the sen
 - **MessageStore** stays in memory exactly as today (buffers, subscribers, waiters, 5 s wait-for-start, 10 min retention). `/rx` upgrades arrive as `PairDO.fetch(req)`: subscribe, replay buffered frames straight to the local socket, then the live tail — no RPC per frame on the cold path.
 - **start:** buffer the message, **await the D1 `messages` insert**, then either (a) live: RPC `UserDO(to).liveIncoming(...)` — PairDO forwards each frame to `UserDO(to).ctlBytes`, which writes to the ctl socket; or (b) cold: RPC `UserDO(to).enqueue(msgId)`. `queue.setTransmitting(from)`, started-events to both `UserDO.emit`s, and the `relayStart` mark to TelemetryDO are fire-and-forget.
 - **end:** same logic as today (persist to D1 + R2 WAV, or keep as stretch utterance), then RPCs: `UserDO(to).onMessageEnded`, `UserDO(from).setTransmitting(false)`, `messages ended` events. The final transcription pass reuses the in-memory PCM before the buffer is dropped — no R2 read-back.
-- **Streaming transcript:** the OpenAI realtime session is opened from inside PairDO (outbound WS via `fetch` upgrade, fed by the same `append` path). `waitUntil` holds the invocation for the ≤15 s final-transcript window; the open outbound socket also prevents eviction.
+- **Streaming transcript:** the ElevenLabs realtime session (scribe_v3_live) is opened from inside PairDO (outbound WS via `fetch` upgrade, fed by the same `append` path). `waitUntil` holds the invocation for the ≤15 s final-transcript window; the open outbound socket also prevents eviction.
 - **Latch/live:** `LiveState` moves in (grace timer = in-memory + alarm). Latch requests arrive as RPCs from each side's UserDO (which checks both users' presence first — one `isHere` RPC — as today). Stretch/utterance persistence (D1) and summaries (DeepInfra fetch) run here.
 - **Live→cold fallback:** when `UserDO(to)` loses presence mid-stream, it RPCs `PairDO.receiverLeft(to)`; the PairDO runs today's `fallBackToCold` and re-enqueues via `UserDO(to).enqueue`.
 
@@ -166,7 +168,7 @@ Every `setTimeout` in today's relay becomes **an in-memory timer while the DO is
 **Bars (same-day VPS vs Workers, §7 protocol on the Pixel, 20 trials per state):**
 - Median `total` per receiver state no worse than the VPS relay; expected better on cellular.
 - Every "one" heard (19/20 delivery unchanged).
-- Live talk §9 bars unchanged: median ≤ 300 ms / p90 ≤ 500 ms Wi-Fi; no buildup over a 20-minute call.
+- Live talk §9 bars unchanged: median ≤ 300 ms / p90 ≤ 500 ms Wi-Fi; no buildup over a 20-minute call — judged on `steadyTotal` medians (the mid-sentence sample the phone reports), not on `total` alone (live-ctl handoff §steady; without sender marks only `steadyPlay` is honest, and the line says so).
 
 ## 11. Testing
 
@@ -178,7 +180,7 @@ Every `setTimeout` in today's relay becomes **an in-memory timer while the DO is
 ## 12. Ops, CI and secrets
 
 - **Deploy:** `deploy-workers.yml` — on push to `main` touching `server/**`: `bun test`, the vitest-pool-workers suite, then `wrangler deploy`. Deploys don't drop open sockets. PRs get `wrangler versions upload` preview URLs (builder's call whether to bother).
-- **Secrets:** `PING_SECRET`, `OPENAI_API_KEY`, `DEEPINFRA_API_KEY`, `FCM_SERVICE_ACCOUNT` (the JSON, ~2 KB) via `wrangler secret put`. Vars (`PUBLIC_RELAY_URL`, `TRANSCRIBE_LANGUAGES`, `TRANSCRIBE_DELAY`) in `wrangler.toml`.
+- **Secrets:** `PING_SECRET`, `OPENAI_API_KEY`, `ELEVENLABS_API_KEY`, `DEEPINFRA_API_KEY`, `FCM_SERVICE_ACCOUNT` (the JSON, ~2 KB) via `wrangler secret put`. Vars (`PUBLIC_RELAY_URL`, `TRANSCRIBE_LANGUAGES`) in `wrangler.toml`.
 - **Logs:** `wrangler tail` / Workers Logs replace journalctl; `[latency]`, `[fcm]`, `[live]` lines all flow there.
 - **Backups:** D1 Time Travel + monthly export to R2; R2 is already durable. Better than today (one VPS disk, no backups).
 - **Cost watch:** one dashboard glance a month; the frame-billing math in §3 says we sit inside the paid plan's included quota at PoC scale.

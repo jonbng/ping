@@ -40,11 +40,11 @@
 **Interfaces:**
 - Produces: `bytesToBase64(b: Uint8Array): string` and `bytesToBase64Url(b: Uint8Array): string` (chunked, safe for KB-size inputs); `sha256Hex(text: string): Promise<string>` (WebCrypto, works in Bun and workerd); `constantTimeEqual(a: Uint8Array, b: Uint8Array): boolean` (length check first, then XOR over the max length).
 
-- [ ] **Step 1: Write the failing tests** — base64 round-trips vs `Buffer.from(x, "base64")` for a 4 KB input, base64url alphabet (`-`/`_`, no `=`); `sha256Hex("abc")` equals the known digest; `constantTimeEqual` true for equal, false for length or byte mismatch.
-- [ ] **Step 2: Run** `cd server && bun test` → the two new files FAIL (modules missing), everything else PASSES.
-- [ ] **Step 3: Implement** the helpers and swap the four call sites. `sha256Hex` is not wired anywhere yet (it lands in Task 3 with the async stores).
-- [ ] **Step 4: Run** `cd server && bun test` → all PASS. `bunx tsc --noEmit` clean.
-- [ ] **Step 5: Commit** `refactor(server): portable base64 + constant-time compare, no Buffer/node:crypto`
+- [x] **Step 1: Write the failing tests** — base64 round-trips vs `Buffer.from(x, "base64")` for a 4 KB input, base64url alphabet (`-`/`_`, no `=`); `sha256Hex("abc")` equals the known digest; `constantTimeEqual` true for equal, false for length or byte mismatch.
+- [x] **Step 2: Run** `cd server && bun test` → the two new files FAIL (modules missing), everything else PASSES.
+- [x] **Step 3: Implement** the helpers and swap the four call sites. `sha256Hex` is not wired anywhere yet (it lands in Task 3 with the async stores).
+- [x] **Step 4: Run** `cd server && bun test` → all PASS. `bunx tsc --noEmit` clean.
+- [x] **Step 5: Commit** `refactor(server): portable base64 + constant-time compare, no Buffer/node:crypto` — done as `c9ebf19`.
 
 ### Task 2: Async store interfaces + the Bun implementations (one atomic change)
 
@@ -61,10 +61,10 @@ This cannot land in pieces: the moment the stores return Promises, every call si
 - `Registry`: `upsert/remove/get` → `Promise`.
 - `server.ts` tx data gains `stashing?: Uint8Array[]` (capped, ~250 frames) for Review Focus 1; `maybeFinish` becomes a per-stretch serialized chain (Review Focus 2).
 
-- [ ] **Step 1: Update the store unit tests** to the new names and `await` every call. Run → FAIL (classes not renamed yet).
-- [ ] **Step 2: Implement** the interfaces, `Bun*` classes (async signatures over the same sync sqlite bodies; `hashToken` via `sha256Hex`), `transcribe.ts` option types.
-- [ ] **Step 3: Update `server.ts`/`api.ts`/`index.ts`** call sites per the review focus (stash, serialized finish, fire-and-forget flows wrapped in `void …catch(log)`), then the two integration test boots.
-- [ ] **Step 4: Run** `cd server && bun test` → all PASS. `bunx tsc --noEmit` clean. Also boot the relay once by hand (`PING_SECRET=dev bun src/index.ts`) and `/health` it.
+- [x] **Step 1: Update the store unit tests** to the new names and `await` every call. Run → FAIL (classes not renamed yet).
+- [x] **Step 2: Implement** the interfaces, `Bun*` classes (async signatures over the same sync sqlite bodies; `hashToken` via `sha256Hex`), `transcribe.ts` option types.
+- [x] **Step 3: Update `server.ts`/`api.ts`/`index.ts`** call sites per the review focus (stash, serialized finish, fire-and-forget flows wrapped in `void …catch(log)`), then the two integration test boots.
+- [x] **Step 4: Run** `cd server && bun test` → all PASS (211), `bunx tsc --noEmit` clean, hand-boot smoke (`PING_SECRET=dev bun src/index.ts`) healthy. Absorbed the concurrent live-over-/ctl work (`45e1544`: hello caps, `txRoll`, steady marks, ElevenLabs scribe_v3_live) and re-ran the suite against it, per the [live-ctl handoff](2026-12-05-live-ctl-handoff.md) — the six `describe("live audio over /ctl (streams)")` tests pass, stash included (a rolled start's awaits are exactly the frame-race case). `startRelay` became async (it awaits its startup requeues) so the old invariant holds: once it resolves, every requeued job is already in its queue.
 - [ ] **Step 5: Commit** `refactor(server): async store interfaces, one codebase for the Bun and Workers shells`
 
 ### Task 3: Workers scaffold
@@ -74,7 +74,7 @@ This cannot land in pieces: the moment the stores return Promises, every call si
 - Modify: `server/package.json` (devDeps: `wrangler`, `@cloudflare/vitest-pool-workers`; script `test:workers`), `server/workers/test/` harness with one smoke test (real workerd responds to `/health` with 401 without the secret)
 
 **Interfaces:**
-- Produces: `Env` with `USER_DO`/`PAIR_DO`/`TELEMETRY_DO` namespaces, `DB` (D1), `AUDIO` + `TELEMETRY` (R2), `PING_SECRET` + `OPENAI_API_KEY` + `DEEPINFRA_API_KEY` + `FCM_SERVICE_ACCOUNT` (secrets), `PUBLIC_RELAY_URL`/`TRANSCRIBE_*` (vars). D1 schema is byte-identical to `db.ts` plus `registry`.
+- Produces: `Env` with `USER_DO`/`PAIR_DO`/`TELEMETRY_DO` namespaces, `DB` (D1), `AUDIO` + `TELEMETRY` (R2), `PING_SECRET` + `OPENAI_API_KEY` + `ELEVENLABS_API_KEY` + `DEEPINFRA_API_KEY` + `FCM_SERVICE_ACCOUNT` (secrets), `PUBLIC_RELAY_URL`/`TRANSCRIBE_LANGUAGES` (vars). D1 schema is byte-identical to `db.ts` plus `registry`.
 
 - [ ] Write the smoke test → FAIL → scaffold → `bun run test:workers` PASS → Commit `feat(workers): scaffold, D1 schema, CI deploy (manual)`
 
@@ -92,19 +92,19 @@ This cannot land in pieces: the moment the stores return Promises, every call si
 
 ### Task 6: UserDO
 
-**Files:** Create `server/workers/src/do/user.ts` — hibernating `/ctl` (tags + attachments, `hello` caps on open) and `/events`; `Presence` with the alarm backstop; `DeliveryQueue` + missed/held bookkeeping (alarm-backed `endAckFallback`/`connectTimeout`/`missedGrace`); wake via ctl or FCM (`fcm.ts` unchanged, token cached in DO storage); the `/tx` socket with the idle alarm + frame stash; `emit`/`enqueue`/`onPlayed`/`onHeld`/`setTransmitting` RPC entry points.
+**Files:** Create `server/workers/src/do/user.ts` — hibernating `/ctl` (tags + attachments, `hello` caps on **every** (re)connect, per the [live-ctl handoff](2026-12-05-live-ctl-handoff.md) #4) and `/events`; `Presence` with the alarm backstop; `DeliveryQueue` + missed/held bookkeeping (alarm-backed `endAckFallback`/`connectTimeout`/`missedGrace`); wake via ctl or FCM (`fcm.ts` unchanged, token cached in DO storage); the `/tx` socket (one per call, rolled starts, idle alarm + frame stash); the per-device **stream-number counter persisted across eviction** (handoff #2); `emit`/`enqueue`/`onPlayed`/`onHeld`/`setTransmitting` RPC entry points. **Ordering invariant (handoff #1):** `incoming` → frames → `streamEnd` all leave through this one object on the receiver's ctl socket, in order — a single ordered-write entry point, not racing fire-and-forget RPCs.
 
 - [ ] Port the relevant `server.test.ts` queue/missed/held flows → implement → PASS → Commit `feat(workers): UserDO — presence, queue, wake, tx socket`
 
 ### Task 7: PairDO
 
-**Files:** Create `server/workers/src/do/pair.ts` — `MessageStore` in memory + local `/rx` sockets; `start` (buffer, **await the D1 insert**, then enqueue/live-forward), `append` (fan-out + live →`UserDO(to).ctlBytes` + `streamEnd` on end), `end` (persist D1+R2 via the Task 4 stores, reusing in-memory PCM for the final transcription pass), latch/live + grace alarm, receiver-left fallback; the streaming transcription session (outbound WS via `fetch` upgrade, `waitUntil` for the ≤15 s settle); batch `TranscriptionQueue`; retention sweep alarm.
+**Files:** Create `server/workers/src/do/pair.ts` — `MessageStore` in memory + local `/rx` sockets; `start` (buffer, **await the D1 insert**, then enqueue/live-forward), `append` (fan-out + live →`UserDO(to).ctlBytes` + `streamEnd` on end + the `steadyFrameAt` sample at the 100th frame, handoff §steady), `end` (persist D1+R2 via the Task 4 stores, reusing in-memory PCM for the final transcription pass), latch/live + grace alarm, receiver-left fallback; the ElevenLabs realtime session (outbound WS via `fetch` upgrade, `waitUntil` for the ≤15 s settle); batch `TranscriptionQueue`; retention sweep alarm.
 
 - [ ] Port the cold-wake replay + live-stream flows (incl. Review Focus 4) → implement → PASS → Commit `feat(workers): PairDO — buffers, live forwarding, transcription`
 
 ### Task 8: TelemetryDO + integration suite complete
 
-**Files:** Create `server/workers/src/do/telemetry.ts` (`MetricsBook` with an injected sink — fs append replaced by a batched R2 writer on an alarm; `/metrics/recent` from a storage-backed ring; decisions batched the same way), finish the vitest suite: DO restart mid-message (Review Focus 3), D1-down delivery (Review Focus 5), live talk parity flows from `live.server.test.ts`.
+**Files:** Create `server/workers/src/do/telemetry.ts` (`MetricsBook` with an injected sink — fs append replaced by a batched R2 writer on an alarm; `/metrics/recent` from a storage-backed ring; decisions batched the same way; live entries flush on the receiver's report alone, `pushVia === "live"`), finish the vitest suite: DO restart mid-message (Review Focus 3), D1-down delivery (Review Focus 5), and the **step-5 gate from the handoff**: the six tests of `describe("live audio over /ctl (streams)")` in `server/test/live.server.test.ts`, ported to the DO topology — frames + `streamEnd` with no `/rx`, rolled send socket with per-utterance stream numbers, non-streams receiver replaying over `/rx`, ctl death → cold fallback from frame 0, per-receiver stream numbering, and the steady sample visible in `/metrics/recent`.
 
 - [ ] tests → implement → `bun run test:workers` PASS → Commit `feat(workers): TelemetryDO + full integration suite`
 
