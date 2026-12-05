@@ -108,3 +108,45 @@ test("down twice without up is ignored", () => {
   hold.down();
   expect(calls).toEqual(["prepare", "start", "stop", "prepare"]);
 });
+
+function setupGated(kind: () => "hold" | "tap" | "ignore") {
+  const clock = fakeClock();
+  const calls: string[] = [];
+  const hold = createHold({
+    thresholdMs: 230,
+    setTimer: clock.setTimer,
+    clearTimer: clock.clearTimer,
+    kind,
+    onPrepare: () => calls.push("prepare"),
+    onStart: () => calls.push("start"),
+    onStop: () => calls.push("stop"),
+    onCancel: () => calls.push("cancel"),
+    onTap: () => calls.push("tap"),
+  });
+  return { clock, calls, hold };
+}
+
+test("kind tap (not field/focus): no prepare, no start, release is a tap, leave is nothing", () => {
+  const { clock, calls, hold } = setupGated(() => "tap");
+  hold.down();
+  expect(calls).toEqual([]);
+  expect(clock.pending()).toBe(0);
+  clock.advance(1000);
+  hold.up();
+  expect(calls).toEqual(["tap"]);
+  hold.down();
+  hold.leave();
+  hold.up();
+  expect(calls).toEqual(["tap"]);
+});
+
+test("kind ignore (a talk still settling): the whole press is nothing", () => {
+  const { clock, calls, hold } = setupGated(() => "ignore");
+  hold.down();
+  clock.advance(1000);
+  hold.up();
+  hold.down();
+  hold.leave();
+  expect(calls).toEqual([]);
+  expect(clock.pending()).toBe(0);
+});

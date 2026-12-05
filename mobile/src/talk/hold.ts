@@ -6,6 +6,11 @@ export type HoldOptions = {
   thresholdMs: number;
   setTimer: (fn: () => void, ms: number) => unknown;
   clearTimer: (h: unknown) => void;
+  /**
+   * Asked at touch-down. "hold" (default): tap or hold. "tap": this press can only be a tap (no
+   * prepare, no start; leaving is nothing). "ignore": the whole press is nothing.
+   */
+  kind?: () => "hold" | "tap" | "ignore";
   onPrepare(): void;
   onStart(): void;
   onStop(): void;
@@ -17,12 +22,18 @@ export type Hold = { down(): void; up(): void; leave(): void };
 
 export function createHold(o: HoldOptions): Hold {
   let active = false;
+  let tapOnly = false;
   let started = false;
   let timer: unknown = null;
 
   const end = (tap: boolean) => {
     if (!active) return;
     active = false;
+    if (tapOnly) {
+      tapOnly = false;
+      if (tap) o.onTap();
+      return;
+    }
     if (started) {
       started = false;
       o.onStop();
@@ -37,8 +48,12 @@ export function createHold(o: HoldOptions): Hold {
   return {
     down() {
       if (active) return;
+      const kind = o.kind?.() ?? "hold";
+      if (kind === "ignore") return;
       active = true;
       started = false;
+      tapOnly = kind === "tap";
+      if (tapOnly) return;
       o.onPrepare();
       timer = o.setTimer(() => {
         timer = null;
