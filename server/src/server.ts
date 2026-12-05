@@ -110,7 +110,7 @@ export function startRelay(opts: RelayOptions): Relay {
   const db = openDb(opts.dbPath ?? ":memory:");
   const users = new UserStore(db);
   const hub = new EventHub();
-  const audioDir = opts.audioDir ?? mkdtempSync(join(tmpdir(), "talkie-audio-"));
+  const audioDir = opts.audioDir ?? mkdtempSync(join(tmpdir(), "ping-audio-"));
   const messages = new MessageLog(db, audioDir);
   const api = createApi({
     users,
@@ -462,7 +462,7 @@ export function startRelay(opts: RelayOptions): Relay {
 
   const expected = Buffer.from(opts.secret);
   const authed = (req: Request, url: URL) => {
-    const given = Buffer.from(req.headers.get("x-talkie-secret") ?? url.searchParams.get("secret") ?? "");
+    const given = Buffer.from(req.headers.get("x-ping-secret") ?? url.searchParams.get("secret") ?? "");
     return given.length === expected.length && timingSafeEqual(given, expected);
   };
 

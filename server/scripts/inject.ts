@@ -17,7 +17,7 @@ const { values: a } = parseArgs({
     code: { type: "string" },
     wav: { type: "string", default: `${import.meta.dir}/count.wav` },
     relay: { type: "string", default: process.env.RELAY ?? "ws://localhost:8787" },
-    secret: { type: "string", default: process.env.TALKIE_SECRET ?? "dev" },
+    secret: { type: "string", default: process.env.PING_SECRET ?? "dev" },
     name: { type: "string", default: "Injector" },
   },
 });
@@ -90,7 +90,7 @@ const post = async (path: string, body: unknown, token?: string) => {
       method: "POST",
       headers: {
         "content-type": "application/json",
-        "x-talkie-secret": a.secret!,
+        "x-ping-secret": a.secret!,
         ...(token ? { authorization: `Bearer ${token}` } : {}),
       },
       body: JSON.stringify(body),
@@ -186,7 +186,7 @@ console.log(`[inject] sent ${seq} frames`);
 finished = true;
 await fetch(`${httpBase}/metrics`, {
   method: "POST",
-  headers: { "content-type": "application/json", "x-talkie-secret": a.secret! },
+  headers: { "content-type": "application/json", "x-ping-secret": a.secret! },
   body: JSON.stringify({ msgId, role: "sender", rttMs, marks: { press: 0, startSent: 0, mic: 0 } }),
 }).catch((e) => console.warn(`[inject] metrics post failed: ${(e as Error).message}`));
 await Bun.sleep(100);

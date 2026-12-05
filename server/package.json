@@ -1,5 +1,5 @@
 {
-  "name": "talkie-relay",
+  "name": "ping-relay",
   "private": true,
   "type": "module",
   "scripts": {

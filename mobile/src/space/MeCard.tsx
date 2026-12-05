@@ -94,7 +94,7 @@ export function MeCard({ visible, code, top, onEdit, onEditSound, onAdd, overrid
       </Rise>
 
       <Rise visible={visible} i={2} style={styles.list}>
-        <Row label="out loud" value={overrideText} onPress={onOverride} hint="changes when talkie may play out loud" />
+        <Row label="out loud" value={overrideText} onPress={onOverride} hint="changes when ping may play out loud" />
         <Row label="loudness" value={loudness} onPress={nextLoudness} hint="changes how loud messages play on the speaker" />
         <Row label="home" value="set it here" onPress={onSetHome} hint="saves where you are now as home" last />
       </Rise>

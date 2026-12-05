@@ -1,4 +1,4 @@
-// The missed-message deep link (talkie://friend/<id>) asks for a friend's focus. It may arrive before
+// The missed-message deep link (ping://friend/<id>) asks for a friend's focus. It may arrive before
 // boot finished or before that friend is in the list: remember it and apply it once both are true.
 // Pure; ./deeplink.ts wires it to the store.
 import type { Mode } from "./store";

@@ -261,7 +261,7 @@ object ControlLink {
 /**
  * Leaving the app during a call (live talk spec §5.3, revised 2026-12-05): the call survives the screen
  * turning off (phone in a pocket, headphones in). Going Home or to another app ends it, as before. So does
- * unlocking the phone into something other than Talkie ([ScreenOffCall]).
+ * unlocking the phone into something other than Ping ([ScreenOffCall]).
  */
 object LiveLeave {
   fun onBackground(ctx: Context) {
@@ -293,8 +293,8 @@ object LiveLeave {
 }
 
 /**
- * A call going on with the screen off. When the phone is unlocked (USER_PRESENT) and Talkie isn't back in
- * front within [GRACE_MS], the person went somewhere else: that's leaving. Ends on its own when Talkie comes
+ * A call going on with the screen off. When the phone is unlocked (USER_PRESENT) and Ping isn't back in
+ * front within [GRACE_MS], the person went somewhere else: that's leaving. Ends on its own when Ping comes
  * back to the foreground or the call ends.
  */
 object ScreenOffCall {

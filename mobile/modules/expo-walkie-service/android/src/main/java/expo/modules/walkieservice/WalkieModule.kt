@@ -343,7 +343,7 @@ class WalkieModule : Module() {
     }
 
     // The app opened this friend: the held messages are seen.
-    // Replays from the app (expo-audio) play at Talkie's capped volume, like a Loud wake (spec §6.4–§6.5).
+    // Replays from the app (expo-audio) play at Ping's capped volume, like a Loud wake (spec §6.4–§6.5).
     // Synchronous so on/off calls from JS keep their order. Never raises the system volume; in-ear it lowers the
     // stream to the cap (expo-audio's track isn't ours to attenuate).
     Function("setReplayVolume") { on: Boolean ->

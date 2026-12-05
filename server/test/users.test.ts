@@ -146,7 +146,7 @@ test("a NULL or unusable stored sound reads as the blob's default", () => {
 });
 
 test("openDb fills missing sounds from the blob and leaves set ones alone", () => {
-  const path = `${process.env.TMPDIR ?? "/tmp"}/talkie-sound-migrate-${crypto.randomUUID()}.sqlite`;
+  const path = `${process.env.TMPDIR ?? "/tmp"}/ping-sound-migrate-${crypto.randomUUID()}.sqlite`;
   const users = new UserStore(openDb(path));
   const a = users.create(mia).user;
   const b = users.create({ ...theo, sound: bell }).user;

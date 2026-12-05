@@ -19,13 +19,13 @@ class OverrideTileTest {
   @Test fun anExpiredOverrideIsAuto() {
     assertNull(shownOverride(Override.LoudOk(now), now))
     assertEquals(Override.LoudOk(now + TILE_OVERRIDE_MS), nextTileOverride(Override.Quiet(now - 1), now))
-    assertEquals("Talkie: Auto", tileText(Override.Quiet(now - 1), now).first)
+    assertEquals("Ping: Auto", tileText(Override.Quiet(now - 1), now).first)
   }
 
   @Test fun showsTheRemainingTime() {
-    assertEquals("Talkie: Loud OK" to "1 h 00 min left", tileText(Override.LoudOk(now + TILE_OVERRIDE_MS), now))
-    assertEquals("Talkie: Quiet" to "12 min left", tileText(Override.Quiet(now + 11 * 60_000 + 1), now))
+    assertEquals("Ping: Loud OK" to "1 h 00 min left", tileText(Override.LoudOk(now + TILE_OVERRIDE_MS), now))
+    assertEquals("Ping: Quiet" to "12 min left", tileText(Override.Quiet(now + 11 * 60_000 + 1), now))
     assertEquals("1 min left", tileText(Override.Quiet(now + 1), now).second)
-    assertEquals("Talkie: Quiet" to "Until you're home", tileText(Override.QuietUntilHome, now))
+    assertEquals("Ping: Quiet" to "Until you're home", tileText(Override.QuietUntilHome, now))
   }
 }

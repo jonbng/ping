@@ -165,7 +165,7 @@ test("no transcriber → none", async () => {
 });
 
 test("relay started over a DB with pending rows re-queues them and emits transcript events", async () => {
-  dir = mkdtempSync(join(tmpdir(), "talkie-transcribe-"));
+  dir = mkdtempSync(join(tmpdir(), "ping-transcribe-"));
   const dbPath = join(dir, "t.sqlite");
   const audioDir = join(dir, "audio");
   const db = openDb(dbPath);

@@ -13,7 +13,7 @@ import androidx.core.app.NotificationManagerCompat
 fun heldText(name: String, count: Int): String =
   if (count <= 1) "$name is talking · tap to listen" else "$count messages from $name"
 
-fun heldLink(friendId: String): String = "talkie://friend/$friendId?replay=latest"
+fun heldLink(friendId: String): String = "ping://friend/$friendId?replay=latest"
 
 /** One notification per friend (updated in place) for messages that were held instead of played (spec §6.4). */
 object HeldNotifier {

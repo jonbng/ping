@@ -87,7 +87,7 @@ class VolumeTest {
     val g = VolumeGuard(am, VolumeArbiter())
     g.apply(0.45f)
     g.restore()
-    am.index = 7 // user later picks the same index Talkie used
+    am.index = 7 // user later picks the same index Ping used
     g.restore()
     assertEquals(7, am.index)
   }
@@ -129,7 +129,7 @@ class VolumeTest {
     val msg = s.acquire(am, MSG)
     am.index = 10 // user presses volume-up mid-message
     val knock = s.acquire(am, KNOCK)
-    assertEquals(10, am.index) // Talkie stops touching it
+    assertEquals(10, am.index) // Ping stops touching it
     knock.release()
     msg.release()
     assertEquals(10, am.index)
@@ -219,7 +219,7 @@ class VolumeTest {
     val s = VolumeArbiter(w)
     val l = s.acquire(am, MSG)
     assertEquals(7, am.index)
-    w.fire() // Talkie's own set: must not latch
+    w.fire() // Ping's own set: must not latch
     am.index = 6; w.fire()
     am.index = 7; w.fire()
     l.release()
@@ -264,7 +264,7 @@ class VolumeTest {
 
   @Test fun reconcileRestoresOnlyIfUntouched() {
     val store = VolumeStore(InMemoryKeyValueStore())
-    // Process died while Talkie held 7: restore 12.
+    // Process died while Ping held 7: restore 12.
     store.save(12, 7)
     val untouched = FakeVolume(7)
     reconcileVolume(store, untouched)

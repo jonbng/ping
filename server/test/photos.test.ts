@@ -14,7 +14,7 @@ const JPEG: Uint8Array<ArrayBuffer> = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 1,
 let dir: string;
 let relay: Relay | undefined;
 beforeEach(() => {
-  dir = mkdtempSync(join(tmpdir(), "talkie-photos-"));
+  dir = mkdtempSync(join(tmpdir(), "ping-photos-"));
 });
 afterEach(() => {
   relay?.stop();
@@ -63,7 +63,7 @@ test("PUT/GET /messages/:id/photo: friends only, JPEG only, both sides can see i
     router: { wake: async () => ({ via: "none", sentAt: Date.now() }), notifyMissed: async () => {}, attachControl: () => () => {} },
   });
   const http = `http://localhost:${relay.port}`;
-  const H = { "x-talkie-secret": SECRET, "content-type": "application/json" };
+  const H = { "x-ping-secret": SECRET, "content-type": "application/json" };
   const auth = (t: string) => ({ ...H, authorization: `Bearer ${t}` });
   const mk = async (name: string) =>
     (await (

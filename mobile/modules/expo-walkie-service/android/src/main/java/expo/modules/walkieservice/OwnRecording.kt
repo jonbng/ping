@@ -2,7 +2,7 @@ package expo.modules.walkieservice
 
 import java.util.concurrent.ConcurrentHashMap
 
-/** Audio session ids of Talkie's own active recordings, so InputsReader can tell "another app is recording"
+/** Audio session ids of Ping's own active recordings, so InputsReader can tell "another app is recording"
  *  apart from us (activeRecordingConfigurations hides other apps' uids). */
 object OwnRecording {
   private val ids = ConcurrentHashMap.newKeySet<Int>()

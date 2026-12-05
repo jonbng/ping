@@ -1,4 +1,4 @@
-# Talkie
+# Ping
 
 Voice-first walkie-talkie messaging. Design: [docs/superpowers/specs/2026-12-05-talkie-v0-design.md](docs/superpowers/specs/2026-12-05-talkie-v0-design.md).
 
@@ -14,7 +14,7 @@ Goal: a message plays on a locked Pixel whose app was swiped away, from the firs
 ### One-time setup
 
 1. **Firebase** (needed for cold wakes; warm mode works without it):
-   - Create a Firebase project and add an Android app with package `com.jonathanbangert.talkie`.
+   - Create a Firebase project and add an Android app with package `com.jonathanbangert.ping`.
    - Download `google-services.json` to `secrets/google-services.json`.
    - Project settings → Service accounts → *Generate new private key*, saved as `secrets/fcm-service-account.json`.
    - Then add `"googleServicesFile": "../secrets/google-services.json"` under `expo.android` in `mobile/app.json` and rebuild (below).
@@ -22,33 +22,33 @@ Goal: a message plays on a locked Pixel whose app was swiped away, from the firs
 2. **JDK 21 for Gradle**: `export JAVA_HOME=/home/linuxbrew/.linuxbrew/opt/openjdk@21/libexec` (your default `java` is 25).
 3. **Pixel 8 Pro**: Developer options → USB debugging on, plug in, accept the prompt (`adb devices` shows it).
 4. **Relay secret**: `secrets/relay-secret` holds the shared secret (create one with `openssl rand -hex 16 > secrets/relay-secret`; never use a guessable value like `dev` on the public relay). The app reads it at bundle time from `mobile/.env.local` (git-ignored):
-   `printf 'EXPO_PUBLIC_TALKIE_SECRET=%s\n' "$(cat secrets/relay-secret)" > mobile/.env.local`
+   `printf 'EXPO_PUBLIC_PING_SECRET=%s\n' "$(cat secrets/relay-secret)" > mobile/.env.local`
 
 ### The relay (VPS)
 
-The app always talks to `wss://talkie.jonathanb.dk`: Caddy on `oracle.jonathanb.dk` proxies it to the relay on `127.0.0.1:8790`. The relay runs as the systemd **user** service `talkie-relay`, from `~/talkie-relay`, with its config in `~/talkie-relay.env` (`PORT`, `HOST`, `TALKIE_SECRET`, `PUBLIC_RELAY_URL`). For FCM, put the service account at `~/secrets/fcm-service-account.json` on the VPS.
+The app always talks to `wss://ping-relay.jonathanb.dk`: Caddy on `oracle.jonathanb.dk` proxies it to the relay on `127.0.0.1:8790`. The relay runs as the systemd **user** service `ping-relay`, from `~/ping-relay`, with its config in `~/ping-relay.env` (`PORT`, `HOST`, `PING_SECRET`, `PUBLIC_RELAY_URL`). For FCM, put the service account at `~/secrets/fcm-service-account.json` on the VPS.
 
 ```bash
 cd server && bun install && bun test
 ```
 
-Pushing to `main` with changes under `server/` deploys automatically ([.github/workflows/deploy-relay.yml](.github/workflows/deploy-relay.yml)): tests, rsync, restart, health check. It can also be run by hand from the Actions tab. The workflow's SSH key (secret `DEPLOY_SSH_KEY`) is locked on the VPS to `~/bin/talkie-deploy-gate`, which only allows syncing into `~/talkie-relay` and restarting the relay.
+Pushing to `main` with changes under `server/` deploys automatically ([.github/workflows/deploy-relay.yml](.github/workflows/deploy-relay.yml)): tests, rsync, restart, health check. It can also be run by hand from the Actions tab. The workflow's SSH key (secret `DEPLOY_SSH_KEY`) is locked on the VPS to `~/bin/ping-deploy-gate`, which only allows syncing into `~/ping-relay` and restarting the relay.
 
 Manual deploy (from the repo root):
 
 ```bash
-rsync -a --delete --exclude node_modules --exclude .data server/ oracle.jonathanb.dk:talkie-relay/ && ssh oracle.jonathanb.dk systemctl --user restart talkie-relay
+rsync -a --delete --exclude node_modules --exclude .data server/ oracle.jonathanb.dk:ping-relay/ && ssh oracle.jonathanb.dk systemctl --user restart ping-relay
 ```
 
 Logs:
 
 ```bash
-ssh oracle.jonathanb.dk journalctl --user -u talkie-relay -f
+ssh oracle.jonathanb.dk journalctl --user -u ping-relay -f
 ```
 
-The relay logs one `[latency]` line per message once both sides have reported. Every result is appended to `~/talkie-relay/.data/metrics.jsonl` on the VPS.
+The relay logs one `[latency]` line per message once both sides have reported. Every result is appended to `~/ping-relay/.data/metrics.jsonl` on the VPS.
 
-For a local relay instead, run `cd server && TALKIE_SECRET=dev bun src/index.ts` and change `RELAY_URL` and `EXPO_PUBLIC_TALKIE_SECRET` to match.
+For a local relay instead, run `cd server && PING_SECRET=dev bun src/index.ts` and change `RELAY_URL` and `EXPO_PUBLIC_PING_SECRET` to match.
 
 ### Build and install the app
 
@@ -83,7 +83,7 @@ cd mobile/android && ./gradlew :expo-walkie-service:testDebugUnitTest
 A fake sender plays `scripts/count.wav` ("one, two, three…") in real time (from `server/`):
 
 ```bash
-bun run inject --code <friend code> --relay wss://talkie.jonathanb.dk --secret "$(cat ../secrets/relay-secret)"
+bun run inject --code <friend code> --relay wss://ping-relay.jonathanb.dk --secret "$(cat ../secrets/relay-secret)"
 ```
 
 ### Trial protocol (spec §7)
@@ -91,7 +91,7 @@ bun run inject --code <friend code> --relay wss://talkie.jonathanb.dk --secret "
 For each receiver state, run 20 trials with the Pixel as **B**. The bench script runs them and prints median / p90 / max per segment (from `server/`):
 
 ```bash
-bun run bench --to B --relay wss://talkie.jonathanb.dk --secret "$(cat ../secrets/relay-secret)"
+bun run bench --to B --relay wss://ping-relay.jonathanb.dk --secret "$(cat ../secrets/relay-secret)"
 ```
 
 Add `--summary-only --n 10` to summarize the last 10 messages instead, for example manual sends from the Pixel.
@@ -101,7 +101,7 @@ Add `--summary-only --n 10` to summarize the last 10 messages instead, for examp
 |---|---|
 | Foreground | app open on screen |
 | Backgrounded | press Home |
-| Killed + locked | swipe Talkie away in Recents, lock the screen. **Not** Settings → Force stop: that blocks FCM until you reopen the app (OS rule). |
+| Killed + locked | swipe Ping away in Recents, lock the screen. **Not** Settings → Force stop: that blocks FCM until you reopen the app (OS rule). |
 | Warm vs cold | repeat with warm mode on and off |
 | Pocket test | lock the Pixel and leave it ≥ 60 min (Doze), then send one message |
 | Cellular | 5 trials with Wi-Fi off |
@@ -110,7 +110,7 @@ Add `--summary-only --n 10` to summarize the last 10 messages instead, for examp
 Where the results are:
 - the relay's `[latency]` lines and `server/.data/metrics.jsonl`
 - `adb logcat -s Walkie`
-- the on-device log, which survives cold wakes: `adb shell run-as com.jonathanbangert.talkie cat files/walkie.log`
+- the on-device log, which survives cold wakes: `adb shell run-as com.jonathanbangert.ping cat files/walkie.log`
 
 How to read a latency line: `total` is press → first audio written on the receiver. The segments are press→relay, relay→push, push→woken, woken→rx (socket open), rx→audio, and audio→firstOut. `senderMicWait` is press → mic live, which is when the talk cue fires. `seq0 played` means playback started at the very first frame.
 
@@ -119,7 +119,7 @@ How to read a latency line: `total` is press → first audio written on the rece
 1. Create the keystore once (you choose the passwords; never commit them):
 
    ```bash
-   keytool -genkeypair -v -keystore secrets/release.keystore -alias talkie -keyalg RSA -keysize 2048 -validity 10000
+   keytool -genkeypair -v -keystore secrets/release.keystore -alias ping -keyalg RSA -keysize 2048 -validity 10000
    ```
 
 2. Write `secrets/release.properties` (`storeFile` is relative to `secrets/`):
@@ -127,7 +127,7 @@ How to read a latency line: `total` is press → first audio written on the rece
    ```properties
    storeFile=release.keystore
    storePassword=<your store password>
-   keyAlias=talkie
+   keyAlias=ping
    keyPassword=<your key password>
    ```
 
@@ -144,7 +144,7 @@ How to read a latency line: `total` is press → first audio written on the rece
 
 ### Relay env
 
-- Set `OPENAI_API_KEY` in `~/talkie-relay.env` on the VPS. Without it, messages show "no transcript". Transcripts stream in while people talk (`gpt-live-transcribe`, a realtime transcription session per message or utterance; the relay upsamples 16 → 24 kHz). When the audio ends, `gpt-transcribe` re-transcribes the whole recording and that text is saved (the streamed text if it fails); it also transcribes when a stream fails. Both get the speakers' and their friends' names as hints. `TRANSCRIBE_LANGUAGES` (default `da,en`) and `TRANSCRIBE_DELAY` (`minimal`…`xhigh`, default `high`) tune them.
+- Set `OPENAI_API_KEY` in `~/ping-relay.env` on the VPS. Without it, messages show "no transcript". Transcripts stream in while people talk (`gpt-live-transcribe`, a realtime transcription session per message or utterance; the relay upsamples 16 → 24 kHz). When the audio ends, `gpt-transcribe` re-transcribes the whole recording and that text is saved (the streamed text if it fails); it also transcribes when a stream fails. Both get the speakers' and their friends' names as hints. `TRANSCRIBE_LANGUAGES` (default `da,en`) and `TRANSCRIBE_DELAY` (`minimal`…`xhigh`, default `high`) tune them.
 - Set `DEEPINFRA_API_KEY` there too (model `deepseek-ai/DeepSeek-V4.1-Flash-1017`, override with `DEEPINFRA_SUMMARY_MODEL`) for summaries of live talks of 2 minutes or more ([live talk design](docs/superpowers/specs/2026-12-05-live-talk-design.md)). Without it, long live talks show their transcript instead.
 - Merging to `main` deploys the relay and breaks old PoC builds (intended).
 

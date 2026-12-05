@@ -65,7 +65,7 @@ fun decide(i: Inputs): Decision {
   // The user asked for quiet: that beats even headphones.
   val ov = activeOverride(i)
   if (ov is Override.Quiet || ov is Override.QuietUntilHome) return Decision(Level.BUZZ, "override:quiet", emptyList())
-  // With confirmed headphones only a muted media volume still caps (Talkie never raises it from 0).
+  // With confirmed headphones only a muted media volume still caps (Ping never raises it from 0).
   if (headphones) {
     return if (i.mediaVolumeZero) Decision(Level.BUZZ, "headphones", listOf("media-muted"))
     else Decision(Level.LOUD, "headphones", emptyList())

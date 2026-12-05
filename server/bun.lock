@@ -3,7 +3,7 @@
   "configVersion": 1,
   "workspaces": {
     "": {
-      "name": "talkie-relay",
+      "name": "ping-relay",
       "dependencies": {
         "jose": "^6.2.18",
       },

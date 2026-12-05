@@ -86,7 +86,7 @@ export function Thread({ friend, visible, top, height, onBackground }: Props) {
   useEffect(() => {
     if (!visible) return;
     void loader.loadLatest(id).then(() => {
-      // Opened from the held notification: play what they said (at Talkie's capped volume, see replay.ts).
+      // Opened from the held notification: play what they said (at Ping's capped volume, see replay.ts).
       if (!takeReplayLatest(id)) return;
       const row = latestUnheard(useStore.getState().threads[id] ?? [], id);
       if (row) replay(row, (v) => showVoiceLevel(id, v));

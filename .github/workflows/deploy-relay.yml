@@ -1,6 +1,6 @@
 # Deploys server/ to the VPS (oracle.jonathanb.dk) on every push to main that touches it.
-# The deploy key is restricted on the VPS by ~/bin/talkie-deploy-gate: it can only rsync into
-# ~/talkie-relay and run "deploy" (bun install, restart the talkie-relay user service, health check).
+# The deploy key is restricted on the VPS by ~/bin/ping-deploy-gate: it can only rsync into
+# ~/ping-relay and run "deploy" (bun install, restart the ping-relay user service, health check).
 # Secrets: DEPLOY_SSH_KEY (private key), DEPLOY_KNOWN_HOSTS (pinned VPS host key).
 name: Deploy relay
 

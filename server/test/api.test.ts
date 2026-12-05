@@ -21,7 +21,7 @@ function boot() {
 const profile = { name: "Ada", color: "#ff6b4a", eyes: "dots", shape: "round" };
 /** What the relay sends back for `profile`: the sound derived from Ada's blob. */
 const shown = { ...profile, sound: { v: 1, voice: "marimba", motif: "knock", pitch: "mid" } };
-const H = { "x-talkie-secret": SECRET, "content-type": "application/json" };
+const H = { "x-ping-secret": SECRET, "content-type": "application/json" };
 const auth = (token: string) => ({ ...H, authorization: `Bearer ${token}` });
 
 async function mk(http: string, over: Record<string, unknown> = {}) {

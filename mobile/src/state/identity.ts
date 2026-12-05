@@ -1,6 +1,6 @@
 import * as SecureStore from "expo-secure-store";
 
-const KEY = "talkie.identity";
+const KEY = "ping.identity";
 export type Identity = { id: string; token: string };
 
 export async function loadIdentity(): Promise<Identity | null> {

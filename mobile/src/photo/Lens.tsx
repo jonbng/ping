@@ -57,7 +57,7 @@ export function Lens({ avatar, spot, open, onShot }: Props) {
       });
       if (gone) return;
       setAllowed(p.granted);
-      if (!p.granted) showStatus("Talkie needs the camera for that · your photos still work", 2400);
+      if (!p.granted) showStatus("Ping needs the camera for that · your photos still work", 2400);
     })();
     const t = setTimeout(() => !gone && setLive(true), OPEN_AFTER_MS);
     return () => {

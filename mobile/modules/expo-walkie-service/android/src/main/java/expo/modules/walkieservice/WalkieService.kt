@@ -117,7 +117,7 @@ class WalkieService : Service() {
     val buffer get() = pipe.buffer
     val truncated get() = pipe.truncated
     val client get() = pipe.client
-    /** Talkie's hold on the volume while this message plays out loud. Released on every end path. */
+    /** Ping's hold on the volume while this message plays out loud. Released on every end path. */
     @Volatile var lease: VolumeArbiter.Lease? = null
     /** Set once audio was actually written to the track. */
     @Volatile var firstAudio = false
@@ -726,7 +726,7 @@ class WalkieService : Service() {
     val pi = launch?.let { PendingIntent.getActivity(this, 0, it, PendingIntent.FLAG_IMMUTABLE) }
     return NotificationCompat.Builder(this, CHANNEL_ID)
       .setSmallIcon(android.R.drawable.ic_btn_speak_now)
-      .setContentTitle("Talkie")
+      .setContentTitle("Ping")
       .setContentText(text)
       .setOngoing(true)
       .setSilent(true)
@@ -737,7 +737,7 @@ class WalkieService : Service() {
 
   private fun acquireWakeLock() {
     val wl = wakeLock ?: (getSystemService(Context.POWER_SERVICE) as PowerManager)
-      .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "talkie:walkie").also { it.setReferenceCounted(false); wakeLock = it }
+      .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "ping:walkie").also { it.setReferenceCounted(false); wakeLock = it }
     wl.acquire(10 * 60 * 1000L) // safety timeout
   }
 
