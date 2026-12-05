@@ -6,7 +6,7 @@ import { openDb } from "./db";
 import { EventHub } from "./events";
 import { UserStore, type User } from "./users";
 import { DeliveryQueue } from "./deliveryQueue";
-import { MessageStore, type StoredMessage } from "./messageStore";
+import { ForbiddenError, MessageStore, type StoredMessage } from "./messageStore";
 import { MetricsBook } from "./metrics";
 import { FRAME_HEADER_BYTES, parseControl, type ServerControl } from "./protocol";
 import type { ControlChannel, WakeResult } from "./push/router";
@@ -48,6 +48,8 @@ type WsData =
   | { kind: "rx"; deviceId: string; msgId: string; unsubscribe?: () => void; closed?: boolean }
   | { kind: "ctl"; deviceId: string; detach?: () => void }
   | { kind: "events"; userId?: string; unsubscribe?: () => void };
+
+const jerr = (status: number, error: string) => Response.json({ error }, { status });
 
 const sendJson = (ws: ServerWebSocket<WsData>, m: ServerControl): void => {
   ws.send(JSON.stringify(m));
@@ -131,14 +133,14 @@ export function startRelay(opts: RelayOptions): Relay {
     async fetch(req, srv) {
       const url = new URL(req.url);
       if (url.pathname === "/health") return new Response("ok");
-      if (!authed(req, url)) return new Response("unauthorized", { status: 401 });
+      if (!authed(req, url)) return jerr(401, "unauthorized");
       const me = bearer(req, url);
-      const unauthorized = () => Response.json({ error: "unauthorized" }, { status: 401 });
+      const unauthorized = () => jerr(401, "unauthorized");
 
       if (url.pathname === "/events") {
         return srv.upgrade(req, { data: { kind: "events", userId: me?.id } })
           ? undefined
-          : new Response("upgrade failed", { status: 400 });
+          : jerr(400, "upgrade_failed");
       }
 
       if (url.pathname === "/tx" || url.pathname === "/ctl" || url.pathname.startsWith("/rx/")) {
@@ -151,7 +153,7 @@ export function startRelay(opts: RelayOptions): Relay {
             : url.pathname === "/ctl"
               ? { kind: "ctl", deviceId }
               : { kind: "rx", deviceId, msgId: decodeURIComponent(url.pathname.slice(4)) };
-        return srv.upgrade(req, { data }) ? undefined : new Response("upgrade failed", { status: 400 });
+        return srv.upgrade(req, { data }) ? undefined : jerr(400, "upgrade_failed");
       }
 
       const apiRes = await api(req, url, me);
@@ -159,30 +161,30 @@ export function startRelay(opts: RelayOptions): Relay {
 
       if (req.method === "GET" && url.pathname === "/metrics/recent")
         return Response.json(metrics.recent(Number(url.searchParams.get("n") ?? 20) || 20));
-      if (req.method !== "POST") return new Response("not found", { status: 404 });
+      if (req.method !== "POST") return jerr(404, "not_found");
       const b = await body(req);
       switch (url.pathname) {
         case "/register":
           if (!me) return unauthorized();
           if (!str(b.deviceId) || !str(b.token) || (b.platform !== "android" && b.platform !== "ios"))
-            return new Response("bad request", { status: 400 });
-          if (b.deviceId !== me.id) return Response.json({ error: "forbidden" }, { status: 403 });
+            return jerr(400, "bad_request");
+          if (b.deviceId !== me.id) return jerr(403, "forbidden");
           registry.upsert({ deviceId: b.deviceId, platform: b.platform, token: b.token });
           log(`[register] ${b.deviceId} (${b.platform})`);
           return new Response(null, { status: 204 });
         case "/played":
           if (!me) return unauthorized();
-          if (!str(b.deviceId) || !str(b.msgId)) return new Response("bad request", { status: 400 });
-          if (b.deviceId !== me.id) return Response.json({ error: "forbidden" }, { status: 403 });
+          if (!str(b.deviceId) || !str(b.msgId)) return jerr(400, "bad_request");
+          if (b.deviceId !== me.id) return jerr(403, "forbidden");
           queue.onPlayed(b.deviceId, b.msgId);
           return new Response(null, { status: 204 });
         case "/metrics":
           if (!str(b.msgId) || (b.role !== "sender" && b.role !== "receiver") || typeof b.marks !== "object")
-            return new Response("bad request", { status: 400 });
+            return jerr(400, "bad_request");
           metrics.report(b.msgId, b.role, { rttMs: Number(b.rttMs ?? 0), marks: b.marks as Record<string, number> });
           return new Response(null, { status: 204 });
         default:
-          return new Response("not found", { status: 404 });
+          return jerr(404, "not_found");
       }
     },
     websocket: {
@@ -195,22 +197,37 @@ export function startRelay(opts: RelayOptions): Relay {
           d.detach = opts.router.attachControl(d.deviceId, { send: (m) => sendJson(ws, m) });
           log(`[ctl] ${d.deviceId} attached (warm)`);
         } else if (d.kind === "rx") {
-          metrics.server(d.msgId, { rxAccepted: Date.now() });
-          queue.onRxConnected(d.deviceId, d.msgId);
           store
-            .subscribe(d.msgId, {
-              onFrame: (f) => ws.send(f),
-              onEnd: (truncated) => {
-                sendJson(ws, { type: "end", truncated });
-                ws.close(1000);
+            .subscribe(
+              d.msgId,
+              {
+                onFrame: (f) => ws.send(f),
+                onEnd: (truncated) => {
+                  sendJson(ws, { type: "end", truncated });
+                  ws.close(1000);
+                },
               },
-            })
+              // Only the sender or recipient may listen. Checked once the message exists (rx may connect first).
+              (m) => {
+                if (m.from !== d.deviceId && m.to !== d.deviceId) return false;
+                if (m.to === d.deviceId) {
+                  metrics.server(d.msgId, { rxAccepted: Date.now() });
+                  queue.onRxConnected(d.deviceId, d.msgId);
+                }
+                return true;
+              },
+            )
             .then((off) => {
               // The socket may have closed while we waited for "start": don't leave a subscriber behind.
               if (d.closed) off();
               else d.unsubscribe = off;
             })
-            .catch(() => {
+            .catch((e) => {
+              if (e instanceof ForbiddenError) {
+                sendJson(ws, { type: "error", code: "forbidden", message: "not_yours" });
+                ws.close(4403);
+                return;
+              }
               sendJson(ws, { type: "error", code: "unknown_msg" });
               ws.close(4404);
             });

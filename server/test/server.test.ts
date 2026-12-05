@@ -191,5 +191,35 @@ describe("relay server", () => {
     expect((await fetch(`${http}/metrics/recent`)).status).toBe(401);
     tx.close();
   });
-});
 
+  test("every non-2xx HTTP error body is JSON {error}", async () => {
+    const { http, tA } = boot();
+    const bad = await fetch(`${http}/register`, { method: "POST", headers: { "x-talkie-secret": "bad" }, body: "{}" });
+    expect([bad.status, await bad.json()]).toEqual([401, { error: "unauthorized" }]);
+    const h = { "x-talkie-secret": SECRET, authorization: `Bearer ${tA}` };
+    const reg = await fetch(`${http}/register`, { method: "POST", headers: h, body: "{}" });
+    expect([reg.status, await reg.json()]).toEqual([400, { error: "bad_request" }]);
+    const nf = await fetch(`${http}/nope`, { method: "POST", headers: h, body: "{}" });
+    expect([nf.status, await nf.json()]).toEqual([404, { error: "not_found" }]);
+    const nf2 = await fetch(`${http}/nope`, { headers: h });
+    expect([nf2.status, await nf2.json()]).toEqual([404, { error: "not_found" }]);
+  });
+
+  test("a user who is neither sender nor recipient cannot stream /rx (4403, no frames); recipient still can", async () => {
+    const { base, A, B, tA, tB } = boot();
+    const c = relay!.users.create({ name: "C", color: "#ff6b4a", eyes: "dots", shape: "round" });
+    const tx = await open(`${base}/tx?deviceId=${A}&token=${tA}&secret=${SECRET}`);
+    tx.send(start("priv", A, B));
+    tx.send(frame(0));
+    await Bun.sleep(30);
+    const rxC = collect(await open(`${base}/rx/priv?deviceId=${c.user.id}&token=${c.token}&secret=${SECRET}`));
+    expect(await rxC.closed).toBe(4403);
+    expect(rxC.frames).toEqual([]);
+    expect(rxC.texts).toEqual([{ type: "error", code: "forbidden", message: "not_yours" }]);
+    const rxB = collect(await open(`${base}/rx/priv?deviceId=${B}&token=${tB}&secret=${SECRET}`));
+    tx.send(frame(1));
+    tx.send(JSON.stringify({ type: "end" }));
+    expect(await rxB.closed).toBe(1000);
+    expect(rxB.frames).toEqual([0, 1]);
+  });
+});
