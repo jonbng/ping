@@ -20,7 +20,7 @@ const BREAKDOWN_FIELDS: (keyof Breakdown)[] = [
   "senderMicWait",
 ];
 // Durations/counts the receiver stores directly as marks (Marks.set).
-const RECEIVER_VALUES = ["dnsMs", "tcpMs", "tlsMs", "upgradeMs", "underruns", "catchUpMs"];
+const RECEIVER_VALUES = ["dnsMs", "tcpMs", "tlsUpgradeMs", "underruns", "catchUpMs"];
 // Sender marks reported relative to the press.
 const SENDER_SINCE_PRESS = ["micCreated", "micStarted"];
 
