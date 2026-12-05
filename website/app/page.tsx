@@ -45,6 +45,24 @@ export default function Home() {
         <a href={ANDROID_APK}>Android</a>
         <a href={IOS_TESTFLIGHT}>iOS</a>
       </nav>
+      <section className="phones" aria-label="Ping on a phone">
+        <div className="phone">
+          <img
+            src="/friends.jpg"
+            alt="Ping on a phone, with friends Johannes and Yanqi as blobs."
+            width={919}
+            height={2048}
+          />
+        </div>
+        <div className="phone">
+          <img
+            src="/message.jpg"
+            alt="A voice message transcribed as: Hello. Can you hear me?"
+            width={919}
+            height={2048}
+          />
+        </div>
+      </section>
       <footer>
         <Link href="/privacy">Privacy</Link>
       </footer>

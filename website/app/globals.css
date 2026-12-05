@@ -203,6 +203,40 @@ footer {
   outline-offset: 3px;
 }
 
+.phones {
+  display: flex;
+  justify-content: center;
+  align-items: flex-start;
+  gap: clamp(14px, 3vw, 32px);
+  width: min(100%, 520px);
+  margin: 56px auto 0;
+}
+
+.phone {
+  flex: 1 1 0;
+  max-width: 220px;
+  padding: 11px;
+  border-radius: 42px;
+  background: #0e0c0b;
+  box-shadow:
+    0 0 0 1px oklch(1 0 0 / 0.1),
+    inset 0 0 0 2px #3c352f,
+    0 22px 44px oklch(0 0 0 / 0.45);
+}
+
+.phone + .phone {
+  margin-top: clamp(18px, 4vw, 44px);
+}
+
+.phone img {
+  display: block;
+  width: 100%;
+  height: auto;
+  border-radius: 31px;
+  outline: 1px solid oklch(1 0 0 / 0.1);
+  outline-offset: -1px;
+}
+
 /* ─── the privacy page: a readable left-aligned column ─────────────────── */
 
 .policy {
