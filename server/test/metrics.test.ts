@@ -28,5 +28,12 @@ describe("computeBreakdown", () => {
     expect(line).toContain("m1");
     expect(line).toContain("via=fcm");
     expect(line).toContain("total=905ms");
+    expect(line).toContain("rtt tx=40 rx=60");
+    expect(line).not.toContain("RTT-MISSING");
+  });
+
+  test("formatLine flags a missing RTT, which makes the anchoring unreliable", () => {
+    const b = computeBreakdown(server, sender, { ...receiver, rttMs: 0 });
+    expect(formatLine("m1", b, "fcm")).toContain("RTT-MISSING");
   });
 });

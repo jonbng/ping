@@ -40,7 +40,8 @@ describe("FcmSender", () => {
     const body = JSON.parse(f.calls[1]!.body);
     expect(body.message.token).toBe("devtoken");
     expect(body.message.android.priority).toBe("HIGH");
-    expect(body.message.android.ttl).toBe("60s");
+    // Must not outlive the queue's 30 s connect timeout, or a late push replays a stale message.
+    expect(body.message.android.ttl).toBe("30s");
     expect(body.message.notification).toBeUndefined();
     for (const v of Object.values(body.message.data)) expect(typeof v).toBe("string");
     expect(body.message.data.serverSentAt).toBe("123");
