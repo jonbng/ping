@@ -144,7 +144,7 @@ How to read a latency line: `total` is press → first audio written on the rece
 
 ### Relay env
 
-- Set `OPENAI_API_KEY` in `~/talkie-relay.env` on the VPS. Without it, messages show "no transcript". Transcripts stream in while people talk (`gpt-live-transcribe`, a realtime transcription session per message or utterance; the relay upsamples 16 → 24 kHz). If a stream fails, `gpt-4o-mini-transcribe` transcribes the saved audio instead.
+- Set `OPENAI_API_KEY` in `~/talkie-relay.env` on the VPS. Without it, messages show "no transcript". Transcripts stream in while people talk (`gpt-live-transcribe`, a realtime transcription session per message or utterance; the relay upsamples 16 → 24 kHz). When the audio ends, `gpt-transcribe` re-transcribes the whole recording and that text is saved (the streamed text if it fails); it also transcribes when a stream fails. Both get the speakers' and their friends' names as hints. `TRANSCRIBE_LANGUAGES` (default `da,en`) and `TRANSCRIBE_DELAY` (`minimal`…`xhigh`, default `high`) tune them.
 - Set `DEEPINFRA_API_KEY` there too (model `deepseek-ai/DeepSeek-V4.1-Flash-1017`, override with `DEEPINFRA_SUMMARY_MODEL`) for summaries of live talks of 2 minutes or more ([live talk design](docs/superpowers/specs/2026-12-05-live-talk-design.md)). Without it, long live talks show their transcript instead.
 - Merging to `main` deploys the relay and breaks old PoC builds (intended).
 
