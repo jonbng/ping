@@ -3,7 +3,7 @@
 Voice-first walkie-talkie messaging. Design: [docs/superpowers/specs/2026-12-05-talkie-v0-design.md](docs/superpowers/specs/2026-12-05-talkie-v0-design.md).
 
 ```
-server/   Bun relay: buffers each message from the button press, queues per receiver, wakes via FCM or warm socket
+server/   Relay. Production is the Cloudflare Worker in server/workers. server/src is the shared core.
 mobile/   Expo app (SDK 58) + local native module mobile/modules/expo-walkie-service (Android, Kotlin)
 website/  Next.js 16 one-pager: logo, name, tagline
 ```
@@ -25,29 +25,29 @@ Goal: a message plays on a locked Pixel whose app was swiped away, from the firs
 4. **Relay secret**: `secrets/relay-secret` holds the shared secret (create one with `openssl rand -hex 16 > secrets/relay-secret`; never use a guessable value like `dev` on the public relay). The app reads it at bundle time from `mobile/.env.local` (git-ignored):
    `printf 'EXPO_PUBLIC_PING_SECRET=%s\n' "$(cat secrets/relay-secret)" > mobile/.env.local`
 
-### The relay (VPS)
+### The relay (Cloudflare Workers)
 
-The app always talks to `wss://ping-relay.jonathanb.dk`: Caddy on `oracle.jonathanb.dk` proxies it to the relay on `127.0.0.1:8790`. The relay runs as the systemd **user** service `ping-relay`, from `~/ping-relay`, with its config in `~/ping-relay.env` (`PORT`, `HOST`, `PING_SECRET`, `PUBLIC_RELAY_URL`). For FCM, put the service account at `~/secrets/fcm-service-account.json` on the VPS.
+The app talks to `wss://api.joinping.dk`. Production is the Worker in `server/workers` (Durable Objects, D1, R2). `server/src` is the shared core. `bun src/index.ts` runs that core on your machine and is not what production deploys.
 
 ```bash
-cd server && bun install && bun test
+cd server && bun install && bun test && bun run test:workers
 ```
 
-Pushing to `main` with changes under `server/` deploys automatically ([.github/workflows/deploy-relay.yml](.github/workflows/deploy-relay.yml)): tests, rsync, restart, health check. It can also be run by hand from the Actions tab. The workflow's SSH key (secret `DEPLOY_SSH_KEY`) is locked on the VPS to `~/bin/ping-deploy-gate`, which only allows syncing into `~/ping-relay` and restarting the relay.
+Pushing to `main` with changes under `server/` deploys the Worker ([.github/workflows/deploy-workers.yml](.github/workflows/deploy-workers.yml)): unit tests, the Workers suite, then `wrangler deploy`. It can also be run by hand from the Actions tab. The workflow uses the `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` secrets.
 
-Manual deploy (from the repo root):
+Manual deploy (from `server/`):
 
 ```bash
-rsync -a --delete --exclude node_modules --exclude .data server/ oracle.jonathanb.dk:ping-relay/ && ssh oracle.jonathanb.dk systemctl --user restart ping-relay
+cd workers && npx wrangler deploy
 ```
 
 Logs:
 
 ```bash
-ssh oracle.jonathanb.dk journalctl --user -u ping-relay -f
+cd server/workers && npx wrangler tail
 ```
 
-The relay logs one `[latency]` line per message once both sides have reported. Every result is appended to `~/ping-relay/.data/metrics.jsonl` on the VPS.
+The relay logs one `[latency]` line per message once both sides have reported. Batches land in the `ping-relay` R2 bucket under `telemetry/metrics/`.
 
 For a local relay instead, run `cd server && PING_SECRET=dev bun src/index.ts` and change `RELAY_URL` and `EXPO_PUBLIC_PING_SECRET` to match.
 
@@ -84,7 +84,7 @@ cd mobile/android && ./gradlew :expo-walkie-service:testDebugUnitTest
 A fake sender plays `scripts/count.wav` ("one, two, three…") in real time (from `server/`):
 
 ```bash
-bun run inject --code <friend code> --relay wss://ping-relay.jonathanb.dk --secret "$(cat ../secrets/relay-secret)"
+bun run inject --code <friend code> --relay wss://api.joinping.dk --secret "$(cat ../secrets/relay-secret)"
 ```
 
 ### Trial protocol (spec §7)
@@ -92,7 +92,7 @@ bun run inject --code <friend code> --relay wss://ping-relay.jonathanb.dk --secr
 For each receiver state, run 20 trials with the Pixel as **B**. The bench script runs them and prints median / p90 / max per segment (from `server/`):
 
 ```bash
-bun run bench --to B --relay wss://ping-relay.jonathanb.dk --secret "$(cat ../secrets/relay-secret)"
+bun run bench --to B --relay wss://api.joinping.dk --secret "$(cat ../secrets/relay-secret)"
 ```
 
 Add `--summary-only --n 10` to summarize the last 10 messages instead, for example manual sends from the Pixel.
@@ -145,9 +145,12 @@ How to read a latency line: `total` is press → first audio written on the rece
 
 ### Relay env
 
-- Set `ELEVENLABS_API_KEY` in `~/ping-relay.env` on the VPS. Transcripts stream in while people talk (`scribe_v3_live`, a realtime transcription session per message or utterance; the relay feeds it the 16 kHz PCM as-is). Also set `OPENAI_API_KEY`: when the audio ends, `gpt-transcribe` re-transcribes the whole recording and that text is saved (the streamed text if it fails or the key is missing); it also transcribes when a stream fails. Without either key, messages show "no transcript". Both passes get the speakers' and their friends' names as hints. `TRANSCRIBE_LANGUAGES` (default `da,en`) tunes them. The same `ELEVENLABS_API_KEY` also enables **message dubbing** (the translation feature): a recipient who turned it on can have a voice message dubbed into their language (`POST /messages/:id/translation?language=`, ElevenLabs `dubbing_v2` per language, opt-in only).
-- Set `DEEPINFRA_API_KEY` there too (model `deepseek-ai/DeepSeek-V4.1-Flash-1017`, override with `DEEPINFRA_SUMMARY_MODEL`) for summaries of live talks of 2 minutes or more ([live talk design](docs/superpowers/specs/2026-12-05-live-talk-design.md)). Without it, long live talks show their transcript instead.
-- Merging to `main` deploys the relay and breaks old PoC builds (intended).
+Worker secrets, set from `server/workers` with `npx wrangler secret put <NAME>`:
+
+- `ELEVENLABS_API_KEY`. Transcripts stream in while people talk (`scribe_v3_live`, a realtime transcription session per message or utterance; the relay feeds it the 16 kHz PCM as-is). Also `OPENAI_API_KEY`: when the audio ends, `gpt-transcribe` re-transcribes the whole recording and that text is saved (the streamed text if it fails or the key is missing); it also transcribes when a stream fails. Without either key, messages show "no transcript". Both passes get the speakers' and their friends' names as hints. `TRANSCRIBE_LANGUAGES` (default `da,en`, a var in `wrangler.toml`) tunes them. The same `ELEVENLABS_API_KEY` also enables **message dubbing** (the translation feature): a recipient who turned it on can have a voice message dubbed into their language (`POST /messages/:id/translation?language=`, ElevenLabs `dubbing_v2` per language, opt-in only).
+- `DEEPINFRA_API_KEY` (model `deepseek-ai/DeepSeek-V4.1-Flash-1017`, override with the `DEEPINFRA_SUMMARY_MODEL` secret) for summaries of live talks of 2 minutes or more ([live talk design](docs/superpowers/specs/2026-12-05-live-talk-design.md)). Without it, long live talks show their transcript instead.
+- `PING_SECRET` and `FCM_SERVICE_ACCOUNT` (the Firebase service-account JSON).
+- Merging `server/` changes to `main` deploys the Worker.
 
 ### Known limits
 
@@ -164,9 +167,8 @@ Received messages are dubbed when replayed; live audio and your own recordings s
 in the original language. Dubbing can take a few minutes. Turning it off prevents
 future submissions; it cannot cancel a project already submitted to ElevenLabs.
 
-The Bun relay reads `ELEVENLABS_API_KEY` from its server environment. The Cloudflare
-relay uses the same name as a Worker secret (`wrangler secret put ELEVENLABS_API_KEY`
-from `server/workers`). Enable Dubbing access on the key. Both backends deduplicate
-jobs per message/language. The authenticated status response returns a temporary
-signed audio URL; playback sends no Ping credentials to that URL. App bundles and
-the backend must both be updated to use this feature.
+The relay reads `ELEVENLABS_API_KEY` as a Worker secret (`wrangler secret put ELEVENLABS_API_KEY`
+from `server/workers`). Enable Dubbing access on the key. Jobs are deduplicated
+per message and language. The authenticated status response returns a temporary
+signed audio URL; playback sends no Ping credentials to that URL. The app bundle and
+the Worker must both be updated to use this feature.

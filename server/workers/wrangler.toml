@@ -1,5 +1,5 @@
-# The Workers relay (workers-relay design §5, plan Task 3). The Bun shell (server/src/index.ts) keeps
-# running the same portable core until the VPS retires; this app imports only the runtime-neutral
+# The Workers relay (workers-relay design §5). Production is this Worker. `bun src/index.ts`
+# still runs the same portable core locally. This app imports only the runtime-neutral
 # modules from ../../src — no node:/bun: imports, no nodejs_compat flag.
 name = "ping-relay"
 main = "src/index.ts"
