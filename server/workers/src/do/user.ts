@@ -347,7 +347,15 @@ export class RelayUser extends DurableObject<Env> {
     const friends = await this.friendsOf(deviceId);
     if (c.to === c.from || !friends.includes(c.to)) return refuse("not_friends");
     const r = await this.pairStub(deviceId, c.to)
-      .start({ msgId: c.msgId, from: c.from, to: c.to, senderName: c.senderName ?? c.from, codec: c.codec, mode: c.mode })
+      .start({
+        msgId: c.msgId,
+        from: c.from,
+        to: c.to,
+        senderName: c.senderName ?? c.from,
+        codec: c.codec,
+        mode: c.mode,
+        fromHere: this.presence.isHere(deviceId),
+      })
       .catch((e): { error: string } => ({ error: String(e) }));
     if ("error" in r) {
       this.sendToKind("tx", { type: "error", code: "bad_request", message: r.error });
@@ -576,12 +584,13 @@ export class RelayUser extends DurableObject<Env> {
     return false;
   }
 
-  /** A live stream to this user: records it and sends `incoming`, assigning its stream number. */
-  async liveIncoming(m: { msgId: string; from: string; senderName: string; serverSentAt: number }): Promise<{ stream: number | null }> {
+  /** A live stream to this user: records it and sends `incoming`, assigning its stream number.
+   *  `sent` is false when there is no ctl socket at all — the caller falls back to the cold path. */
+  async liveIncoming(m: { msgId: string; from: string; senderName: string; serverSentAt: number }): Promise<{ stream: number | null; sent: boolean }> {
     await this.ensure();
     this.liveStreams.set(m.msgId, m.from);
     const stream = this.presence.canStream(this.userId()) ? await this.nextStream() : null;
-    const sent = this.ctlSend({
+    const sent = await this.ctlSend({
       type: "incoming",
       msgId: m.msgId,
       from: m.from,
@@ -592,9 +601,9 @@ export class RelayUser extends DurableObject<Env> {
     });
     if (!sent) {
       this.liveStreams.delete(m.msgId);
-      return { stream: null };
+      return { stream: null, sent: false };
     }
-    return { stream };
+    return { stream, sent: true };
   }
 
   /** The live stream is over (all its frames sent); closes the number and stops tracking it. */
@@ -628,6 +637,17 @@ export class RelayUser extends DurableObject<Env> {
     await this.ensure();
     this.queue.onMessageEnded(msgId);
     await this.persist();
+  }
+
+  /** The PairDO persisted a message (PairDO.end): a missed candidate can now be notified. */
+  async onKept(msgId: string): Promise<void> {
+    await this.ensure();
+    if (!this.book.missedCandidates.includes(msgId)) return;
+    const messages = new D1MessageLog(this.env.DB, this.env.AUDIO);
+    const row = await messages.get(msgId);
+    if (!row) return;
+    this.book.missedCandidates = this.book.missedCandidates.filter((id) => id !== msgId);
+    await this.notifyMissed(msgId, messages, row.from, row.to);
   }
 
   async onPlayed(receiverId: string, msgId: string): Promise<void> {
