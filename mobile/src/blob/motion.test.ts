@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { BLINK_AT_S, BLINK_MIN, blinkScaleY, bodyScale } from "./motion";
+import { BLINK_AT_S, BLINK_MIN, blinkScaleY, bodyScale, glanceAmount } from "./motion";
 
 test("breathing peaks at 1.018 mid-cycle and rests at 1", () => {
   expect(bodyScale(0, 0, 0, 0)).toBeCloseTo(1, 6);
@@ -34,4 +34,18 @@ test("blink closes to 0.08 at 97% of the 7 s cycle, for ~120 ms", () => {
   expect(blinkScaleY(1, 0)).toBe(1);
   expect(blinkScaleY(BLINK_AT_S + 7, 0)).toBeCloseTo(BLINK_MIN, 6);
   expect(blinkScaleY(BLINK_AT_S - 1.7, 1.7)).toBeCloseTo(BLINK_MIN, 6);
+});
+
+test("glance: eases in, holds, eases out, rests; never past 1", () => {
+  const at = (t: number) => glanceAmount(t - 2, 0); // phase 0 starts the cycle at t = -2
+  expect(at(0)).toBe(0);
+  expect(at(0.125)).toBeCloseTo(0.5);
+  expect(at(0.5)).toBe(1);
+  expect(at(1.375)).toBeCloseTo(0.5);
+  expect(at(3)).toBe(0);
+  for (let t = 0; t < 12; t += 0.05) {
+    const g = glanceAmount(t, 1.3);
+    expect(g).toBeGreaterThanOrEqual(0);
+    expect(g).toBeLessThanOrEqual(1);
+  }
 });

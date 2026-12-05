@@ -15,7 +15,7 @@ import { Easing, useDerivedValue, useSharedValue, withTiming, type SharedValue }
 import { SHAPES, type Avatar } from "./catalog";
 import { useBlobClock } from "./clock";
 import { eyeParts, inkFor, lighten, shapePath, type EyePart } from "./geometry";
-import { blinkScaleY, bodyScale, WOBBLE_MIN } from "./motion";
+import { blinkScaleY, bodyScale, glanceAmount, WOBBLE_MIN } from "./motion";
 
 type Props = {
   avatar: Avatar;
@@ -26,8 +26,13 @@ type Props = {
   phase?: number;
   /** 0..1, shrinks the blob by up to 6% ("getting ready"). */
   squeeze?: SharedValue<number>;
-  /** Live talk (spec §5.1): they have the app open. The eyes open a little wider (eased, no overshoot). */
+  /**
+   * Live talk: they have the app open. Awake eyes are fully open; away ones are drowsy, lids half down.
+   * Undefined: always open (your own blob, the blob maker).
+   */
   awake?: boolean;
+  /** Awake: now and then glance up-right, toward your blob in the corner (about 1 s in every 6). */
+  glance?: boolean;
 };
 
 const pathCache = new Map<string, SkPath>();
@@ -89,16 +94,21 @@ export function Eye({ part }: { part: EyePart }) {
   }
 }
 
-/** How much wider awake eyes are. */
-const AWAKE_EYES = 0.14;
 const AWAKE_EASE = { duration: 600, easing: Easing.bezier(0.22, 1, 0.36, 1) };
+/** Drowsy eyes: this much of their height, a little lower. */
+const DROWSY_LID = 0.42;
+const DROWSY_DROP = 2.2;
 
-export function Blob({ avatar, size, level, phase = 0, squeeze, awake = false }: Props) {
+export function Blob({ avatar, size, level, phase = 0, squeeze, awake = true, glance = false }: Props) {
   const zero = useSharedValue(0);
   const wake = useSharedValue(awake ? 1 : 0);
   useEffect(() => {
     wake.value = withTiming(awake ? 1 : 0, AWAKE_EASE);
   }, [awake, wake]);
+  const glancing = useSharedValue(glance ? 1 : 0);
+  useEffect(() => {
+    glancing.value = glance ? 1 : 0;
+  }, [glance, glancing]);
   const lv = level ?? zero;
   const sq = squeeze ?? zero;
 
@@ -120,10 +130,15 @@ export function Blob({ avatar, size, level, phase = 0, squeeze, awake = false }:
   });
 
   const bodyTransform = useDerivedValue(() => [{ scale: bodyScale(clock.value, phase, lv.value, sq.value) }]);
-  const eyesTransform = useDerivedValue(() => [
-    { scale: 1 + AWAKE_EYES * wake.value },
-    { scaleY: blinkScaleY(clock.value, phase) },
-  ]);
+  const eyesTransform = useDerivedValue(() => {
+    const w = wake.value;
+    const g = glancing.value * w * glanceAmount(clock.value, phase);
+    return [
+      { translateX: 3.5 * g },
+      { translateY: DROWSY_DROP * (1 - w) - 2.5 * g },
+      { scaleY: (DROWSY_LID + (1 - DROWSY_LID) * w) * blinkScaleY(clock.value, phase) },
+    ];
+  });
 
   const center = vec(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2);
 

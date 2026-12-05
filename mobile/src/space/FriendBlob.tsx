@@ -3,7 +3,7 @@
 // With `hold` (friends), the touch is driven entirely by the hold: tap = focus, hold = talk; no
 // Pressable, so no onPress/onLongPress can fire alongside it.
 import { useEffect, useRef } from "react";
-import { Pressable, StyleSheet, Text, View, type GestureResponderEvent } from "react-native";
+import { Pressable, StyleSheet, Text, Vibration, View, type GestureResponderEvent } from "react-native";
 import Animated, {
   Easing,
   useAnimatedStyle,
@@ -14,7 +14,6 @@ import Animated, {
 import { Blob } from "../blob/Blob";
 import type { Avatar } from "../blob/catalog";
 import type { Hold } from "../talk/hold";
-import { isLatchSlide, LATCH_DX } from "../talk/live";
 import type { Spot } from "./layout";
 
 export const MOVE = { duration: 600, easing: Easing.bezier(0.22, 1, 0.36, 1) };
@@ -43,12 +42,19 @@ type Props = {
   hold?: Hold;
   level?: SharedValue<number>;
   squeeze?: SharedValue<number>;
-  /** Live talk (spec §5.1): they're here (wider eyes), so a sideways slide during a hold latches (§5.3). */
+  /** Live talk: they have the app open (eyes open), or away (drowsy). */
   awake?: boolean;
-  /** Live talk (spec §5.3): this person's mic is latched; a small mark sits at the blob's side. */
-  latched?: boolean;
-  /** Accessibility: the latch mark's label and action (your own blob: hang up). */
-  latchLabel?: string;
+  /** Now and then glance up toward your blob in the corner (a friend who's here, in the field). */
+  glance?: boolean;
+  /**
+   * Live talk: while holding this friend, your own blob waits here (root coordinates). Sliding the finger onto
+   * it locks you in (hold.latch); until then the finger may wander anywhere without ending the hold.
+   */
+  seat?: Spot;
+  /** Step back (faded) while you're holding someone else. */
+  dim?: boolean;
+  /** A second, quieter line under the name (e.g. "holds to talk", "on · hold to join"). */
+  sub?: string;
 };
 
 export function FriendBlob(p: Props) {
@@ -60,7 +66,11 @@ export function FriendBlob(p: Props) {
   const nameOn = useSharedValue(0);
   const placed = useRef(spot !== undefined);
   // Where the current touch started (page coords); null = no touch, or it already left.
-  const touch = useRef<{ x: number; y: number } | null>(null);
+  const touch = useRef<{ x: number; y: number; rx: number; ry: number } | null>(null);
+  const spotNow = useRef(spot);
+  useEffect(() => {
+    spotNow.current = spot;
+  }, [spot]);
   const sizeNow = useRef(spot?.size ?? 0);
   useEffect(() => {
     if (spot) sizeNow.current = spot.size;
@@ -79,12 +89,12 @@ export function FriendBlob(p: Props) {
         y.value = withTiming(spot.y, MOVE);
         size.value = withTiming(spot.size, MOVE);
       }
-      shown.value = withTiming(1, FADE);
+      shown.value = withTiming(p.dim ? 0.25 : 1, FADE);
     } else {
       shown.value = withTiming(0, FADE);
       size.value = withTiming(size.value * 0.6, MOVE);
     }
-  }, [spot?.x, spot?.y, spot?.size]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [spot?.x, spot?.y, spot?.size, p.dim]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const nameVisible = !!(p.showName && spot && p.name);
   useEffect(() => {
@@ -99,18 +109,6 @@ export function FriendBlob(p: Props) {
       { scale: size.value / base },
     ],
   }));
-  const latchOn = useSharedValue(p.latched ? 1 : 0);
-  useEffect(() => {
-    latchOn.value = withTiming(p.latched ? 1 : 0, FADE);
-  }, [p.latched, latchOn]);
-  const markStyle = useAnimatedStyle(() => ({
-    opacity: latchOn.value * shown.value,
-    transform: [
-      { translateX: x.value + size.value * 0.42 },
-      { translateY: y.value - MARK_H / 2 },
-      { scaleX: 0.6 + 0.4 * latchOn.value },
-    ],
-  }));
   const nameStyle = useAnimatedStyle(() => ({
     opacity: nameOn.value * shown.value,
     transform: [{ translateX: x.value - NAME_W / 2 }, { translateY: y.value + size.value / 2 + 6 }],
@@ -118,7 +116,7 @@ export function FriendBlob(p: Props) {
 
   const { hold } = p;
   const blob = (
-    <Blob avatar={p.avatar} size={base} phase={p.phase} level={p.level} squeeze={p.squeeze} awake={p.awake} />
+    <Blob avatar={p.avatar} size={base} phase={p.phase} level={p.level} squeeze={p.squeeze} awake={p.awake} glance={p.glance} />
   );
 
   return (
@@ -133,12 +131,21 @@ export function FriendBlob(p: Props) {
             accessible
             accessibilityRole="button"
             accessibilityLabel={p.name}
-            accessibilityHint={p.awake ? "tap to open, hold to talk, slide sideways while talking for hands-free" : "tap to open, hold to talk"}
+            accessibilityHint={p.awake ? "tap to open, hold to talk; while talking, slide onto yourself to stay on" : "tap to open, hold to talk"}
             onAccessibilityTap={p.onPress}
             onStartShouldSetResponder={() => true}
             onResponderTerminationRequest={() => false}
             onResponderGrant={(e: GestureResponderEvent) => {
-              touch.current = { x: e.nativeEvent.pageX, y: e.nativeEvent.pageY };
+              // Where the finger is in root coordinates: the blob's center plus the offset within it (the view
+              // is `base` wide, scaled to the spot's size).
+              const sp = spotNow.current;
+              const k = sp ? sp.size / base : 1;
+              touch.current = {
+                x: e.nativeEvent.pageX,
+                y: e.nativeEvent.pageY,
+                rx: (sp?.x ?? 0) + (e.nativeEvent.locationX - base / 2) * k,
+                ry: (sp?.y ?? 0) + (e.nativeEvent.locationY - base / 2) * k,
+              };
               hold.down();
             }}
             onResponderMove={(e: GestureResponderEvent) => {
@@ -146,14 +153,18 @@ export function FriendBlob(p: Props) {
               if (!t) return;
               const dx = e.nativeEvent.pageX - t.x;
               const dy = e.nativeEvent.pageY - t.y;
-              // Live talk: sliding sideways while talking to someone who's here goes hands-free.
-              const latchable = p.awake === true && hold.talking();
-              if (latchable && isLatchSlide(dx, dy) && hold.latch()) {
-                touch.current = null;
+              // Live talk: your blob is waiting beside them. Reaching it locks you in; until then the finger
+              // may travel anywhere (letting go away from it just sends the message).
+              const seat = p.seat;
+              if (seat && hold.talking()) {
+                if (Math.hypot(t.rx + dx - seat.x, t.ry + dy - seat.y) < seat.size * 0.5 && hold.latch()) {
+                  touch.current = null;
+                  Vibration.vibrate(12);
+                }
                 return;
               }
               const d = Math.hypot(dx, dy);
-              const out = Math.max(DRAG_MIN, sizeNow.current * DRAG_OUT, latchable ? LATCH_DX + 24 : 0);
+              const out = Math.max(DRAG_MIN, sizeNow.current * DRAG_OUT);
               if (d > out) {
                 touch.current = null;
                 hold.leave();
@@ -183,39 +194,25 @@ export function FriendBlob(p: Props) {
           </Pressable>
         )}
       </Animated.View>
-      <Animated.View
-        pointerEvents="none"
-        accessible={!!p.latched}
-        accessibilityLabel={p.latched ? p.latchLabel : undefined}
-        style={[styles.mark, { zIndex: p.z + 1, backgroundColor: inkMark }, markStyle]}
-      />
       {p.name ? (
         <Animated.View pointerEvents="none" style={[styles.name, { zIndex: p.z }, nameStyle]}>
           <Text style={styles.nameText} numberOfLines={1}>
             {p.name}
           </Text>
+          {p.sub ? (
+            <Text style={styles.subText} numberOfLines={1}>
+              {p.sub}
+            </Text>
+          ) : null}
         </Animated.View>
       ) : null}
     </>
   );
 }
 
-const MARK_W = 9;
-const MARK_H = 16;
-const inkMark = "#1d1e22";
-
 const styles = StyleSheet.create({
   blob: { position: "absolute", left: 0, top: 0 },
-  // The latch: a small flat half-pill hooked onto the blob's side (spec §5.3). No gloss, no glow.
-  mark: {
-    position: "absolute",
-    left: 0,
-    top: 0,
-    width: MARK_W,
-    height: MARK_H,
-    borderTopRightRadius: MARK_H / 2,
-    borderBottomRightRadius: MARK_H / 2,
-  },
   name: { position: "absolute", left: 0, top: 0, width: NAME_W, alignItems: "center" },
   nameText: { fontSize: 11.5, color: "#8d8e93" },
+  subText: { fontSize: 11, color: "#b1b2b6", marginTop: 1 },
 });

@@ -16,6 +16,7 @@ import { heldCopy } from "../space/safety";
 import { hideStatusIf, showStatus } from "../space/StatusPill";
 import { onServerEvent } from "../state/session";
 import { useStore } from "../state/store";
+import { useCall } from "./call";
 import { createTalkGate, type TalkTicket } from "./gate";
 import { createHold, type Hold } from "./hold";
 import { createLevelWatch, LEVEL_STALE_MS } from "./levels";
@@ -177,6 +178,9 @@ function stopTalk(s: Outgoing) {
   if (s.released) return;
   s.released = true;
   if (current === s) current = null;
+  // Let go anywhere but on yourself: you float back up, and it was just a message.
+  const call = useCall.getState();
+  if (call.phase === "waiting" && call.with === s.friendId) call.clear();
   settle(s);
   s.ticket.released();
   finish(s);
@@ -223,8 +227,8 @@ function finish(s: Outgoing) {
 const unlatching = new Set<string>();
 
 /**
- * The finger slid sideways during a talk (spec §5.3): keep the mic open hands-free. Only once the talk has
- * really started (its id is known) and only with a friend who is here. True if it latched.
+ * The finger reached your own blob waiting beside them: lock in, hands-free, and the call begins. Only once the
+ * talk has really started (its id is known) and only with a friend who is here. True if it latched.
  */
 function latchTalk(s: Outgoing): boolean {
   const store = useStore.getState();
@@ -240,7 +244,7 @@ function latchTalk(s: Outgoing): boolean {
   s.ticket.stopSent(); // other blobs can be held again (that unlatches this one, natively)
   store.applyLatch(meId, s.friendId, true);
   Walkie.setLatched(s.friendId, true).catch(warn("setLatched failed"));
-  showStatus(`hands-free with ${nameOf(s.friendId)}`, SENT_MS);
+  useCall.getState().enter(s.friendId);
   return true;
 }
 
@@ -250,6 +254,7 @@ export function unlatch(friendId: string) {
   if (!meId) return;
   unlatching.add(friendId);
   useStore.getState().applyLatch(meId, friendId, false);
+  useCall.getState().clear();
   Walkie.setLatched(friendId, false).catch(warn("unlatch failed"));
 }
 
@@ -280,7 +285,9 @@ export function useTalk(friendId: string): Hold {
       thresholdMs: HOLD_MS,
       setTimer: (fn, ms) => setTimeout(fn, ms),
       clearTimer: (h) => clearTimeout(h as ReturnType<typeof setTimeout>),
-      kind: () => (!gate.isOpen() ? "ignore" : talkable() ? "hold" : "tap"),
+      // On a call there's nothing to press: you're already talking.
+      kind: () =>
+        useCall.getState().phase === "call" ? "ignore" : !gate.isOpen() ? "ignore" : talkable() ? "hold" : "tap",
       onPrepare: () => void Walkie.prepareTransmitting().catch(warn("prepareTransmitting failed")),
       onCancel: () => void Walkie.cancelPrepare().catch(warn("cancelPrepare failed")),
       onStart: () => {
@@ -312,7 +319,9 @@ export function useTalkEvents(): void {
         if (!s || s.failed || (s.msgId && s.msgId !== e.msgId)) return;
         s.cued = true;
         squeezeFor(s.friendId).value = withTiming(0, SQUEEZE_OUT);
-        s.pill = showStatus(`${nameOf(s.friendId)} hears you`, 0);
+        // They're here: you drop down beside them (slide onto yourself to stay on). Otherwise the usual pill.
+        if (useStore.getState().friends.find((f) => f.id === s.friendId)?.here) useCall.getState().wait(s.friendId);
+        else s.pill = showStatus(`${nameOf(s.friendId)} hears you`, 0);
       }),
       Walkie.addListener("onLevel", (e) => {
         if (e.role === "sender") {
@@ -338,13 +347,17 @@ export function useTalkEvents(): void {
       }),
       // Leaving the foreground mid-hold (call, home gesture) must still send the stop.
       AppState.addEventListener("change", (state) => {
-        if (state !== "active" && current) stopTalk(current);
+        if (state === "active") return;
+        if (current) stopTalk(current);
+        useCall.getState().clear(); // leaving the app ends the call (the native side releases the latch)
       }),
       Walkie.addListener("onLatch", (e) => {
         const store = useStore.getState();
         store.applyLatch(e.by, e.with, e.on);
         const meId = store.me?.id;
         if (e.by !== meId || e.on) return;
+        const call = useCall.getState();
+        if (call.with === e.with) call.clear();
         if (e.rejected) showStatus(`${nameOf(e.with)} isn't here`);
         else if (!unlatching.delete(e.with)) showStatus(`${nameOf(e.with)} left`);
       }),

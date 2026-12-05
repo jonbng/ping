@@ -1,7 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { MessageRow, Stretch } from "../api/client";
 import {
-  isLatchSlide,
   lengthLabel,
   mergeStretches,
   stretchBody,
@@ -38,15 +37,6 @@ const row = (id: string, startedAt: number): MessageRow => ({
   transcriptStatus: "done",
   heard: true,
   levels: "",
-});
-
-describe("latch slide", () => {
-  test("sideways past the threshold, either direction", () => {
-    expect(isLatchSlide(60, 10)).toBe(true);
-    expect(isLatchSlide(-75, 0)).toBe(true);
-    expect(isLatchSlide(59, 0)).toBe(false);
-    expect(isLatchSlide(70, 80)).toBe(false); // more down than sideways
-  });
 });
 
 describe("stretch pill", () => {

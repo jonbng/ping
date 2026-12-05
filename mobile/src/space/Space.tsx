@@ -22,7 +22,8 @@ import { BlobMaker } from "./BlobMaker";
 import { cleanName, errorCopy, profilePatch } from "./forms";
 import { FriendBlob } from "./FriendBlob";
 import { createBusyGate, retryOnce } from "./gate";
-import { layout, ME, type Spot } from "./layout";
+import { CallView } from "./CallView";
+import { callLayout, callTranscriptBand, layout, ME, seatBeside, type Layout, type Spot } from "./layout";
 import { MeCard } from "./MeCard";
 import { NameStep } from "./NameStep";
 import { askBasics, offerAfterPermissions } from "./permissions";
@@ -32,6 +33,7 @@ import { nextOverride, overrideLabel } from "./safety";
 import { showStatus } from "./StatusPill";
 import { Thread } from "./Thread";
 import { stopReplay } from "../talk/replay";
+import { useCall } from "../talk/call";
 import { openFriend, unlatch, useTalk, useTalkEvents } from "../talk/useTalk";
 import { levelFor, squeezeFor } from "../talk/values";
 import type { Friend } from "../api/client";
@@ -82,6 +84,11 @@ function TalkBlob(p: {
   base: number;
   z: number;
   phase: number;
+  /** Your blob waiting beside them while you hold them (live talk). */
+  seat?: Spot;
+  dim?: boolean;
+  sub?: string;
+  glance?: boolean;
 }) {
   const id = p.friend.id;
   const hold = useTalk(id);
@@ -99,8 +106,10 @@ function TalkBlob(p: {
       level={levelFor(id)}
       squeeze={squeezeFor(id)}
       awake={p.friend.here === true}
-      latched={p.friend.theirLatch === true}
-      latchLabel={`${p.friend.name} is hands-free`}
+      glance={p.glance}
+      seat={p.seat}
+      dim={p.dim}
+      sub={p.sub}
     />
   );
 }
@@ -210,10 +219,24 @@ export function Space() {
   const sy = area.h / 660;
   const base = 150 * sx; // largest any blob gets (you, in the "me" state)
 
-  const spots = useMemo(
-    () => layout(mode, order, focusedId, { w: area.w, h: area.h }),
-    [mode, order, focusedId, area.w, area.h],
-  );
+  // Live talk: the call is layered over the mode. Waiting = your blob drops down beside the friend you're
+  // holding; call = just the two of you (touching when both are locked in).
+  const call = useCall();
+  const callFriend = call.with ? friends.find((f) => f.id === call.with) : undefined;
+  const both = callFriend?.theirLatch === true;
+  // They left (or were never here): the call can't go on.
+  useEffect(() => {
+    if (call.phase !== "none" && callFriend && !callFriend.here) useCall.getState().clear();
+  }, [call.phase, callFriend]);
+
+  const spots = useMemo((): Layout => {
+    const screen = { w: area.w, h: area.h };
+    const base = layout(mode, order, focusedId, screen);
+    if (call.phase === "call" && call.with && callFriend) return callLayout(call.with, both, screen);
+    if (call.phase === "waiting" && call.with && base[call.with])
+      return { ...base, [ME]: seatBeside(base[call.with], screen) };
+    return base;
+  }, [mode, order, focusedId, area.w, area.h, call.phase, call.with, callFriend, both]);
   const at = (s: Spot | undefined): Spot | undefined => (s ? { ...s, y: s.y + insets.top } : undefined);
   const y = (designY: number) => insets.top + designY * sy;
 
@@ -258,8 +281,14 @@ export function Space() {
   };
   const latchedWith = friends.find((f) => f.myLatch);
   const onMe = () => {
-    // Live talk spec §5.3: while hands-free, tapping yourself hangs up.
-    if (latchedWith) return unlatch(latchedWith.id);
+    // Live talk: on a call (or hands-free anywhere), tapping yourself hangs up.
+    const withId = call.phase === "call" ? call.with : latchedWith?.id;
+    if (withId) {
+      unlatch(withId);
+      const name = friends.find((f) => f.id === withId)?.name;
+      if (name) showStatus(`saved to your history with ${name}`, 2200);
+      return;
+    }
     if (mode === "field" || mode === "focus") useStore.setState({ mode: "me", focusedId: null });
   };
 
@@ -398,17 +427,31 @@ export function Space() {
       <Animated.View style={[StyleSheet.absoluteFill, liftStyle]}>
         <Pressable style={StyleSheet.absoluteFill} onPress={onBackground} accessible={false} />
 
-        {friends.map((f, i) => (
-          <TalkBlob
-            key={f.id}
-            friend={f}
-            showName={mode === "field"}
-            spot={at(spots[f.id])}
-            base={base}
-            z={rowZ(f.id)}
-            phase={-(i + 1) * 1.7}
-          />
-        ))}
+        {friends.map((f, i) => {
+          const inCall = call.phase === "call" && call.with === f.id;
+          const waitingOn = call.phase === "waiting" && call.with === f.id;
+          return (
+            <TalkBlob
+              key={f.id}
+              friend={f}
+              showName={(mode === "field" && call.phase !== "call") || inCall}
+              spot={at(spots[f.id])}
+              base={base}
+              z={rowZ(f.id)}
+              phase={-(i + 1) * 1.7}
+              seat={waitingOn ? at(spots[ME]) : undefined}
+              dim={call.phase === "waiting" && !waitingOn}
+              sub={
+                inCall && !f.theirLatch
+                  ? "holds to talk"
+                  : call.phase === "none" && mode === "field" && f.theirLatch && f.here
+                    ? "on · hold to join"
+                    : undefined
+              }
+              glance={call.phase === "none" && mode === "field" && f.here === true}
+            />
+          );
+        })}
 
         <FriendBlob
           avatar={making ? draft : (me ?? PLACEHOLDER)}
@@ -420,15 +463,33 @@ export function Space() {
           onLongPress={() => router.push("/debug")}
           delayLongPress={600}
           level={level}
-          latched={!!latchedWith}
-          latchLabel={latchedWith ? `hands-free with ${latchedWith.name}, tap yourself to hang up` : undefined}
+        />
+
+        <FadeIn
+          visible={call.phase === "waiting" && !!meSpot}
+          style={[styles.seatHint, { top: (meSpot?.y ?? 0) + (meSpot?.size ?? 0) / 2 + 8, left: (meSpot?.x ?? 0) - 90 }]}
+        >
+          <Text style={styles.hintText}>slide onto yourself to stay on</Text>
+        </FadeIn>
+
+        <CallView
+          friend={callFriend}
+          meId={me?.id ?? null}
+          meColor={me?.color ?? "#c9c8c3"}
+          visible={call.phase === "call"}
+          both={both}
+          friendSpot={call.with ? at(spots[call.with]) : undefined}
+          meSpot={meSpot}
+          top={insets.top + callTranscriptBand({ w: area.w, h: area.h }).top}
+          bottom={insets.top + callTranscriptBand({ w: area.w, h: area.h }).bottom}
+          since={call.since}
         />
 
         {threadFriend ? (
           <Thread
             key={threadFriend.id}
             friend={threadFriend}
-            visible={mode === "focus" && focusedId === threadFriend.id}
+            visible={mode === "focus" && focusedId === threadFriend.id && call.phase !== "call"}
             top={y(THREAD_TOP)}
             height={(THREAD_BOTTOM - THREAD_TOP) * sy}
             onBackground={onBackground}
@@ -477,5 +538,6 @@ export function Space() {
 const styles = StyleSheet.create({
   root: { flex: 1, backgroundColor: BG },
   emptyHint: { position: "absolute", right: 16, zIndex: 21 },
+  seatHint: { position: "absolute", width: 180, alignItems: "center", zIndex: 21 },
   hintText: { fontSize: 12.5, color: "#8d8e93" },
 });
