@@ -34,6 +34,8 @@ const EXTRAS: readonly [number, number][] = [
 ];
 
 const ME_CORNER: Spot = { x: 286, y: 40, size: 30 };
+/** Your blob as the camera (photos design §2.1). */
+export const LENS: Spot = { x: 160, y: 236, size: 214 };
 const FOCUSED: Spot = { x: 160, y: 136, size: 140 };
 const ME_CENTER: Partial<Record<Mode, Spot>> = {
   me: { x: 160, y: 196, size: 150 },
@@ -77,8 +79,9 @@ export function layout(
   const focused = mode === "focus" && focusedId !== null && order.includes(focusedId) ? focusedId : null;
   const effective: Mode = mode === "focus" && !focused ? "field" : mode;
 
-  if (effective === "field") {
-    out[ME] = ME_CORNER;
+  if (effective === "field" || effective === "lens") {
+    // Photos (photos design §2): in the lens your blob is the camera, in the middle; the field stays behind it.
+    out[ME] = effective === "lens" ? LENS : ME_CORNER;
     order.forEach((id, i) => {
       if (i < SLOTS.length) out[id] = SLOTS[i];
       else {

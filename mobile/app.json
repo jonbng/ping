@@ -46,6 +46,22 @@
       "expo-dev-client",
       "expo-secure-store",
       "expo-audio",
+      [
+        "expo-camera",
+        {
+          "cameraPermission": "Talkie uses the camera so you can send a photo with your voice.",
+          "recordAudioAndroid": false,
+          "barcodeScannerEnabled": false
+        }
+      ],
+      [
+        "expo-media-library",
+        {
+          "photosPermission": "Talkie shows your latest photos so you can send one to a friend.",
+          "isAccessMediaLocationEnabled": false,
+          "granularPermissions": ["photo"]
+        }
+      ],
       "./plugins/withReleaseSigning"
     ],
     "experiments": {

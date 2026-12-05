@@ -51,6 +51,8 @@ export type MessageRow = {
   /** The receiver's phone held it (playback safety): set by the `held` event, not by the relay's rows. */
   held?: boolean;
   levels: string; // base64
+  /** A photo goes with it (photos design §4); with no audio (durationMs 0) it's a photo on its own. */
+  photo?: boolean;
 };
 
 export type ServerEvent =
@@ -67,6 +69,7 @@ export type ServerEvent =
   | { type: "friend"; friend: FriendSummary }
   | { type: "profile"; user: PublicUser }
   | { type: "heard"; msgId: string; from: string }
+  | { type: "photo"; msgId: string; from: string; to: string }
   | { type: "held"; msgId: string; from: string; to: string }
   | { type: "presence"; friendId: string; here: boolean }
   | { type: "latch"; by: string; with: string; on: boolean }
@@ -95,6 +98,9 @@ export type Api = {
   /** Live stretches with a friend, newest first. */
   live(friendId: string, before?: number): Promise<Stretch[]>;
   audioSource(msgId: string): { uri: string; headers: Record<string, string> };
+  photoSource(msgId: string): { uri: string; headers: Record<string, string> };
+  /** A local JPEG for my message `msgId` to `to`, or on its own if no such message exists (photos design §4). */
+  uploadPhoto(msgId: string, to: string, fileUri: string): Promise<void>;
 };
 
 export function createApi(opts: {
@@ -153,5 +159,19 @@ export function createApi(opts: {
       uri: `${opts.baseUrl}/messages/${encodeURIComponent(msgId)}/audio`,
       headers: headers(true, false),
     }),
+    photoSource: (msgId) => ({
+      uri: `${opts.baseUrl}/messages/${encodeURIComponent(msgId)}/photo`,
+      headers: headers(true, false),
+    }),
+    uploadPhoto: async (msgId, to, fileUri) => {
+      const body = await (await fetch(fileUri)).blob();
+      const q = new URLSearchParams({ to });
+      const res = await fetch(`${opts.baseUrl}/messages/${encodeURIComponent(msgId)}/photo?${q.toString()}`, {
+        method: "PUT",
+        headers: { ...headers(true, false), "content-type": "image/jpeg" },
+        body,
+      });
+      if (!res.ok) throw new ApiError(res.status, "upload_failed");
+    },
   };
 }

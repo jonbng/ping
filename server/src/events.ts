@@ -9,6 +9,8 @@ export type ServerEvent =
   | { type: "friend"; friend: FriendSummary }
   | { type: "profile"; user: PublicUser }
   | { type: "heard"; msgId: string; from: string }
+  /** A photo was stored with a message (photos design §4). */
+  | { type: "photo"; msgId: string; from: string; to: string }
   | { type: "held"; msgId: string; from: string; to: string }
   /** A friend opened or left the app (live talk spec §5.1). */
   | { type: "presence"; friendId: string; here: boolean }

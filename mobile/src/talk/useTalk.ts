@@ -54,6 +54,9 @@ type Outgoing = {
   pill: number | null;
   /** Live talk (spec §5.3): went hands-free; released without a stop. */
   latched: boolean;
+  /** Resolves once startTransmitting settled (photos: the msgId to attach the photo to). */
+  settled: Promise<void>;
+  onSettled: () => void;
 };
 
 /** Closed from a hold's threshold until its start settled, the finger is up and its stop was sent. */
@@ -139,7 +142,10 @@ function startTalk(friendId: string): Outgoing | null {
     failed: false,
     pill: null,
     latched: false,
+    settled: Promise.resolve(),
+    onSettled: () => {},
   };
+  s.settled = new Promise<void>((res) => (s.onSettled = res));
   current = s;
   // A replay from the speaker would bleed into the mic.
   stopReplay();
@@ -170,6 +176,7 @@ async function begin(s: Outgoing) {
 
 function startSettled(s: Outgoing) {
   s.startSettled = true;
+  s.onSettled();
   s.ticket.settled({ needsStop: s.msgId !== null });
   finish(s);
 }
@@ -222,6 +229,23 @@ function finish(s: Outgoing) {
   } else {
     showStatus(`sent to ${nameOf(friendId)}`, SENT_MS);
   }
+}
+
+/**
+ * Photos design §2.5: a photo resting on a friend talks to them, like holding their blob. Call at the threshold
+ * (warm the mic with prepareTransmitting first). stop() ends the talk and tells you what the photo goes with:
+ * the message id if something was said (past the talk cue), else null (send the photo on its own).
+ */
+export function startPhotoTalk(friendId: string): { stop(): Promise<string | null> } | null {
+  const s = startTalk(friendId);
+  if (!s) return null;
+  return {
+    stop: async () => {
+      stopTalk(s);
+      await s.settled;
+      return s.msgId && s.cued && !s.failed ? s.msgId : null;
+    },
+  };
 }
 
 /** Unlatches I asked for, so the relay's "off" isn't reported as "{name} left". */

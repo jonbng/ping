@@ -2,7 +2,7 @@ import { create } from "zustand";
 import type { Friend, Me, MessageRow, ServerEvent, Stretch } from "../api/client";
 import { mergeStretches, upsertStretch, upsertUtterance } from "../talk/live";
 
-export type Mode = "name" | "make" | "safety" | "field" | "focus" | "me" | "edit" | "add";
+export type Mode = "name" | "make" | "safety" | "field" | "focus" | "me" | "edit" | "add" | "lens";
 
 export type StoreState = {
   me: Me | null;
@@ -220,6 +220,18 @@ export const useStore = create<StoreState>((set, get) => ({
         for (const [fid, rows] of Object.entries(s.threads)) {
           threads[fid] = rows.some((r) => r.id === e.msgId)
             ? ((found = true), rows.map((r) => (r.id === e.msgId ? { ...r, held: true } : r)))
+            : rows;
+        }
+        if (found) set({ threads });
+        return;
+      }
+      case "photo": {
+        // Photos design §4: the row it belongs to now has one (the row may come later, with the page).
+        const threads: Record<string, MessageRow[]> = {};
+        let found = false;
+        for (const [fid, rows] of Object.entries(s.threads)) {
+          threads[fid] = rows.some((r) => r.id === e.msgId)
+            ? ((found = true), rows.map((r) => (r.id === e.msgId ? { ...r, photo: true } : r)))
             : rows;
         }
         if (found) set({ threads });
