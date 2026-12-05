@@ -45,6 +45,9 @@ describe("FcmSender", () => {
     expect(body.message.notification).toBeUndefined();
     for (const v of Object.values(body.message.data)) expect(typeof v).toBe("string");
     expect(body.message.data.serverSentAt).toBe("123");
+    // "from" (and keys starting with "google"/"gcm") are reserved by FCM: it rejects the message with 400.
+    expect(Object.keys(body.message.data).filter((k) => k === "from" || /^(google|gcm)/.test(k))).toEqual([]);
+    expect(body.message.data.senderId).toBe("A");
   });
 
   test("reports a non-2xx FCM response as not ok", async () => {
