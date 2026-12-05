@@ -14,6 +14,7 @@ import { connectEvents } from "../api/events";
 import { httpBase, RELAY_URL, SECRET } from "../config";
 import { clearPendingFocus } from "./deeplink";
 import { clearIdentity } from "./identity";
+import { startSoundSync } from "../sound/sync";
 import { useStore } from "./store";
 
 let token: string | null = null;
@@ -85,6 +86,7 @@ export function startSession(t: string): void {
   close();
   appSub?.remove();
   token = t;
+  startSoundSync();
   if (AppState.currentState === "active") open(t);
   appSub = AppState.addEventListener("change", (s) => {
     if (s === "active") open(t);

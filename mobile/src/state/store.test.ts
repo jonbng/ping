@@ -138,3 +138,10 @@ test("a held event marks that message held", () => {
   useStore.getState().applyEvent({ type: "held", msgId: "zz", from: F, to: ME });
   expect(useStore.getState().threads).toBe(before);
 });
+
+test("a profile event carries the friend's new sound", () => {
+  const sound = { v: 1 as const, voice: "bell" as const, motif: "up" as const, pitch: "low" as const };
+  const f = useStore.getState().friends.find((x) => x.id === F)!;
+  useStore.getState().applyEvent({ type: "profile", user: { ...f, sound } });
+  expect(useStore.getState().friends.find((x) => x.id === F)!.sound).toEqual(sound);
+});
