@@ -19,17 +19,17 @@ public final class WalkieModule: Module {
 
         // Read-only synchronous bootstrap: preserves credentials from the first native build.
         Function("getConnection") { () -> [String: String] in
-            var value = ["relayUrl": UserDefaults.standard.string(forKey: "relayURL") ?? "wss://ping-relay.jonathanb.dk"]
+            var value = ["relayUrl": UserDefaults.standard.string(forKey: "relayURL") ?? "wss://api.joinping.dk"]
             value["secret"] = Keychain.read("relay-secret").flatMap { String(data: $0, encoding: .utf8) } ?? ""
             return value
         }
         Function("getLegacyIdentity") { () -> [String: String]? in
-            let url = UserDefaults.standard.string(forKey: "relayURL") ?? "wss://ping-relay.jonathanb.dk"
+            let url = UserDefaults.standard.string(forKey: "relayURL") ?? "wss://api.joinping.dk"
             guard let data = Keychain.read("identity:\(url)"), let id = try? JSONDecoder().decode(Identity.self, from: data) else { return nil }
             return ["id": id.id, "token": id.token]
         }
         Function("clearLegacyIdentity") {
-            let url = UserDefaults.standard.string(forKey: "relayURL") ?? "wss://ping-relay.jonathanb.dk"
+            let url = UserDefaults.standard.string(forKey: "relayURL") ?? "wss://api.joinping.dk"
             Keychain.delete("identity:\(url)")
         }
         AsyncFunction("configure") { (config: [String: String]) async throws in try await self.engine().configure(config) }
