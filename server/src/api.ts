@@ -37,8 +37,11 @@ export interface ApiDeps {
   users: UserStore;
   hub: EventSink;
   messages?: MessageLog;
-  /** Live talk state for a friend as seen by me (live talk spec §5.1, §5.3). */
-  presenceOf?: (me: string, friend: string) => { here: boolean; theirLatch: boolean; myLatch: boolean };
+  /** Live talk state for a friend as seen by me (live talk spec §5.1, §5.3). May be async. */
+  presenceOf?: (
+    me: string,
+    friend: string,
+  ) => { here: boolean; theirLatch: boolean; myLatch: boolean } | Promise<{ here: boolean; theirLatch: boolean; myLatch: boolean }>;
   serveAsset: AssetLoader;
   /** Dubbing; without it the translation routes 404 (not configured on this shell). */
   translations?: TranslationJobs;
@@ -198,7 +201,8 @@ export function createApi(deps: ApiDeps): (req: Request, url: URL, me: User | un
       case "GET /friends": {
         const list = await users.friendsOf(me.id);
         const p = deps.presenceOf;
-        return Response.json(p ? list.map((f) => ({ ...f, ...p(me.id, f.id) })) : list);
+        if (!p) return Response.json(list);
+        return Response.json(await Promise.all(list.map(async (f) => ({ ...f, ...(await p(me.id, f.id)) }))));
       }
       default: {
         // POST /friends

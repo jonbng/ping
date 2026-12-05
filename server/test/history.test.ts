@@ -61,6 +61,8 @@ test("ended writes wav + pending transcript; page returns newest first; markHear
   expect(Buffer.from(row.levels, "base64").length).toBe(20);
   expect((await log.get("m2"))!.truncated).toBe(true);
   expect((await log.pendingTranscripts()).sort()).toEqual(["m1", "m2"]);
+  expect((await log.pendingTranscripts({ a: "a", b: "b" })).sort()).toEqual(["m1", "m2"]);
+  expect(await log.pendingTranscripts({ a: "a", b: "z" })).toEqual([]);
 
   expect((await log.page("a", "b")).map((r) => r.id)).toEqual(["m2", "m1"]);
   expect((await log.page("b", "a", 3000)).map((r) => r.id)).toEqual(["m1"]);

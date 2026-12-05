@@ -3,6 +3,7 @@
 // `MessageLog` is the interface both relay shells share (Promise-returning, so D1 fits it); the Bun
 // relay's sqlite + WAV-files implementation is BunMessageLog in history.bun.ts, and the Workers
 // relay's D1 rows + R2 objects implementation is D1MessageLog. This file is runtime-neutral.
+import type { PairScope } from "./live";
 import type { StoredMessage } from "./messageStore";
 
 export type TranscriptStatus = "pending" | "done" | "failed" | "none";
@@ -35,6 +36,6 @@ export interface MessageLog {
   markHeard(msgId: string, by: string): Promise<boolean>;
   markMissed(msgId: string): Promise<void>;
   setTranscript(id: string, status: "done" | "failed" | "none", text?: string): Promise<void>;
-  pendingTranscripts(): Promise<string[]>;
+  pendingTranscripts(scope?: PairScope): Promise<string[]>;
   unheardFrom(receiver: string, sender: string): Promise<number>;
 }

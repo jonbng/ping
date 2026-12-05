@@ -13,7 +13,7 @@
 // wait-for-start rejects it, and the voice note is safe — it persists at end).
 import { DurableObject } from "cloudflare:workers";
 import { ForbiddenError, MessageStore, type StoredMessage } from "../../../src/messageStore";
-import { LiveState, SUMMARY_MIN_MS, transcriptText, type LiveLog } from "../../../src/live";
+import { LiveState, SUMMARY_MIN_MS, transcriptText, type LiveLog, type LiveSnapshot } from "../../../src/live";
 import type { ServerEvent } from "../../../src/events";
 import { decodeFrame, encodeStreamFrame, MSG_ID_RE, type Codec } from "../../../src/protocol";
 import { framesToPcm } from "../../../src/audio";
@@ -33,7 +33,9 @@ const num = (v: string | undefined, d: number) => (v !== undefined && Number.isF
 interface InFlight {
   from: string;
   to: string;
-  /** Live: frames also go to the receiver's ctl under this stream number. */
+  /** Both people were here when it started. Falling back clears this so a cold message is not queued twice. */
+  live: boolean;
+  /** Live: frames also go to the receiver's ctl under this stream number. Absent when the receiver plays over /rx. */
   streamNo?: number;
   /** Latched talk: an utterance of the pair's open stretch, kept as a transcript only. */
   stretchId?: string;
@@ -65,6 +67,8 @@ export class RelayPair extends DurableObject<Env> {
   private finishing = new Set<Promise<void>>();
   private finishChains = new Map<string, Promise<void>>();
   private nextAlarm?: number;
+  /** Outbound transcription sockets. Each audio frame re-holds them so a returned RPC cannot cancel the fetch. */
+  private socketHolds = new Set<Promise<unknown>>();
 
   private ensure(): Promise<void> {
     return (this.init ??= this.initialize());
@@ -86,7 +90,15 @@ export class RelayPair extends DurableObject<Env> {
     const languages = (env.TRANSCRIBE_LANGUAGES ?? "da,en").split(",").map((l) => l.trim()).filter(Boolean);
     const transcriber = env.OPENAI_API_KEY ? new OpenAiTranscriber(env.OPENAI_API_KEY, { languages }) : undefined;
     this.streaming = env.ELEVENLABS_API_KEY
-      ? new ElevenLabsRealtimeTranscriber(env.ELEVENLABS_API_KEY, { languages, connect: connectOutbound })
+      ? new ElevenLabsRealtimeTranscriber(env.ELEVENLABS_API_KEY, {
+          languages,
+          connect: (url, headers) =>
+            connectOutbound(url, headers, (p) => {
+              this.socketHolds.add(p);
+              void Promise.resolve(p).finally(() => this.socketHolds.delete(p));
+              this.ctx.waitUntil(p);
+            }),
+        })
       : undefined;
 
     this.batchTranscriber = transcriber;
@@ -111,27 +123,28 @@ export class RelayPair extends DurableObject<Env> {
       clearTimer,
       onLatch: (by, w, on) => {
         const e: ServerEvent = { type: "latch", by, with: w, on };
-        void this.emitBoth(by, w, e);
-        void this.userStub(by).ctlSend({ type: "latch", by, with: w, on }).catch(() => {});
-        void this.userStub(w).ctlSend({ type: "latch", by, with: w, on }).catch(() => {});
+        this.keep(this.emitBoth(by, w, e));
+        this.keep(this.userStub(by).ctlSend({ type: "latch", by, with: w, on }));
+        this.keep(this.userStub(w).ctlSend({ type: "latch", by, with: w, on }));
       },
       onOpened: (a, b, at) => {
         const id = this.liveLog.open(a, b, at); // sync id, queued insert (design §6)
         log(`[live] stretch ${id} ${a} ↔ ${b} open`);
-        void this.emitStretch(id);
+        this.emitStretch(id);
         return id;
       },
       onClosed: (id, _a, _b, at) => {
-        const p = this.liveLog
-          .close(id, at)
-          .then(async () => {
-            log(`[live] stretch ${id} closed`);
-            await this.emitStretch(id);
-            this.maybeFinish(id);
-          })
+        const p = (async () => {
+          await this.persistLive();
+          await this.liveLog.close(id, at);
+          log(`[live] stretch ${id} closed`);
+          this.emitStretch(id);
+          this.maybeFinish(id);
+        })()
           .catch((e) => log(`[live] close ${id} FAILED ${e}`))
           .finally(() => this.finishing.delete(p));
         this.finishing.add(p);
+        this.ctx.waitUntil(p);
       },
     });
 
@@ -142,18 +155,56 @@ export class RelayPair extends DurableObject<Env> {
       if (!a.closed) this.ctx.waitUntil(this.attachRx(ws, a.deviceId, a.msgId));
     }
 
-    // Startup recovery, the Bun relay's order: close abandoned stretches, re-queue pending work.
+    // Latches and the open stretch live in storage. A cold start used to close every open stretch
+    // in D1, so a quiet call came back as a normal voice message.
+    const saved = await this.ctx.storage.get<LiveSnapshot>("live");
+    if (saved) this.live.hydrate(saved);
+    this.armGrace();
+    const snap = this.live.snapshot();
+    if (saved || snap.latches.length > 0 || snap.open.length > 0) await this.persistLive();
+    const keep = new Set(snap.open.map((s) => s.id));
+    const members = this.pairMembers();
+    // A cold PairDO used to sweep every pair's pending work. Only this pair's rows are ours.
+    if (!members) return;
+    await this.liveLog.closeAbandoned({ keep, a: members.a, b: members.b }).catch((e) => log(`[live] startup close FAILED ${e}`));
+    const scope = { a: members.a, b: members.b };
     this.ctx.waitUntil(
-      this.liveLog
-        .closeAbandoned()
-        .then(async () => {
-          const ids = await this.liveLog.pendingUtterances();
-          for (const id of ids) this.liveTranscriptions.enqueue(id);
-          for (const id of await this.liveLog.pendingStretches()) this.maybeFinish(id);
-          for (const id of await this.messages.pendingTranscripts()) this.transcriptions.enqueue(id);
-        })
-        .catch((e) => log(`[live] startup requeue FAILED ${e}`)),
+      (async () => {
+        const ids = await this.liveLog.pendingUtterances(scope);
+        for (const id of ids) this.liveTranscriptions.enqueue(id);
+        for (const id of await this.liveLog.pendingStretches(scope)) this.maybeFinish(id);
+        for (const id of await this.messages.pendingTranscripts(scope)) this.transcriptions.enqueue(id);
+      })().catch((e) => log(`[live] startup requeue FAILED ${e}`)),
     );
+  }
+
+  /** `idFromName` is `a|b` with a < b. Unknown name: do not touch other pairs' stretches. */
+  private pairMembers(): { a: string; b: string } | undefined {
+    const name = this.ctx.id.name;
+    if (!name) return undefined;
+    const i = name.indexOf("|");
+    if (i <= 0 || i === name.length - 1) return undefined;
+    return { a: name.slice(0, i), b: name.slice(i + 1) };
+  }
+
+  private async persistLive(): Promise<void> {
+    await this.ctx.storage.put("live", this.live.snapshot());
+  }
+
+  /** Fire due grace closes and re-arm the single alarm for the next one. */
+  private armGrace(): void {
+    const next = this.live.sweepGrace();
+    if (next !== undefined) this.maybeAlarm(next);
+  }
+
+  /** An RPC that must outlive the handler. workerd cancels a bare promise when the handler returns. */
+  private keep(p: Promise<unknown>): void {
+    this.ctx.waitUntil(p.catch(() => {}));
+  }
+
+  /** The ElevenLabs socket was opened on an earlier request. Hold it again on this one. */
+  private holdSockets(): void {
+    for (const p of this.socketHolds) this.ctx.waitUntil(p);
   }
 
   // ─── the alarm backstop (stretch grace, retention sweep) ───────────────────────────────────
@@ -173,7 +224,11 @@ export class RelayPair extends DurableObject<Env> {
   async alarm(): Promise<void> {
     await this.ensure();
     this.store.sweep(); // 10-minute retention; one sweep per activity burst
+    // ensure() may have armed a grace alarm. Drop that bookkeeping and re-scan, the same way
+    // UserDO does: a passing alarm must not forget a deadline that is still in the future.
     this.nextAlarm = undefined;
+    this.armGrace();
+    await this.persistLive();
   }
 
   // ─── /rx: replay from frame 0, then the live tail — no RPC per frame ───────────────────────
@@ -218,7 +273,7 @@ export class RelayPair extends DurableObject<Env> {
         (m) => {
           if (m.from !== deviceId && m.to !== deviceId) throw new ForbiddenError();
           if (m.to === deviceId) {
-            void this.userStub(deviceId).onRxConnected(deviceId, msgId).catch(() => {});
+            this.keep(this.userStub(deviceId).onRxConnected(deviceId, msgId));
             this.mark(msgId, { rxAccepted: Date.now() });
           }
           return true;
@@ -268,31 +323,20 @@ export class RelayPair extends DurableObject<Env> {
       return { error: String(e) };
     }
     const toHere = await this.userStub(m.to).isHere().catch(() => false);
-    const live = m.fromHere && toHere;
-    const d: InFlight = { from: m.from, to: m.to, framesIn: 0 };
-    if (live) {
-      // Latched talk is an utterance of the pair's open stretch; without one it's a message.
-      d.stretchId = m.mode === "live" ? this.live.stretchBetween(m.from, m.to) : undefined;
-      const r = await this.userStub(m.to).liveIncoming({ msgId: m.msgId, from: m.from, senderName: m.senderName, serverSentAt: Date.now() });
-      if (!r.sent) {
-        delete d.stretchId; // no ctl socket at all: the cold path
-      } else {
-        d.streamNo = r.stream ?? undefined; // null stream: the receiver replays over /rx, as before
-      }
-    }
+    // Live is decided before the send. A failed send, or a receiver who is here but does not take
+    // a stream number (they play over /rx), still falls back when they leave — keyed on this flag,
+    // not on whether a stream number was assigned.
+    const d: InFlight = { from: m.from, to: m.to, framesIn: 0, live: m.fromHere && toHere };
+    if (d.live && m.mode === "live") d.stretchId = this.live.stretchBetween(m.from, m.to);
     // Latched talk is transcript-only: no messages row (fallBackToCold inserts one if the
-    // receiver leaves mid-latch). Everything else must have its row before any wake (design §8).
+    // receiver leaves or the live send fails). Everything else has its row before any wake (design §8).
     if (!d.stretchId) {
       await this.messages.started({ msgId: m.msgId, from: m.from, to: m.to, codec: m.codec, startedAt: Date.now() });
     }
-    this.inFlight.set(m.msgId, d);
-    if (live) {
-      // The live wake is its own segment mark (the queue's deliver path is skipped entirely).
-      this.mark(m.msgId, { pushSent: Date.now(), pushVia: "live" });
-    }
-    console.log(`[tx] ${m.msgId} start ${m.from} → ${m.to}${live ? (d.stretchId ? " (live, latched)" : " (live)") : ""}`);
+    console.log(`[tx] ${m.msgId} start ${m.from} → ${m.to}${d.live ? (d.stretchId ? " (live, latched)" : " (live)") : ""}`);
     // The transcript session opens before any audio moves, so the text starts flowing with the
-    // first word (speech hints come from D1; the message path doesn't wait on them for delivery).
+    // first word. The callback reads d.stretchId live: a fallback clears it and later partials
+    // become message transcripts. Speech hints come from D1; delivery does not wait on them.
     if (this.streaming && m.codec === "pcm16/16000") {
       const ctx = await this.speechContextOf(m.from, m.to, d.stretchId !== undefined).catch(() => undefined);
       d.transcript = this.streaming.open(
@@ -301,23 +345,35 @@ export class RelayPair extends DurableObject<Env> {
           const e: ServerEvent = d.stretchId
             ? { type: "utterance", stretchId: d.stretchId, utterance: { id: m.msgId, speaker: m.from, startedAt, endedAt: Date.now(), text, status: "pending" } }
             : { type: "transcript", msgId: m.msgId, status: "partial", text };
-          void this.emitBoth(m.from, m.to, e);
+          // The socket callback returns before the RPC does. waitUntil keeps the emit alive.
+          this.ctx.waitUntil(this.emitBoth(m.from, m.to, e));
         },
         ctx,
       );
     }
     if (!d.stretchId) {
-      const e: ServerEvent = { type: "message", phase: "started", msgId: m.msgId, from: m.from, to: m.to, at: Date.now() };
-      void this.userStub(m.from).emit(e).catch(() => {});
-      void this.userStub(m.to).emit(e).catch(() => {});
-      if (!live) void this.userStub(m.to).enqueue(m.to, m.msgId).catch(() => {});
+      this.keep(this.emitBoth(m.from, m.to, { type: "message", phase: "started", msgId: m.msgId, from: m.from, to: m.to, at: Date.now() }));
     }
+    // Set before any fallback: fallBack deletes the entry, and a later set would resurrect it.
+    this.inFlight.set(m.msgId, d);
+    if (d.live) {
+      const r = await this.userStub(m.to).liveIncoming({ msgId: m.msgId, from: m.from, senderName: m.senderName, serverSentAt: Date.now() });
+      // receiverLeft may have fallen back during the send. Don't stream, and don't queue again.
+      if (d.live) {
+        if (r.sent) {
+          d.streamNo = r.stream ?? undefined; // null stream: the receiver replays over /rx until they leave
+          this.mark(m.msgId, { pushSent: Date.now(), pushVia: "live" });
+        } else await this.fallBackToCold(m.msgId, d);
+      }
+    } else this.keep(this.userStub(m.to).enqueue(m.to, m.msgId));
+    this.holdSockets();
     this.maybeAlarm(Date.now() + 60_000); // one retention sweep per activity burst
     return { ok: true };
   }
 
   async append(msgId: string, bytes: Uint8Array): Promise<void> {
     await this.ensure();
+    this.holdSockets();
     // Copy: an RPC-transferred buffer can be detached once this event ends, and the store keeps
     // these bytes for every later replay — they must be ours.
     const owned = new Uint8Array(bytes);
@@ -335,7 +391,10 @@ export class RelayPair extends DurableObject<Env> {
       if (d.streamNo === undefined) return;
       // Streaming over the receiver's /ctl: forward as it arrives (the store already buffered it).
       const sent = await this.ctlWrite(d.to, () => this.userStub(d.to).ctlBytes(encodeStreamFrame(d.streamNo!, owned)));
-      if (!sent) return void this.fallBackToCold(msgId, d);
+      if (!sent) {
+        await this.fallBackToCold(msgId, d);
+        return;
+      }
       d.framesIn += 1;
       if (d.framesIn === STEADY_SAMPLE_FRAME) {
         this.mark(msgId, { steadyFrameAt: Date.now() });
@@ -345,9 +404,13 @@ export class RelayPair extends DurableObject<Env> {
 
   async end(msgId: string, truncated: boolean): Promise<void> {
     await this.ensure();
+    this.holdSockets();
     const d = this.inFlight.get(msgId);
     this.inFlight.delete(msgId);
     this.store.end(msgId, truncated);
+    // They may have left before receiverLeft looked: this entry is already gone from the map, so
+    // the leave path never sees it. Queue it now. A receiver who is still here stays on the live path.
+    if (d?.live && !(await this.userStub(d.to).isHere().catch(() => false))) await this.fallBackToCold(msgId, d);
     // The live stream over the receiver's /ctl is over, right after the last forwarded frame.
     if (d?.streamNo !== undefined) {
       await this.ctlWrite(d.to, () => this.userStub(d.to).streamEnd(d.streamNo!, msgId, truncated).then(() => true));
@@ -375,15 +438,24 @@ export class RelayPair extends DurableObject<Env> {
       return;
     }
     // The message path: persist; the receiver's queue learns the end (no waiting for the row).
-    void this.userStub(m.to).onMessageEnded(msgId).catch(() => {});
-    const { kept, durationMs } = await this.messages.ended(m).catch(() => ({ kept: false, durationMs: 0 }));
+    this.keep(this.userStub(m.to).onMessageEnded(msgId));
+    // A store failure is not an empty message. Bun logs it and emits nothing; discarded is only for
+    // a row the store itself refused (zero audio, no photo).
+    let saved: { kept: boolean; durationMs: number };
+    try {
+      saved = await this.messages.ended(m);
+    } catch (e) {
+      console.log(`[history] ${msgId} FAILED ${e}`);
+      transcript?.abort();
+      return;
+    }
+    const { kept, durationMs } = saved;
     const e: ServerEvent = kept
       ? { type: "message", phase: "ended", msgId, from: m.from, to: m.to, at: Date.now(), durationMs }
       : { type: "message", phase: "discarded", msgId, from: m.from, to: m.to, at: Date.now() };
-    void this.userStub(m.from).emit(e).catch(() => {});
-    void this.userStub(m.to).emit(e).catch(() => {});
+    this.keep(this.emitBoth(m.from, m.to, e));
     if (kept) {
-      void this.userStub(m.to).onKept(msgId).catch(() => {});
+      this.keep(this.userStub(m.to).onKept(msgId));
       const row = await this.messages.get(msgId);
       const pending = row?.transcriptStatus === "pending";
       if (transcript && pending) this.ctx.waitUntil(this.settleStream(msgId, transcript, "message"));
@@ -458,7 +530,7 @@ export class RelayPair extends DurableObject<Env> {
       await this.messages.setTranscript(id, status, text);
       const row = await this.messages.get(id);
       if (!row) return;
-      void this.emitBoth(row.from, row.to, { type: "transcript", msgId: id, status, text });
+      await this.emitBoth(row.from, row.to, { type: "transcript", msgId: id, status, text });
       return;
     }
     const stretchId = await this.liveLog.setUtterance(id, status, text);
@@ -466,7 +538,7 @@ export class RelayPair extends DurableObject<Env> {
     const s = await this.liveLog.get(stretchId);
     const utterance = s?.utterances.find((u) => u.id === id);
     if (s && utterance) {
-      void this.emitBoth(s.a, s.b, { type: "utterance", stretchId, utterance });
+      await this.emitBoth(s.a, s.b, { type: "utterance", stretchId, utterance });
     }
     this.maybeFinish(stretchId);
   }
@@ -475,13 +547,32 @@ export class RelayPair extends DurableObject<Env> {
   async latch(by: string, withId: string, on: boolean): Promise<void> {
     await this.ensure();
     this.live.latch(by, withId, on);
+    await this.liveLog.flushed();
+    await this.persistLive();
+  }
+
+  /** Presence lost: drop this person's latch and any latch on them. No-op when this pair has neither. */
+  async release(user: string): Promise<void> {
+    await this.ensure();
+    this.live.release(user);
+    await this.liveLog.flushed();
+    await this.persistLive();
+  }
+
+  /** GET /friends reads this. Latches survive eviction because they were stored. */
+  async presenceFor(me: string, friend: string): Promise<{ theirLatch: boolean; myLatch: boolean }> {
+    await this.ensure();
+    return {
+      theirLatch: this.live.latchedWith(friend) === me,
+      myLatch: this.live.latchedWith(me) === friend,
+    };
   }
 
   /** The receiver left (presence lost) while a live stream was in flight: the cold path takes over. */
   async receiverLeft(user: string): Promise<void> {
     await this.ensure();
     for (const [msgId, d] of [...this.inFlight]) {
-      if (d.to === user) this.fallBackToCold(msgId, d);
+      if (d.to === user) await this.fallBackToCold(msgId, d);
     }
   }
 
@@ -499,37 +590,40 @@ export class RelayPair extends DurableObject<Env> {
 
   // ─── the live stretch tail (from the Bun relay's endTx, relocated) ────────────────────────
 
-  private fallBackToCold(msgId: string, d: InFlight): void {
+  /** The live send failed, or the receiver left. Queue the audio from frame 0.
+   *  Returns immediately when this delivery was never live, so a cold message is not queued twice.
+   *  A here-but-not-streaming receiver (no stream number, playing over /rx) is still live. */
+  private async fallBackToCold(msgId: string, d: InFlight): Promise<void> {
     this.inFlight.delete(msgId);
     const m = this.store.get(msgId);
-    if (!m || d.streamNo === undefined) return;
+    if (!m || !d.live) return;
+    d.live = false; // synchronous, before any await, so a second call cannot enqueue again
+    const wasStretch = d.stretchId !== undefined;
     d.streamNo = undefined;
-    if (d.stretchId) {
-      d.stretchId = undefined; // it becomes a normal message, with its audio kept
-      void this.messages.started({ msgId: m.msgId, from: m.from, to: m.to, codec: m.codec, startedAt: m.startedAt }).catch(() => {});
-      const e: ServerEvent = { type: "message", phase: "started", msgId: m.msgId, from: m.from, to: m.to, at: Date.now() };
-      void this.userStub(m.from).emit(e).catch(() => {});
-      void this.userStub(m.to).emit(e).catch(() => {});
-    }
+    d.stretchId = undefined; // it becomes a normal message, with its audio kept
     console.log(`[live] ${msgId}: ${m.to} left; falling back to the cold path`);
-    void this.userStub(m.to).enqueue(m.to, m.msgId).catch(() => {});
-    if (m.endedAt !== undefined) void this.userStub(m.to).onMessageEnded(m.msgId).catch(() => {});
+    if (wasStretch) {
+      await this.messages.started({ msgId: m.msgId, from: m.from, to: m.to, codec: m.codec, startedAt: m.startedAt });
+      await this.emitBoth(m.from, m.to, { type: "message", phase: "started", msgId: m.msgId, from: m.from, to: m.to, at: Date.now() });
+    }
+    await this.userStub(m.to).enqueue(m.to, m.msgId);
+    if (m.endedAt !== undefined) await this.userStub(m.to).onMessageEnded(m.msgId);
   }
 
   private async emitBoth(x: string, y: string, e: ServerEvent): Promise<void> {
-    void this.userStub(x).emit(e).catch(() => {});
-    if (y !== x) void this.userStub(y).emit(e).catch(() => {});
+    const jobs = [this.userStub(x).emit(e).catch(() => {})];
+    if (y !== x) jobs.push(this.userStub(y).emit(e).catch(() => {}));
+    await Promise.all(jobs);
   }
 
-  private async emitStretch(id: string): Promise<void> {
-    try {
-      const s = await this.liveLog.get(id);
-      if (!s) return;
-      void this.userStub(s.a).emit({ type: "live", stretch: s }).catch(() => {});
-      void this.userStub(s.b).emit({ type: "live", stretch: s }).catch(() => {});
-    } catch (e) {
-      console.log(`[live] stretch ${id} FAILED ${e}`);
-    }
+  private emitStretch(id: string): void {
+    this.keep(
+      (async () => {
+        const s = await this.liveLog.get(id);
+        if (!s) return;
+        await this.emitBoth(s.a, s.b, { type: "live", stretch: s });
+      })().catch((e) => console.log(`[live] stretch ${id} FAILED ${e}`)),
+    );
   }
 
   /** Serialized per stretch: two callers (the last utterance's save and the stretch close) could
@@ -539,10 +633,12 @@ export class RelayPair extends DurableObject<Env> {
     const job = prev.then(() => this.doMaybeFinish(id));
     this.finishChains.set(id, job);
     this.finishing.add(job);
-    void job.finally(() => {
-      if (this.finishChains.get(id) === job) this.finishChains.delete(id);
-      this.finishing.delete(job);
-    });
+    this.ctx.waitUntil(
+      job.finally(() => {
+        if (this.finishChains.get(id) === job) this.finishChains.delete(id);
+        this.finishing.delete(job);
+      }),
+    );
   }
 
   private async doMaybeFinish(id: string): Promise<void> {
@@ -556,7 +652,10 @@ export class RelayPair extends DurableObject<Env> {
       if (!names.has(u.speaker)) names.set(u.speaker, (await new D1UserStore(this.env.DB).byId(u.speaker))?.name ?? "Someone");
     }
     const text = transcriptText(s, (u) => names.get(u) ?? "Someone");
-    if (!long || !this.env.DEEPINFRA_API_KEY || !text) return void this.emitStretch(id);
+    if (!long || !this.env.DEEPINFRA_API_KEY || !text) {
+      this.emitStretch(id);
+      return;
+    }
     let summary: string | null = null;
     try {
       summary = await new DeepInfraSummarizer(this.env.DEEPINFRA_API_KEY, this.env.DEEPINFRA_SUMMARY_MODEL || undefined).summarize(text);

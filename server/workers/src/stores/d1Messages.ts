@@ -6,6 +6,7 @@ import { bytesToBase64 } from "../../../src/base64";
 import { framesToPcm, levelsEnvelope, pcm16ToWav } from "../../../src/audio";
 import { MSG_ID_RE } from "../../../src/protocol";
 import type { StoredMessage } from "../../../src/messageStore";
+import type { PairScope } from "../../../src/live";
 import type { MessageLog, MessageRow, TranscriptStatus } from "../../../src/history";
 import { asBlob, blobBytes } from "./blob";
 
@@ -185,8 +186,16 @@ export class D1MessageLog implements MessageLog {
       .run();
   }
 
-  async pendingTranscripts(): Promise<string[]> {
-    const rows = await this.db.prepare("SELECT id FROM messages WHERE transcript_status = 'pending' ORDER BY started_at").all<{ id: string }>();
+  async pendingTranscripts(scope?: PairScope): Promise<string[]> {
+    const stmt = scope
+      ? this.db
+          .prepare(
+            `SELECT id FROM messages WHERE transcript_status = 'pending'
+               AND ((from_id = ? AND to_id = ?) OR (from_id = ? AND to_id = ?)) ORDER BY started_at`,
+          )
+          .bind(scope.a, scope.b, scope.b, scope.a)
+      : this.db.prepare("SELECT id FROM messages WHERE transcript_status = 'pending' ORDER BY started_at");
+    const rows = await stmt.all<{ id: string }>();
     return rows.results.map((r) => r.id);
   }
 

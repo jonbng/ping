@@ -119,6 +119,28 @@ test("hello caps arrive on EVERY ctl (re)connect, and presence rides here/gone",
   expect(evB.texts.filter((m) => (m as { type?: string }).type === "presence").map((m) => (m as { here: boolean }).here)).toEqual([true, false]);
 });
 
+test("the newest ctl socket wins: an older socket cannot take pings or clear presence", async () => {
+  const { a } = await pair();
+  const first = await ctl(a.id, a.token);
+  await until(() => first.texts.some((m) => (m as { type?: string }).type === "hello"));
+  const second = await ctl(a.id, a.token);
+  await until(() => second.texts.some((m) => (m as { type?: string }).type === "hello"));
+  second.w.send(JSON.stringify({ type: "here", on: true }));
+  await until(async () => await userStub(a.id).isHere());
+  second.w.send(JSON.stringify({ type: "ping", t: 7 }));
+  await until(() => second.texts.some((m) => (m as { type?: string }).type === "pong" && (m as { t?: number }).t === 7));
+  expect(first.texts.some((m) => (m as { type?: string }).type === "pong")).toBe(false);
+  // A zombie here:false, and the old socket closing, must leave the new session here.
+  first.w.send(JSON.stringify({ type: "here", on: false }));
+  await sleep(40);
+  expect(await userStub(a.id).isHere()).toBe(true);
+  first.w.close();
+  await sleep(40);
+  expect(await userStub(a.id).isHere()).toBe(true);
+  second.w.send(JSON.stringify({ type: "here", on: false }));
+  await until(async () => !(await userStub(a.id).isHere()));
+});
+
 test("presence survives a socket, not an eviction: a stale lastSeen demotes on rebuild", async () => {
   const { a } = await pair();
   const c = await ctl(a.id, a.token);
@@ -237,6 +259,42 @@ test("the alarm alone recovers a queue after eviction (no socket pokes it first)
   await runDurableObjectAlarm(stub); // the persisted alarm fires: the DO rebuilds and re-arms
   const c = await ctl(b.id, b.token);
   await until(() => c.texts.some((m) => (m as { msgId?: string }).msgId === "r2"), 1000);
+});
+
+test("GET /friends reports who is here and latched, and a quiet call survives pair eviction", async () => {
+  const { a, b } = await pair();
+  const ctlA = await ctl(a.id, a.token);
+  const ctlB = await ctl(b.id, b.token);
+  ctlA.w.send(JSON.stringify({ type: "here", on: true }));
+  ctlB.w.send(JSON.stringify({ type: "here", on: true }));
+  await until(async () => (await userStub(a.id).isHere()) && (await userStub(b.id).isHere()));
+
+  const awake = (await (await SELF.fetch("https://relay.test/friends", { headers: auth(a.token) })).json()) as {
+    id: string;
+    here?: boolean;
+    myLatch?: boolean;
+    theirLatch?: boolean;
+  }[];
+  expect(awake).toEqual([expect.objectContaining({ id: b.id, here: true, myLatch: false, theirLatch: false })]);
+
+  ctlA.w.send(JSON.stringify({ type: "latch", with: b.id, on: true }));
+  await until(async () => (await pairStub(a.id, b.id).presenceFor(a.id, b.id)).myLatch);
+  const open = async () =>
+    (await env.DB.prepare("SELECT COUNT(*) AS n FROM live_stretches WHERE status = 'open'").first<{ n: number }>())?.n ?? 0;
+  expect(await open()).toBe(1);
+
+  await evictDurableObject(pairStub(a.id, b.id));
+  const again = (await (await SELF.fetch("https://relay.test/friends", { headers: auth(a.token) })).json()) as typeof awake;
+  expect(again[0]).toMatchObject({ id: b.id, here: true, myLatch: true, theirLatch: false });
+  expect(await open()).toBe(1);
+
+  // Leaving drops A's latch. B is still here, so A's friend row stays awake; B's row for A goes quiet.
+  ctlA.w.send(JSON.stringify({ type: "here", on: false }));
+  await until(async () => !(await pairStub(a.id, b.id).presenceFor(a.id, b.id)).myLatch, 2000);
+  const left = (await (await SELF.fetch("https://relay.test/friends", { headers: auth(a.token) })).json()) as typeof awake;
+  expect(left[0]).toMatchObject({ id: b.id, here: true, myLatch: false, theirLatch: false });
+  const seenByB = (await (await SELF.fetch("https://relay.test/friends", { headers: auth(b.token) })).json()) as typeof awake;
+  expect(seenByB[0]).toMatchObject({ id: a.id, here: false, myLatch: false, theirLatch: false });
 });
 
 test("stream numbers are monotonic per device and survive eviction (handoff #2)", async () => {

@@ -2,9 +2,7 @@
 // JSON errors are byte-identical with the Bun relay, REST rides the shared portable modules over
 // the D1/R2 stores, and WebSocket upgrades are forwarded whole — the Durable Object owns the socket.
 //
-// Not yet routed (they land with their Durable Objects, per the plan): the delivery-queue acks
-// inside /played and /held (Task 6, UserDO) and the metrics sinks (Task 8, TelemetryDO). Their
-// store-side effects already work; the phone sees the same status codes as the VPS relay.
+// /played, /held and the metrics sinks are routed below. WebSocket upgrades go to the Durable Objects.
 import { createElevenLabs } from "../../src/elevenlabs";
 import { D1Translations } from "./stores/d1Translations";
 import { createApi, type AssetLoader } from "../../src/api";
@@ -27,9 +25,13 @@ const tokenCache = new Map<string, { user: User; expires: number }>();
 const TOKEN_TTL_MS = 60_000;
 const TOKEN_CACHE_CAP = 500;
 
-async function bearerUser(users: UserStore, req: Request, url: URL): Promise<User | undefined> {
+function bearerToken(req: Request, url: URL): string {
   const h = req.headers.get("authorization");
-  const token = h?.startsWith("Bearer ") ? h.slice(7).trim() : (url.searchParams.get("token") ?? "");
+  return h?.startsWith("Bearer ") ? h.slice(7).trim() : (url.searchParams.get("token") ?? "");
+}
+
+async function bearerUser(users: UserStore, req: Request, url: URL): Promise<User | undefined> {
+  const token = bearerToken(req, url);
   if (!token) return undefined;
   const hit = tokenCache.get(token);
   if (hit && hit.expires > Date.now()) return hit.user;
@@ -164,6 +166,17 @@ export async function route(req: Request, env: Env, ctx?: ExecutionContext): Pro
   const messages = new D1MessageLog(env.DB, env.AUDIO);
   const apiRes = await createApi({
     users, hub: rpcHub, messages, serveAsset: serveR2(env.AUDIO),
+    // The phone replaces its friend list from this response on boot and every events reconnect.
+    // Without here/latches, everyone looks offline and an open call is cleared.
+    presenceOf: async (meId, friend) => {
+      const [here, latches] = await Promise.all([
+        userStub(friend).isHere().catch(() => false),
+        env.PAIR_DO.get(env.PAIR_DO.idFromName(pairKey(meId, friend)))
+          .presenceFor(meId, friend)
+          .catch(() => ({ theirLatch: false, myLatch: false })),
+      ]);
+      return { here, theirLatch: latches.theirLatch, myLatch: latches.myLatch };
+    },
     translations: env.ELEVENLABS_API_KEY ? new D1Translations(env.DB, createElevenLabs(env.ELEVENLABS_API_KEY)) : undefined,
     loadAudio: async (id) => {
       const key = await messages.audioPath(id);
@@ -172,7 +185,14 @@ export async function route(req: Request, env: Env, ctx?: ExecutionContext): Pro
       return audio ? new Blob([await audio.arrayBuffer()], { type: "audio/wav" }) : undefined;
     },
   })(req, url, me);
-  if (apiRes) return apiRes;
+  if (apiRes) {
+    // The isolate caches the bearer user for a minute. A profile edit must not keep serving the old one.
+    if (req.method === "PATCH" && url.pathname === "/me" && apiRes.ok) {
+      const token = bearerToken(req, url);
+      if (token) tokenCache.delete(token);
+    }
+    return apiRes;
+  }
 
   // Telemetry: marks are accepted from anywhere the phones can reach them, batched to R2.
   if (req.method === "GET" && url.pathname === "/metrics/recent") {
@@ -191,6 +211,8 @@ export async function route(req: Request, env: Env, ctx?: ExecutionContext): Pro
       if (!str(b.deviceId) || !str(b.token) || (b.platform !== "android" && b.platform !== "ios")) return jerr(400, "bad_request");
       if (b.deviceId !== me.id) return jerr(403, "forbidden");
       await new D1Registry(env.DB).upsert({ deviceId: b.deviceId, platform: b.platform, token: b.token });
+      // A warm UserDO may have cached "no token" from a wake that raced this register.
+      fire(userStub(b.deviceId).forgetRegistry());
       return new Response(null, { status: 204 });
     case "/played":
       if (!me) return unauthorized();

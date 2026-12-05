@@ -26,7 +26,7 @@ import type { Env } from "../index";
 
 const num = (v: string | undefined, d: number) => (v !== undefined && Number.isFinite(Number(v)) ? Number(v) : d);
 
-type CtlAttachment = { kind: "ctl"; deviceId: string; here: boolean; streams: boolean; lastSeen: number };
+type CtlAttachment = { kind: "ctl"; deviceId: string; here: boolean; streams: boolean; lastSeen: number; gen?: number };
 type EventsAttachment = { kind: "events"; deviceId: string };
 type TxAttachment = { kind: "tx"; deviceId: string; msgId?: string; ended?: boolean; starting?: boolean; lastFrameAt: number };
 
@@ -49,10 +49,11 @@ export class RelayUser extends DurableObject<Env> {
   private liveStreams = new Map<string, string>();
   /** The per-device stream counter, persisted: a fresh DO must never reuse a live number. */
   private streamCount = 0;
-  private friends?: { ids: string[]; at: number };
   private registryCache = new Map<string, { platform: "android" | "ios"; token: string } | undefined>();
   private fcm?: FcmSender;
   private ctlDetaches = new Map<string, () => void>();
+  /** Monotonic per connection. The highest gen is the socket presence and live audio use. */
+  private ctlGen = 0;
   /** One sink per device, stable across messages: Presence matches sinks by identity. */
   private ctlSinks = new Map<string, ControlSink>();
   /** Per-socket frames stashed while that socket's "start" is in flight (presses are separate). */
@@ -144,19 +145,29 @@ export class RelayUser extends DurableObject<Env> {
       onChange: (id, here) => this.onPresenceChange(id, here),
     });
     const now = Date.now();
+    // A reconnect can overlap the old socket. Only the newest one is presence; an old socket's
+    // close or a stale lastSeen must not clear the user. Sockets from before gen existed count as 0.
+    let best: { ws: WebSocket; a: CtlAttachment } | undefined;
     for (const ws of this.ctx.getWebSockets("ctl")) {
       const a = ws.deserializeAttachment() as CtlAttachment;
+      const gen = a.gen ?? 0;
+      if (gen > this.ctlGen) this.ctlGen = gen;
+      if (!best || gen >= (best.a.gen ?? 0)) best = { ws, a };
+    }
+    if (best) {
+      const { ws, a } = best;
       const sink = this.sinkFor(ws);
       this.ctlSinks.set(a.deviceId, sink);
       this.ctlDetaches.set(a.deviceId, this.presence.attach(a.deviceId, sink));
-      if (!a.here) continue;
-      const stale = now - a.lastSeen > presenceTimeoutMs;
-      this.presence.set(a.deviceId, sink, !stale, a.streams);
-      if (!stale) {
-        // Re-arm the entry's timeout with what's left of it.
-        setTimer(() => {
-          if (this.presence.isHere(a.deviceId)) this.checkPresenceStale(a.deviceId, presenceTimeoutMs);
-        }, presenceTimeoutMs - (now - a.lastSeen));
+      if (a.here) {
+        const stale = now - a.lastSeen > presenceTimeoutMs;
+        this.presence.set(a.deviceId, sink, !stale, a.streams);
+        if (!stale) {
+          // Re-arm the entry's timeout with what's left of it.
+          setTimer(() => {
+            if (this.presence.isHere(a.deviceId)) this.checkPresenceStale(a.deviceId, presenceTimeoutMs);
+          }, presenceTimeoutMs - (now - a.lastSeen));
+        }
       }
     }
 
@@ -165,12 +176,27 @@ export class RelayUser extends DurableObject<Env> {
   }
 
   private checkPresenceStale(deviceId: string, timeoutMs: number): void {
+    const ws = this.currentCtl();
+    if (!ws) return;
+    const a = ws.deserializeAttachment() as CtlAttachment;
+    if (a.kind === "ctl" && a.deviceId === deviceId && Date.now() - a.lastSeen > timeoutMs) {
+      this.presence.set(deviceId, this.sinkFor(ws), false);
+    }
+  }
+
+  /** The ctl socket live audio, pings, and presence follow. Highest gen wins; ties take the last. */
+  private currentCtl(): WebSocket | undefined {
+    let best: WebSocket | undefined;
+    let gen = -1;
     for (const ws of this.ctx.getWebSockets("ctl")) {
       const a = ws.deserializeAttachment() as CtlAttachment;
-      if (a.kind === "ctl" && a.deviceId === deviceId && Date.now() - a.lastSeen > timeoutMs) {
-        this.presence.set(deviceId, this.sinkFor(ws), false);
+      const g = a.gen ?? 0;
+      if (g >= gen) {
+        gen = g;
+        best = ws;
       }
     }
+    return best;
   }
 
   /** The sink writes go through ctlSend/ctlBytes so everything on the ctl socket stays ordered. */
@@ -231,7 +257,8 @@ export class RelayUser extends DurableObject<Env> {
     const pair = new WebSocketPair();
     const [client, server] = Object.values(pair);
     if (url.pathname === "/ctl") {
-      const a: CtlAttachment = { kind: "ctl", deviceId, here: false, streams: false, lastSeen: Date.now() };
+      const gen = ++this.ctlGen;
+      const a: CtlAttachment = { kind: "ctl", deviceId, here: false, streams: false, lastSeen: Date.now(), gen };
       this.ctx.acceptWebSocket(server, ["ctl"]);
       server.serializeAttachment(a);
       // What this relay can do, before the phone tries any of it — on EVERY (re)connect (handoff #4).
@@ -267,7 +294,11 @@ export class RelayUser extends DurableObject<Env> {
       ws.send(JSON.stringify({ type: "error", code: "bad_request", message: String(e) } satisfies ServerControl));
       return;
     }
-    if (a.kind === "ctl") return await this.onCtlControl(a, c);
+    // A socket this reconnect replaced must not clear presence or answer pings.
+    if (a.kind === "ctl") {
+      if (ws !== this.currentCtl()) return;
+      return await this.onCtlControl(a, c);
+    }
     return await this.onTxControl(ws, a, c);
   }
 
@@ -275,7 +306,11 @@ export class RelayUser extends DurableObject<Env> {
     await this.ensure();
     const a = ws.deserializeAttachment() as CtlAttachment | EventsAttachment | TxAttachment;
     if (a.kind === "ctl") {
-      // Newest-socket-wins: only demote presence if this socket was the presence entry.
+      // Newest-socket-wins. The detach handle is per device, so the old socket's close would
+      // otherwise drop the new presence. A newer socket still in the list means this one is stale.
+      // If this socket was already removed, an older leftover must not keep the user here.
+      const current = this.currentCtl();
+      if (current && current !== ws && ((current.deserializeAttachment() as CtlAttachment).gen ?? 0) > (a.gen ?? 0)) return;
       this.ctlDetaches.get(a.deviceId)?.();
       this.ctlDetaches.delete(a.deviceId);
       this.ctlSinks.delete(a.deviceId);
@@ -563,10 +598,15 @@ export class RelayUser extends DurableObject<Env> {
 
   private onPresenceChange(id: string, here: boolean): void {
     console.log(`[presence] ${id} ${here ? "here" : "gone"}`);
-    void this.friendsOf(id).then((friends) => {
-      for (const f of friends) this.ctx.waitUntil(this.isUserStub(f).emit({ type: "presence", friendId: id, here }).catch(() => {}));
-    });
+    this.ctx.waitUntil(this.fanPresence(id, here));
+  }
+
+  /** Tell friends, and on leave release every latch this person is in (the Bun relay's live.release). */
+  private async fanPresence(id: string, here: boolean): Promise<void> {
+    const friends = await this.friendsOf(id);
+    for (const f of friends) this.ctx.waitUntil(this.isUserStub(f).emit({ type: "presence", friendId: id, here }).catch(() => {}));
     if (here) return;
+    for (const f of friends) this.ctx.waitUntil(this.pairStub(id, f).release(id).catch(() => {}));
     // Live streams in flight fall back to the cold path (live talk spec §5.3, §6.2).
     for (const [msgId, from] of [...this.liveStreams]) {
       this.liveStreams.delete(msgId);
@@ -575,11 +615,8 @@ export class RelayUser extends DurableObject<Env> {
   }
 
   private async friendsOf(id: string): Promise<string[]> {
-    const now = Date.now();
-    if (this.friends && now - this.friends.at < 60_000) return this.friends.ids;
     const list = await new D1UserStore(this.env.DB).friendsOf(id);
-    this.friends = { ids: list.map((f) => f.id), at: now };
-    return this.friends.ids;
+    return list.map((f) => f.id);
   }
 
   // ─── RPC surface (router, PairDO and tests call these) ────────────────────────────────────
@@ -595,32 +632,35 @@ export class RelayUser extends DurableObject<Env> {
     return this.presence.isHere(this.userId());
   }
 
-  /** Sends a control to this user's ctl socket. False if there is none (here or not). */
-  async ctlSend(m: ServerControl | Record<string, unknown>): Promise<boolean> {
-    await this.ensure();
-    for (const ws of this.ctx.getWebSockets("ctl")) {
-      try {
-        ws.send(JSON.stringify(m));
-        return true;
-      } catch {
-        return false;
-      }
-    }
-    return false;
+  /** POST /register wrote a new token. Drop a cached miss so the next wake reads D1. */
+  async forgetRegistry(): Promise<void> {
+    this.registryCache.delete(this.userId());
   }
 
-  /** Live audio over the ctl socket — same write path as incoming and streamEnd, so ordered. */
+  /** Sends a control to this user's current ctl socket. False if there is none (here or not). */
+  async ctlSend(m: ServerControl | Record<string, unknown>): Promise<boolean> {
+    await this.ensure();
+    const ws = this.currentCtl();
+    if (!ws) return false;
+    try {
+      ws.send(JSON.stringify(m));
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  /** Live audio over the current ctl socket — same write path as incoming and streamEnd, so ordered. */
   async ctlBytes(b: Uint8Array): Promise<boolean> {
     await this.ensure();
-    for (const ws of this.ctx.getWebSockets("ctl")) {
-      try {
-        ws.send(b);
-        return true;
-      } catch {
-        return false;
-      }
+    const ws = this.currentCtl();
+    if (!ws) return false;
+    try {
+      ws.send(b);
+      return true;
+    } catch {
+      return false;
     }
-    return false;
   }
 
   /** A live stream to this user: records it and sends `incoming`, assigning its stream number.
@@ -649,7 +689,7 @@ export class RelayUser extends DurableObject<Env> {
   async streamEnd(stream: number, msgId: string, truncated: boolean): Promise<void> {
     await this.ensure();
     this.liveStreams.delete(msgId);
-    void this.ctlSend({ type: "streamEnd", stream, msgId, truncated });
+    await this.ctlSend({ type: "streamEnd", stream, msgId, truncated });
   }
 
   /** Monotonic per-device stream numbers, persisted: never reused across eviction (handoff #2). */

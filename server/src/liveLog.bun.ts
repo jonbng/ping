@@ -6,7 +6,7 @@ import { mkdirSync, rmSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { MSG_ID_RE } from "./protocol";
 import { pcm16ToWav } from "./audio";
-import type { LiveLog, Stretch, StretchStatus, UtteranceStatus } from "./live";
+import { isAbandonedStretch, type CloseAbandonedOpts, type LiveLog, type PairScope, type Stretch, type StretchStatus, type UtteranceStatus } from "./live";
 
 type StretchRaw = { id: string; a: string; b: string; started_at: number; ended_at: number | null; summary: string | null; status: StretchStatus };
 type UttRaw = { id: string; stretch_id: string; speaker: string; started_at: number; ended_at: number; text: string | null; status: UtteranceStatus };
@@ -25,6 +25,8 @@ export class BunLiveLog implements LiveLog {
     this.db.query("INSERT INTO live_stretches (id, a, b, started_at, status) VALUES (?, ?, ?, ?, 'open')").run(id, a, b, startedAt);
     return id;
   }
+
+  async flushed(): Promise<void> {}
 
   async close(id: string, endedAt: number): Promise<void> {
     this.db.query("UPDATE live_stretches SET ended_at = ?, status = 'pending' WHERE id = ? AND status = 'open'").run(endedAt, id);
@@ -63,25 +65,43 @@ export class BunLiveLog implements LiveLog {
     return r?.stretch_id;
   }
 
-  /** Pending utterances, for re-queueing on startup. Ones whose audio is gone are marked failed. */
-  async pendingUtterances(): Promise<string[]> {
-    const rows = this.db.query("SELECT id, audio_path FROM live_utterances WHERE status = 'pending' ORDER BY started_at").all() as { id: string; audio_path: string | null }[];
+  /** Pending utterances, for re-queueing on startup. Ones whose audio is gone are marked failed.
+   *  The failure write is guarded: a row that finished between the read and the write stays finished. */
+  async pendingUtterances(scope?: PairScope): Promise<string[]> {
+    const rows = (
+      scope
+        ? this.db
+            .query(
+              `SELECT u.id AS id, u.audio_path AS audio_path FROM live_utterances u
+                 JOIN live_stretches s ON s.id = u.stretch_id
+                 WHERE u.status = 'pending' AND ((s.a = ? AND s.b = ?) OR (s.a = ? AND s.b = ?))
+                 ORDER BY u.started_at`,
+            )
+            .all(scope.a, scope.b, scope.b, scope.a)
+        : this.db.query("SELECT id, audio_path FROM live_utterances WHERE status = 'pending' ORDER BY started_at").all()
+    ) as { id: string; audio_path: string | null }[];
     const out: string[] = [];
     for (const r of rows) {
       if (r.audio_path && (await Bun.file(r.audio_path).exists())) out.push(r.id);
-      else await this.setUtterance(r.id, "failed");
+      else this.db.query("UPDATE live_utterances SET status = 'failed', audio_path = NULL WHERE id = ? AND status = 'pending'").run(r.id);
     }
     return out;
   }
 
   /** Stretches left open by a restart: close them at their last utterance (or start). */
-  async closeAbandoned(): Promise<string[]> {
-    const rows = this.db.query("SELECT id, started_at FROM live_stretches WHERE status = 'open'").all() as { id: string; started_at: number }[];
-    for (const r of rows) {
+  async closeAbandoned(opts?: CloseAbandonedOpts): Promise<string[]> {
+    const rows = this.db.query("SELECT id, a, b, started_at FROM live_stretches WHERE status = 'open'").all() as {
+      id: string;
+      a: string;
+      b: string;
+      started_at: number;
+    }[];
+    const mine = rows.filter((r) => isAbandonedStretch(r, opts));
+    for (const r of mine) {
       const last = this.db.query("SELECT MAX(ended_at) AS t FROM live_utterances WHERE stretch_id = ?").get(r.id) as { t: number | null };
       await this.close(r.id, last.t ?? r.started_at);
     }
-    return rows.map((r) => r.id);
+    return mine.map((r) => r.id);
   }
 
   /** Ended, and no utterance is still pending. */
@@ -93,8 +113,15 @@ export class BunLiveLog implements LiveLog {
   }
 
   /** Stretches still waiting for transcripts or a summary (startup). */
-  async pendingStretches(): Promise<string[]> {
-    return (this.db.query("SELECT id FROM live_stretches WHERE status = 'pending'").all() as { id: string }[]).map((r) => r.id);
+  async pendingStretches(scope?: PairScope): Promise<string[]> {
+    const rows = (
+      scope
+        ? this.db
+            .query("SELECT id FROM live_stretches WHERE status = 'pending' AND ((a = ? AND b = ?) OR (a = ? AND b = ?))")
+            .all(scope.a, scope.b, scope.b, scope.a)
+        : this.db.query("SELECT id FROM live_stretches WHERE status = 'pending'").all()
+    ) as { id: string }[];
+    return rows.map((r) => r.id);
   }
 
   async finish(id: string, summary: string | null): Promise<void> {

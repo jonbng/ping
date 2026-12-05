@@ -34,6 +34,29 @@ const CAP = 2000;
 function resetCounted() {
   countedUnheard.clear();
   countedHeard.clear();
+  earlyTranscript.clear();
+}
+
+/** A transcript event that arrived before its bubble (the sender's row is added at the talk cue). */
+const earlyTranscript = new Map<string, { status: "partial" | "done" | "failed" | "none"; text?: string }>();
+
+function rememberTranscript(msgId: string, status: "partial" | "done" | "failed" | "none", text?: string) {
+  if (earlyTranscript.size >= 32) earlyTranscript.clear();
+  earlyTranscript.set(msgId, { status, text });
+}
+
+/** Paint a stashed transcript onto a row that didn't exist when the event arrived. */
+function withEarly(row: MessageRow): MessageRow {
+  const e = earlyTranscript.get(row.id);
+  if (!e) return row;
+  const final = row.transcriptStatus === "done" || row.transcriptStatus === "failed" || row.transcriptStatus === "none";
+  const latePartial = e.status === "partial" && row.transcriptStatus !== "pending" && row.transcriptStatus !== "partial" && row.transcriptStatus !== null;
+  if (final || latePartial) {
+    earlyTranscript.delete(row.id);
+    return row;
+  }
+  earlyTranscript.delete(row.id);
+  return { ...row, transcriptStatus: e.status, transcript: e.text ?? row.transcript };
 }
 
 function orderFrom(list: Friend[]): string[] {
@@ -59,7 +82,7 @@ export const useStore = create<StoreState>((set, get) => ({
     resetCounted();
     set({ friends: list, order: orderFrom(list) });
   },
-  setThread: (friendId, rows) => set((s) => ({ threads: { ...s.threads, [friendId]: rows } })),
+  setThread: (friendId, rows) => set((s) => ({ threads: { ...s.threads, [friendId]: rows.map(withEarly) } })),
   setStretches: (friendId, page) =>
     set((s) => ({ stretches: { ...s.stretches, [friendId]: mergeStretches(s.stretches[friendId] ?? [], page) } })),
   applyLatch: (by, withId, on) => {
@@ -105,7 +128,7 @@ export const useStore = create<StoreState>((set, get) => ({
           const thread = s.threads[other];
           const focused = s.mode === "focus" && s.focusedId === other;
           if ((!thread && !focused) || thread?.some((r) => r.id === e.msgId)) return;
-          const row: MessageRow = {
+          const row = withEarly({
             id: e.msgId,
             from: e.from,
             to: e.to,
@@ -117,13 +140,13 @@ export const useStore = create<StoreState>((set, get) => ({
             transcriptStatus: "pending",
             heard: false,
             levels: "",
-          };
+          });
           set({ threads: { ...s.threads, [other]: [row, ...(thread ?? [])] } });
         } else if (e.phase === "ended") {
           const thread = s.threads[other];
           let threads = s.threads;
           if (thread) {
-            const row: MessageRow = {
+            const row = withEarly({
               id: e.msgId,
               from: e.from,
               to: e.to,
@@ -135,7 +158,7 @@ export const useStore = create<StoreState>((set, get) => ({
               transcriptStatus: "pending",
               heard: e.from === meId,
               levels: "",
-            };
+            });
             const i = thread.findIndex((r) => r.id === e.msgId);
             const next =
               i >= 0
@@ -169,6 +192,7 @@ export const useStore = create<StoreState>((set, get) => ({
       case "transcript": {
         for (const [fid, rows] of Object.entries(s.threads)) {
           if (rows.some((r) => r.id === e.msgId)) {
+            earlyTranscript.delete(e.msgId);
             set({
               threads: {
                 ...s.threads,
@@ -184,6 +208,8 @@ export const useStore = create<StoreState>((set, get) => ({
             return;
           }
         }
+        // The sender's bubble is added at the talk cue, which can land just after the first partial.
+        rememberTranscript(e.msgId, e.status, e.text);
         return;
       }
       case "presence": {

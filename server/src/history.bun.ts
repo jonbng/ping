@@ -7,6 +7,7 @@ import { bytesToBase64 } from "./base64";
 import { framesToPcm, levelsEnvelope, pcm16ToWav } from "./audio";
 import { MSG_ID_RE } from "./protocol";
 import type { StoredMessage } from "./messageStore";
+import type { PairScope } from "./live";
 import type { MessageLog, MessageRow, TranscriptStatus } from "./history";
 
 type Raw = {
@@ -173,10 +174,18 @@ export class BunMessageLog implements MessageLog {
       .run(status, text ?? null, id);
   }
 
-  async pendingTranscripts(): Promise<string[]> {
-    return (
-      this.db.query("SELECT id FROM messages WHERE transcript_status = 'pending' ORDER BY started_at").all() as { id: string }[]
-    ).map((r) => r.id);
+  async pendingTranscripts(scope?: PairScope): Promise<string[]> {
+    const rows = (
+      scope
+        ? this.db
+            .query(
+              `SELECT id FROM messages WHERE transcript_status = 'pending'
+                 AND ((from_id = ? AND to_id = ?) OR (from_id = ? AND to_id = ?)) ORDER BY started_at`,
+            )
+            .all(scope.a, scope.b, scope.b, scope.a)
+        : this.db.query("SELECT id FROM messages WHERE transcript_status = 'pending' ORDER BY started_at").all()
+    ) as { id: string }[];
+    return rows.map((r) => r.id);
   }
 
   async unheardFrom(receiver: string, sender: string): Promise<number> {

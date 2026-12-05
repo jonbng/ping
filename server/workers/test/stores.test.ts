@@ -98,6 +98,8 @@ test("messages: started → ended writes the R2 wav + a pending transcript; hear
   expect(row).toMatchObject({ id: "m1", from: "a", to: "b", durationMs: 1000, transcriptStatus: "pending", heard: false });
   expect(atob(row.levels).length).toBe(20); // one byte per 50 ms window
   expect(await log.pendingTranscripts()).toEqual(["m1"]);
+  expect(await log.pendingTranscripts({ a: "a", b: "b" })).toEqual(["m1"]);
+  expect(await log.pendingTranscripts({ a: "c", b: "d" })).toEqual([]);
 
   expect(await log.markHeard("m1", "a")).toBe(false); // sender can't
   expect(await log.markHeard("m1", "b")).toBe(true);
@@ -205,9 +207,26 @@ test("live: startup recovery — abandoned stretches close at their last utteran
   await log.addUtterance({ id: "v1", stretchId: id, speaker: "A", startedAt: 200, endedAt: 900, pcm: new Uint8Array(3200) });
   await env.AUDIO.delete("audio/live/v1.wav"); // the temp object vanished
   expect((await log.get(id))!.status).toBe("open"); // never closed: abandoned
-  expect(await log.closeAbandoned()).toEqual([id]);
+  const other = log.open("C", "D", 50);
+  expect(await log.closeAbandoned({ a: "C", b: "D" })).toEqual([other]);
+  expect((await log.get(id))!.status).toBe("open");
+  expect(await log.closeAbandoned({ keep: new Set([id]), a: "A", b: "B" })).toEqual([]);
+  expect(await log.closeAbandoned({ a: "A", b: "B" })).toEqual([id]);
   expect((await log.get(id))!.endedAt).toBe(900); // closed at its last utterance
   expect(await log.pendingUtterances()).toEqual([]); // v1's audio is gone → failed
   expect((await log.get(id))!.utterances[0]!.status).toBe("failed");
   expect(await log.readyToFinish(id)).toBe(true);
+
+  // Scoped recovery must not fail another pair's pending audio, or requeue its stretch.
+  const cd = log.open("C", "D", 50);
+  await log.addUtterance({ id: "v9", stretchId: cd, speaker: "C", startedAt: 200, endedAt: 300, pcm: new Uint8Array(3200) });
+  await env.AUDIO.delete("audio/live/v9.wav");
+  expect(await log.pendingUtterances({ a: "A", b: "B" })).toEqual([]);
+  expect((await log.get(cd))!.utterances[0]!.status).toBe("pending");
+  expect(await log.pendingUtterances({ a: "C", b: "D" })).toEqual([]);
+  expect((await log.get(cd))!.utterances[0]!.status).toBe("failed");
+  await log.finish(other, null); // the earlier C|D stretch is closed; only cd should remain pending
+  await log.close(cd, 400);
+  expect(await log.pendingStretches({ a: "A", b: "B" })).toEqual([id]);
+  expect(await log.pendingStretches({ a: "C", b: "D" })).toEqual([cd]);
 });

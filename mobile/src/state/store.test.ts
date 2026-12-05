@@ -75,6 +75,32 @@ test("started from me (the relay's echo): no row (useTalk adds mine after the cu
   expect(useStore.getState().threads[F]).toBeUndefined();
 });
 
+test("a partial that arrives before the bubble is applied when the bubble is added", () => {
+  useStore.getState().applyEvent({ type: "transcript", msgId: "live", status: "partial", text: "so far" });
+  expect(useStore.getState().threads[F]).toBeUndefined();
+  useStore.getState().setThread(F, [
+    {
+      id: "live",
+      from: ME,
+      to: F,
+      startedAt: 5,
+      endedAt: null,
+      durationMs: null,
+      truncated: false,
+      transcript: null,
+      transcriptStatus: "pending",
+      heard: true,
+      levels: "",
+    },
+  ]);
+  expect(useStore.getState().threads[F][0]).toMatchObject({ transcriptStatus: "partial", transcript: "so far" });
+  useStore.getState().applyEvent({ type: "transcript", msgId: "live", status: "partial", text: "so far today" });
+  expect(useStore.getState().threads[F][0]!.transcript).toBe("so far today");
+  useStore.getState().applyEvent({ type: "transcript", msgId: "live", status: "done", text: "so far today." });
+  useStore.getState().applyEvent({ type: "transcript", msgId: "live", status: "partial", text: "late" });
+  expect(useStore.getState().threads[F][0]).toMatchObject({ transcriptStatus: "done", transcript: "so far today." });
+});
+
 test("started doesn't count unheard; ended reconciles the placeholder; discarded removes it", () => {
   started("m1", F, ME, 5000);
   expect(useStore.getState().friends.find((f) => f.id === F)!.unheard).toBe(0);

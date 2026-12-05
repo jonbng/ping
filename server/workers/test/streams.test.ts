@@ -44,6 +44,7 @@ async function open(url: string, plain = false) {
   return { w, texts, streams };
 }
 
+const userStub = (id: string) => env.USER_DO.get(env.USER_DO.idFromName(id));
 const ctl = (p: Person) => open(`/ctl?deviceId=${p.id}&token=${p.token}`);
 const tx = (p: Person) => open(`/tx?deviceId=${p.id}&token=${p.token}`);
 const rx = (p: Person, from: Person, msgId: string) => open(`/rx/${msgId}?deviceId=${p.id}&token=${p.token}&from=${from.id}`, true);
@@ -182,6 +183,33 @@ test("4: the receiver's ctl dying mid-stream falls back to cold, replaying from 
   expect(r.streams.map((s) => s.seq)).toEqual([0, 1]); // from frame 0, including what was heard live
   const row = await new D1MessageLog(env.DB, env.AUDIO).get("f1");
   expect(row).toMatchObject({ durationMs: 40 }); // audio kept, from frame 0
+});
+
+test("a here receiver without a stream number falls back to the queue when they leave", async () => {
+  const { a, b } = await pair();
+  const ctlA = await ctl(a);
+  const ctlB = await ctl(b);
+  await hereStreams(ctlA);
+  ctlB.w.send(JSON.stringify({ type: "here", on: true })); // here, but plays over /rx (iOS)
+  await sleep(30);
+  const t = await tx(a);
+  t.w.send(start("leave1", a.id, b.id));
+  t.w.send(frame(0));
+  await until(() => ctlB.texts.some((m) => m.type === "incoming" && m.msgId === "leave1"));
+  const inc = ctlB.texts.find((m) => m.msgId === "leave1")!;
+  expect(inc.live).toBe(true);
+  expect(inc.stream).toBeUndefined();
+  ctlB.w.close();
+  await until(async () => !(await userStub(b.id).isHere()), 2000);
+  t.w.send(JSON.stringify({ type: "end" }));
+  // Enqueue → no socket and no FCM → undeliverable → missed. /rx alone would not prove the queue.
+  await until(async () => {
+    await userStub(b.id).onKept("leave1");
+    const row = await env.DB.prepare("select missed_at from messages where id = 'leave1'").first<{ missed_at: number | null }>();
+    return row?.missed_at != null;
+  }, 3000);
+  const row = await env.DB.prepare("select missed_at from messages where id = 'leave1'").first<{ missed_at: number | null }>();
+  expect(row?.missed_at).toBeTruthy();
 });
 
 test("5: stream numbers are per receiver: a third friend starts again at 1", async () => {

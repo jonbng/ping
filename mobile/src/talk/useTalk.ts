@@ -187,6 +187,32 @@ function stopTalk(s: Outgoing) {
   finish(s);
 }
 
+/**
+ * The sender's bubble. At the talk cue, while the finger is still down, so partial transcripts have a
+ * row to land in. A release before the cue adds nothing (the relay discards that press).
+ */
+function showOutgoing(s: Outgoing) {
+  if (!s.cued || !s.msgId || s.failed || !focusedOn(s.friendId)) return;
+  const store = useStore.getState();
+  const meId = store.me?.id;
+  const thread = store.threads[s.friendId] ?? [];
+  if (!meId || thread.some((r) => r.id === s.msgId)) return;
+  const row: MessageRow = {
+    id: s.msgId,
+    from: meId,
+    to: s.friendId,
+    startedAt: s.startedAt,
+    endedAt: null,
+    durationMs: null,
+    truncated: false,
+    transcript: null,
+    transcriptStatus: "pending",
+    heard: true,
+    levels: "",
+  };
+  store.setThread(s.friendId, [row, ...thread]);
+}
+
 /** Once released and the start has settled: send the stop, then the "sent" feedback. */
 function finish(s: Outgoing) {
   if (!s.released || !s.startSettled || s.finished) return;
@@ -197,31 +223,10 @@ function finish(s: Outgoing) {
     .finally(() => s.ticket.stopSent());
   // Released before the talk cue: nothing was recorded, the relay discards it.
   if (s.failed || !s.cued) return;
-  const { friendId, msgId } = s;
   const store = useStore.getState();
-  store.bump(friendId);
-  if (focusedOn(friendId)) {
-    const meId = store.me?.id;
-    const thread = store.threads[friendId] ?? [];
-    if (meId && !thread.some((r) => r.id === msgId)) {
-      const row: MessageRow = {
-        id: msgId,
-        from: meId,
-        to: friendId,
-        startedAt: s.startedAt,
-        endedAt: null,
-        durationMs: null,
-        truncated: false,
-        transcript: null,
-        transcriptStatus: "pending",
-        heard: true,
-        levels: "",
-      };
-      store.setThread(friendId, [row, ...thread]);
-    }
-  } else {
-    showStatus(`sent to ${nameOf(friendId)}`, SENT_MS);
-  }
+  store.bump(s.friendId);
+  showOutgoing(s);
+  if (!focusedOn(s.friendId)) showStatus(`sent to ${nameOf(s.friendId)}`, SENT_MS);
 }
 
 /** Unlatches I asked for, so the relay's "off" isn't reported as "{name} left". */
@@ -386,6 +391,8 @@ export function useTalkEvents(): void {
         const s = current;
         if (!s || s.failed || (s.msgId && s.msgId !== e.msgId)) return;
         s.cued = true;
+        if (!s.msgId) s.msgId = e.msgId;
+        showOutgoing(s);
         squeezeFor(s.friendId).value = withTiming(0, SQUEEZE_OUT);
         // They're here: you drop down beside them (slide onto yourself to stay on). Otherwise the usual pill.
         if (useStore.getState().friends.find((f) => f.id === s.friendId)?.here) useCall.getState().wait(s.friendId);
