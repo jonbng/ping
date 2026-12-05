@@ -8,8 +8,6 @@ CREATE TABLE IF NOT EXISTS users (
   color TEXT NOT NULL,
   eyes TEXT NOT NULL,
   shape TEXT NOT NULL,
-  hair TEXT NOT NULL DEFAULT 'bald',
-  hair_color TEXT NOT NULL DEFAULT '#5c3a26',
   sound TEXT,
   code TEXT UNIQUE NOT NULL,
   code_key TEXT UNIQUE NOT NULL,
