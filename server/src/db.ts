@@ -64,6 +64,15 @@ export function openDb(path: string): Database {
       status TEXT NOT NULL
     );
     CREATE INDEX IF NOT EXISTS live_utterances_stretch ON live_utterances(stretch_id, started_at);
+    CREATE TABLE IF NOT EXISTS translations (
+      message_id TEXT NOT NULL,
+      language TEXT NOT NULL,
+      status TEXT NOT NULL,
+      project_id TEXT,
+      language_id TEXT,
+      updated_at INTEGER NOT NULL,
+      PRIMARY KEY (message_id, language)
+    );
   `);
   fillMissingSounds(db);
   addPhotoColumn(db);

@@ -71,3 +71,13 @@ CREATE TABLE IF NOT EXISTS registry (
   token TEXT NOT NULL,
   updated_at INTEGER NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS translations (
+  message_id TEXT NOT NULL,
+  language TEXT NOT NULL,
+  status TEXT NOT NULL,
+  project_id TEXT,
+  language_id TEXT,
+  updated_at INTEGER NOT NULL,
+  PRIMARY KEY (message_id, language)
+);

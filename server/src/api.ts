@@ -15,6 +15,14 @@ export interface EventSink {
   emit(userId: string, e: ServerEvent): void;
 }
 
+/** Voice-message dubbing (the translation feature). Structural, so this file stays runtime-neutral:
+ * the Bun shell wires the ElevenLabs-backed Translations class; a Workers wiring would look the same. */
+export interface TranslationJobs {
+  /** Kick off (or re-attach to) a dubbing job. The audio comes from the shell's own storage. */
+  start(id: string, language: string, audio: Blob): Promise<{ status: string }>;
+  status(id: string, language: string): Promise<{ status: string; audioUrl?: string }>;
+}
+
 /** Serves a stored asset (a photo or a WAV) from wherever the shell keeps them. Null → 404. */
 export type AssetLoader = (
   path: string | undefined,
@@ -28,6 +36,10 @@ export interface ApiDeps {
   /** Live talk state for a friend as seen by me (live talk spec §5.1, §5.3). */
   presenceOf?: (me: string, friend: string) => { here: boolean; theirLatch: boolean; myLatch: boolean };
   serveAsset: AssetLoader;
+  /** Dubbing; without it the translation routes 404 (not configured on this shell). */
+  translations?: TranslationJobs;
+  /** The message's WAV as a Blob, from wherever the shell keeps audio. */
+  loadAudio?: (msgId: string) => Promise<Blob | undefined>;
 }
 
 /** A phone photo, resized by the app, is well under this. */
@@ -73,6 +85,26 @@ export function createApi(deps: ApiDeps): (req: Request, url: URL, me: User | un
       }
     };
 
+    /**
+     * GET/POST /messages/:id/translation?language=<code> (the translation feature): the recipient
+     * dubs a message into their own language, explicitly opted in — never by default. A start is
+     * billed by the provider, so an opt-out body must never reach it.
+     */
+    const translationRoute = async (me: User, id: string, messages: MessageLog): Promise<Response> => {
+      const row = await messages.get(id);
+      if (!row || row.to !== me.id) return err(404, "not_found"); // only the recipient's dubbing
+      const language = url.searchParams.get("language");
+      if (!language) return err(400, "bad_request");
+      const jobs = deps.translations;
+      if (!jobs) return err(404, "not_found"); // dubbing not configured on this shell
+      if (req.method === "GET") return Response.json(await jobs.status(id, language));
+      const b = (await json()) as { enabled?: unknown } | undefined;
+      if (b?.enabled !== true) return err(400, "bad_request"); // explicit opt-in only
+      const audio = deps.loadAudio ? await deps.loadAudio(id) : undefined;
+      if (!audio) return err(404, "not_found");
+      return Response.json(await jobs.start(id, language, audio));
+    };
+
     if (route === "POST /users") {
       const p = validateProfile(await json());
       if (!p.ok) return err(400, "bad_profile");
@@ -80,14 +112,15 @@ export function createApi(deps: ApiDeps): (req: Request, url: URL, me: User | un
       return Response.json({ id: user.id, code: user.code, token, user: users.toPublic(user) }, { status: 201 });
     }
 
-    const msgRoute = url.pathname.match(/^\/messages\/([^/]+)\/(audio|heard|photo)$/);
+    const msgRoute = url.pathname.match(/^\/messages\/([^/]+)\/(audio|heard|photo|translation)$/);
     const isMsg =
       !!deps.messages &&
       (route === "GET /messages" ||
         (msgRoute !== null &&
           ((msgRoute[2] === "audio" && req.method === "GET") ||
             (msgRoute[2] === "heard" && req.method === "POST") ||
-            (msgRoute[2] === "photo" && (req.method === "GET" || req.method === "PUT")))));
+            (msgRoute[2] === "photo" && (req.method === "GET" || req.method === "PUT")) ||
+            (msgRoute[2] === "translation" && (req.method === "GET" || req.method === "POST")))));
     if (!isMsg && !["GET /me", "PATCH /me", "POST /friends", "GET /friends"].includes(route)) return null;
     if (!me) return err(401, "unauthorized");
 
@@ -112,6 +145,7 @@ export function createApi(deps: ApiDeps): (req: Request, url: URL, me: User | un
         return err(404, "not_found");
       }
       if (msgRoute![2] === "photo" && req.method === "PUT") return putPhoto(req, url, me, id, messages);
+      if (msgRoute![2] === "translation") return translationRoute(me, id, messages);
       const row = await messages.get(id);
       if (msgRoute![2] === "photo") {
         if (!row || (row.from !== me.id && row.to !== me.id)) return err(404, "not_found");

@@ -3,7 +3,7 @@ import { openDb } from "../src/db";
 import { Translations } from "../src/translation";
 import { createApi } from "../src/api";
 import { EventHub } from "../src/events";
-import { UserStore } from "../src/users";
+import { BunUserStore } from "../src/users.bun";
 import type { MessageLog } from "../src/history";
 
 test("concurrent requests and a restarted worker reuse the saved project", async () => {
@@ -38,14 +38,14 @@ test("a creation failure is not automatically billed again", async () => {
 
 test("translation routes require recipient authentication and explicit opt-in", async () => {
   const db = openDb(":memory:");
-  const users = new UserStore(db);
+  const users = new BunUserStore(db);
   const profile = { name: "Ada", color: "#ff6b4a", eyes: "dots", shape: "round" };
-  const recipient = users.create(profile).user;
-  const sender = users.create(profile).user;
+  const recipient = (await users.create(profile)).user;
+  const sender = (await users.create(profile)).user;
   let creates = 0;
   const jobs = new Translations(db, { create: async () => { creates++; return { projectId: "p", languageIds: ["l"] }; }, status: async () => ({ status: "queued", audioUrl: undefined }) });
   const messages = { get: () => ({ to: recipient.id, from: sender.id, endedAt: 1 }) } as unknown as MessageLog;
-  const api = createApi({ users, hub: new EventHub(), messages, translations: jobs });
+  const api = createApi({ users, hub: new EventHub(), messages, translations: jobs, serveAsset: async () => null });
   const url = new URL("http://relay/messages/m/translation?language=da");
   const request = () => new Request(url, { method: "POST", body: JSON.stringify({ enabled: false }) });
   expect((await api(request(), url, undefined))?.status).toBe(401);

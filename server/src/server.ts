@@ -1,6 +1,6 @@
 // Relay HTTP + WebSocket server (spec §5.1). All routes require the shared dev secret.
 import type { ServerWebSocket } from "bun";
-import { createApi } from "./api";
+import { createApi, type AssetLoader, type TranslationJobs } from "./api";
 import { openDb } from "./db";
 import type { MessageLog } from "./history";
 import { BunMessageLog } from "./history.bun";
@@ -60,6 +60,8 @@ export interface RelayOptions {
   streamingTranscriber?: StreamingTranscriber;
   /** Summaries of long live stretches (live talk spec §6.3). Without one, stretches have no summary. */
   summarizer?: Summarizer;
+  /** Voice-message dubbing (the translation feature). Without it the translation routes 404. */
+  translations?: TranslationJobs;
   /** Presence drops after this long without a ping on /ctl. Default 10000. */
   presenceTimeoutMs?: number;
   /** A live stretch closes this long after its last latch is released. Default 5000. */
@@ -142,6 +144,12 @@ export async function startRelay(opts: RelayOptions): Promise<Relay> {
     hub,
     messages,
     serveAsset: serveFile,
+    translations: opts.translations,
+    // The message's WAV as a Blob, for dubbing; the loadWav helper knows the VPS's files.
+    loadAudio: async (msgId) => {
+      const file = await loadWav(await messages.audioPath(msgId));
+      return file ? new Blob([file.bytes], { type: file.mime }) : undefined;
+    },
     presenceOf: (me, friend) => ({
       here: presence.isHere(friend),
       theirLatch: live.latchedWith(friend) === me,

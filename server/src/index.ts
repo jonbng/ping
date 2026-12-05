@@ -8,13 +8,16 @@
 // (default deepseek-ai/DeepSeek-V4.1-Flash-1017).
 import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
+import { createElevenLabs } from "./elevenlabs";
 import { FcmSender, parseServiceAccount } from "./push/fcm";
 import { PushRouter } from "./push/router";
 import { BunRegistry } from "./registry.bun";
 import { startRelay } from "./server";
 import { DeepInfraSummarizer } from "./summarize";
 import { ElevenLabsRealtimeTranscriber } from "./realtime";
+import { Translations } from "./translation";
 import { OpenAiTranscriber } from "./transcribe";
+import { openDb } from "./db";
 
 const port = Number(process.env.PORT ?? 8787);
 const secret = process.env.PING_SECRET;
@@ -50,12 +53,19 @@ if (!deepInfraKey) console.warn("[summary] DISABLED: no DEEPINFRA_API_KEY");
 
 mkdirSync(dataDir, { recursive: true });
 const registry = new BunRegistry(`${dataDir}/registry.json`);
+// Dubbing (the translation feature): same ElevenLabs key as streaming. A second sqlite connection —
+// the relay owns its own; WAL allows both.
+const translations = elevenLabsKey
+  ? new Translations(openDb(`${dataDir}/ping.sqlite`), createElevenLabs(elevenLabsKey))
+  : undefined;
+if (!translations) console.warn("[translation] DISABLED: no ELEVENLABS_API_KEY");
 const relay = await startRelay({
   port,
   hostname: process.env.HOST,
   secret,
   registry,
   router: new PushRouter({ registry, fcm, relayUrl }),
+  translations,
   metricsFile: `${dataDir}/metrics.jsonl`,
   decisionsFile: `${dataDir}/decisions.jsonl`,
   dbPath: `${dataDir}/ping.sqlite`,

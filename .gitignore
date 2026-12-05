@@ -4,6 +4,7 @@ secrets/
 *.p8
 google-services.json
 .superpowers/
+.DS_Store
 server/.data/
 server/workers/.wrangler/
 server/workers/.dev.vars
