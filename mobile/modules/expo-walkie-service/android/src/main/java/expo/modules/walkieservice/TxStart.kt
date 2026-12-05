@@ -5,10 +5,12 @@ import java.io.Closeable
 
 /** The /tx "start" frame and the sender-side listener, shared by the early (button) and service paths. */
 object TxStart {
-  fun json(cfg: WalkieConfig, to: String, msgId: String): JSONObject = JSONObject()
+  /** [mode] "live" marks latched talk (live talk spec §6.2); held talk is a "message". */
+  fun json(cfg: WalkieConfig, to: String, msgId: String, mode: String = "message"): JSONObject = JSONObject()
     .put("type", "start").put("msgId", msgId).put("from", cfg.deviceId).put("to", to)
     .put("codec", "pcm16/16000").put("clientPressAt", System.currentTimeMillis())
     .put("senderName", cfg.displayName.ifEmpty { cfg.deviceId })
+    .put("mode", mode)
 
   /**
    * Sends "start" on [candidate] (a spare or early socket) if it's still alive, otherwise closes it and sends

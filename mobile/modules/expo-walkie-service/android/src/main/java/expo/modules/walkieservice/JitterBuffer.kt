@@ -9,6 +9,8 @@ import java.util.TreeMap
  *   (the relay's replay backlog after a cold wake), since the burst will keep the buffer fed.
  * - Pops frames in seq order starting at seq 0 (the relay always replays from the start).
  * - A missing frame is skipped once [GAP_SKIP_FRAMES] later frames are queued behind it, or after end.
+ * - Live talk ([dropSilenceAboveMs] set, live talk spec §7.2): while more than that is queued, quiet frames are
+ *   dropped instead of played, so delay from a network stall doesn't build up over a long conversation.
  */
 class JitterBuffer(
   preRollMs: Int = 150,
@@ -16,6 +18,8 @@ class JitterBuffer(
   private val fastStartFrames: Int = 3,
   private val fastLeadMs: Int = 40,
   private val clock: () -> Long = { System.nanoTime() / 1_000_000 },
+  private val dropSilenceAboveMs: Int? = null,
+  private val silenceRms: Double = 600.0,
 ) {
   private val preRollFrames = (preRollMs + frameMs - 1) / frameMs
   private var firstPushAt: Long? = null
@@ -30,6 +34,9 @@ class JitterBuffer(
   var firstPlayedSeq: Long? = null
     private set
   var skippedFrames = 0
+    private set
+  /** Quiet frames dropped to catch up (live talk). */
+  var droppedSilent = 0
     private set
   /** Dry spells: times playback was waiting for a frame after it had started, before the end. */
   var underruns = 0
@@ -54,6 +61,18 @@ class JitterBuffer(
   @Synchronized fun isPrimed(): Boolean = primed
 
   @Synchronized fun pop(): AudioFrame? {
+    while (true) {
+      val f = popOne() ?: return null
+      val limit = dropSilenceAboveMs
+      if (limit != null && !ended && frames.size.toLong() * frameMs > limit && Segmenter.rms(f.payload) < silenceRms) {
+        droppedSilent++
+        continue
+      }
+      return f
+    }
+  }
+
+  private fun popOne(): AudioFrame? {
     val exact = frames.remove(nextSeq)
     val f = when {
       exact != null -> exact

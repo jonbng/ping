@@ -7,8 +7,7 @@ import java.io.Closeable
  * It can be opened before the foreground service exists (from the FCM handler, see [EarlyRx]),
  * so it reports errors on [WalkieBus] itself rather than through the service.
  */
-class RxPipe(val client: RelayClient, val msgId: String, val marks: Marks) : Closeable {
-  val buffer = JitterBuffer()
+class RxPipe(val client: RelayClient, val msgId: String, val marks: Marks, val buffer: JitterBuffer = JitterBuffer()) : Closeable {
   val phases = PhaseTimes()
   @Volatile var truncated = false
     private set
