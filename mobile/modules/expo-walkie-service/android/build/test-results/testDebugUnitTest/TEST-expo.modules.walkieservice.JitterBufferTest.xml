@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<testsuite name="expo.modules.walkieservice.JitterBufferTest" tests="6" skipped="0" failures="0" errors="0" timestamp="2026-12-05T11:22:41.957Z" hostname="pantalaimon" time="0.003">
+<testsuite name="expo.modules.walkieservice.JitterBufferTest" tests="6" skipped="0" failures="0" errors="0" timestamp="2026-12-05T11:25:05.938Z" hostname="pantalaimon" time="0.003">
   <properties/>
   <testcase name="primesAfter150msOfAudio" classname="expo.modules.walkieservice.JitterBufferTest" time="0.003"/>
   <testcase name="waitsForMissingFrameThenSkipsOnceThreeLaterFramesWait" classname="expo.modules.walkieservice.JitterBufferTest" time="0.0"/>

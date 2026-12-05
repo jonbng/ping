@@ -20,11 +20,13 @@ class Marks(
   private var origin: Long? = null
   private val values = LinkedHashMap<String, Long>()
 
-  @Synchronized fun mark(name: String) {
+  @Synchronized fun mark(name: String) = markAt(name, clock())
+
+  /** Records a mark at an elapsedRealtime timestamp captured elsewhere (e.g. in the FCM handler). */
+  @Synchronized fun markAt(name: String, at: Long) {
     if (values.containsKey(name)) return
-    val now = clock()
-    val o = origin ?: now.also { origin = it }
-    values[name] = now - o
+    val o = origin ?: at.also { origin = it }
+    values[name] = at - o
   }
 
   @Synchronized fun set(name: String, value: Long) {

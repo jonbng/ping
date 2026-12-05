@@ -18,6 +18,13 @@ class MarksTest {
     assertEquals(mapOf("press" to 0L, "mic" to 10L), m.toMap())
   }
 
+  @Test fun markAtUsesAGivenTimestamp() {
+    val m = Marks("m1", "receiver") { 130L }
+    m.markAt("woken", 100L) // e.g. recorded in the FCM handler before the service existed
+    m.mark("rxConnected")
+    assertEquals(mapOf("woken" to 0L, "rxConnected" to 30L), m.toMap())
+  }
+
   @Test fun setValueStoresRawValues() {
     val m = Marks("m1", "receiver") { 5L }
     m.mark("woken")
