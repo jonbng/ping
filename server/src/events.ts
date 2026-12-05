@@ -1,0 +1,33 @@
+// Per-user realtime event fan-out for the /events socket.
+import type { FriendSummary, PublicUser } from "./users";
+
+export type ServerEvent =
+  | { type: "message"; phase: "started" | "ended" | "discarded"; msgId: string; from: string; to: string; at: number; durationMs?: number }
+  | { type: "transcript"; msgId: string; status: "done" | "failed" | "none"; text?: string }
+  | { type: "friend"; friend: FriendSummary }
+  | { type: "profile"; user: PublicUser }
+  | { type: "heard"; msgId: string; from: string };
+
+export class EventHub {
+  private subs = new Map<string, Set<(e: ServerEvent) => void>>();
+
+  subscribe(userId: string, send: (e: ServerEvent) => void): () => void {
+    let set = this.subs.get(userId);
+    if (!set) this.subs.set(userId, (set = new Set()));
+    set.add(send);
+    return () => {
+      set!.delete(send);
+      if (set!.size === 0 && this.subs.get(userId) === set) this.subs.delete(userId);
+    };
+  }
+
+  emit(userId: string, e: ServerEvent): void {
+    for (const send of [...(this.subs.get(userId) ?? [])]) {
+      try {
+        send(e);
+      } catch {
+        // a dead socket must not stop delivery to the others
+      }
+    }
+  }
+}

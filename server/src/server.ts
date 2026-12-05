@@ -1,6 +1,10 @@
 // Relay HTTP + WebSocket server (spec §5.1). All routes require the shared dev secret.
 import type { ServerWebSocket } from "bun";
 import { timingSafeEqual } from "node:crypto";
+import { createApi } from "./api";
+import { openDb } from "./db";
+import { EventHub } from "./events";
+import { UserStore, type User } from "./users";
 import { DeliveryQueue } from "./deliveryQueue";
 import { MessageStore, type StoredMessage } from "./messageStore";
 import { MetricsBook } from "./metrics";
@@ -23,6 +27,10 @@ export interface RelayOptions {
   waitForStartMs?: number;
   /** End a message as truncated when its sender sends nothing for this long (half-open socket). Default 5000. */
   txIdleMs?: number;
+  /** SQLite file for users/friends/messages. Default ":memory:". */
+  dbPath?: string;
+  /** Where audio files are kept. Default a fresh temp dir. */
+  audioDir?: string;
   log?: (line: string) => void;
 }
 
@@ -30,13 +38,16 @@ export interface Relay {
   port: number;
   store: MessageStore;
   queue: DeliveryQueue;
+  users: UserStore;
+  hub: EventHub;
   stop(): void;
 }
 
 type WsData =
   | { kind: "tx"; deviceId: string; msgId?: string; ended?: boolean; idle?: ReturnType<typeof setTimeout> }
   | { kind: "rx"; deviceId: string; msgId: string; unsubscribe?: () => void; closed?: boolean }
-  | { kind: "ctl"; deviceId: string; detach?: () => void };
+  | { kind: "ctl"; deviceId: string; detach?: () => void }
+  | { kind: "events"; userId?: string; unsubscribe?: () => void };
 
 const sendJson = (ws: ServerWebSocket<WsData>, m: ServerControl): void => {
   ws.send(JSON.stringify(m));
@@ -45,6 +56,10 @@ const sendJson = (ws: ServerWebSocket<WsData>, m: ServerControl): void => {
 export function startRelay(opts: RelayOptions): Relay {
   const log = opts.log ?? console.log;
   const store = new MessageStore({ waitForStartMs: opts.waitForStartMs });
+  const db = openDb(opts.dbPath ?? ":memory:");
+  const users = new UserStore(db);
+  const hub = new EventHub();
+  const api = createApi({ users, hub });
   const registry = opts.registry ?? new Registry();
   const metrics = new MetricsBook(opts.metricsFile, log);
 
@@ -95,6 +110,12 @@ export function startRelay(opts: RelayOptions): Relay {
     return given.length === expected.length && timingSafeEqual(given, expected);
   };
 
+  const bearer = (req: Request, url: URL): User | undefined => {
+    const h = req.headers.get("authorization");
+    const t = h?.startsWith("Bearer ") ? h.slice(7).trim() : (url.searchParams.get("token") ?? "");
+    return t ? users.byToken(t) : undefined;
+  };
+
   const body = async (req: Request) => {
     try {
       return (await req.json()) as Record<string, unknown>;
@@ -111,10 +132,19 @@ export function startRelay(opts: RelayOptions): Relay {
       const url = new URL(req.url);
       if (url.pathname === "/health") return new Response("ok");
       if (!authed(req, url)) return new Response("unauthorized", { status: 401 });
-      const deviceId = url.searchParams.get("deviceId") ?? "";
+      const me = bearer(req, url);
+      const unauthorized = () => Response.json({ error: "unauthorized" }, { status: 401 });
+
+      if (url.pathname === "/events") {
+        return srv.upgrade(req, { data: { kind: "events", userId: me?.id } })
+          ? undefined
+          : new Response("upgrade failed", { status: 400 });
+      }
 
       if (url.pathname === "/tx" || url.pathname === "/ctl" || url.pathname.startsWith("/rx/")) {
-        if (!deviceId) return new Response("deviceId required", { status: 400 });
+        if (!me) return unauthorized();
+        const deviceId = url.searchParams.get("deviceId") ?? me.id;
+        if (deviceId !== me.id) return unauthorized();
         const data: WsData =
           url.pathname === "/tx"
             ? { kind: "tx", deviceId }
@@ -124,19 +154,26 @@ export function startRelay(opts: RelayOptions): Relay {
         return srv.upgrade(req, { data }) ? undefined : new Response("upgrade failed", { status: 400 });
       }
 
+      const apiRes = await api(req, url, me);
+      if (apiRes) return apiRes;
+
       if (req.method === "GET" && url.pathname === "/metrics/recent")
         return Response.json(metrics.recent(Number(url.searchParams.get("n") ?? 20) || 20));
       if (req.method !== "POST") return new Response("not found", { status: 404 });
       const b = await body(req);
       switch (url.pathname) {
         case "/register":
+          if (!me) return unauthorized();
           if (!str(b.deviceId) || !str(b.token) || (b.platform !== "android" && b.platform !== "ios"))
             return new Response("bad request", { status: 400 });
+          if (b.deviceId !== me.id) return Response.json({ error: "forbidden" }, { status: 403 });
           registry.upsert({ deviceId: b.deviceId, platform: b.platform, token: b.token });
           log(`[register] ${b.deviceId} (${b.platform})`);
           return new Response(null, { status: 204 });
         case "/played":
+          if (!me) return unauthorized();
           if (!str(b.deviceId) || !str(b.msgId)) return new Response("bad request", { status: 400 });
+          if (b.deviceId !== me.id) return Response.json({ error: "forbidden" }, { status: 403 });
           queue.onPlayed(b.deviceId, b.msgId);
           return new Response(null, { status: 204 });
         case "/metrics":
@@ -151,7 +188,10 @@ export function startRelay(opts: RelayOptions): Relay {
     websocket: {
       open(ws) {
         const d = ws.data;
-        if (d.kind === "ctl") {
+        if (d.kind === "events") {
+          if (!d.userId) return ws.close(4401);
+          d.unsubscribe = hub.subscribe(d.userId, (e) => ws.send(JSON.stringify(e)));
+        } else if (d.kind === "ctl") {
           d.detach = opts.router.attachControl(d.deviceId, { send: (m) => sendJson(ws, m) });
           log(`[ctl] ${d.deviceId} attached (warm)`);
         } else if (d.kind === "rx") {
@@ -178,6 +218,7 @@ export function startRelay(opts: RelayOptions): Relay {
       },
       message(ws, raw) {
         const d = ws.data;
+        if (d.kind === "events") return;
         if (typeof raw !== "string") {
           if (d.kind !== "tx" || !d.msgId || d.ended) return;
           const bytes = new Uint8Array(raw);
@@ -223,6 +264,7 @@ export function startRelay(opts: RelayOptions): Relay {
       close(ws) {
         const d = ws.data;
         if (d.kind === "tx") endTx(d, true);
+        else if (d.kind === "events") d.unsubscribe?.();
         else if (d.kind === "rx") {
           d.closed = true;
           d.unsubscribe?.();
@@ -243,6 +285,8 @@ export function startRelay(opts: RelayOptions): Relay {
     port: server.port!,
     store,
     queue,
+    users,
+    hub,
     stop() {
       clearInterval(sweeper);
       server.stop(true);
