@@ -12,6 +12,7 @@ import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import kotlin.math.PI
+import kotlin.math.abs
 import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlin.math.sin
@@ -107,7 +108,7 @@ fun parsePcm16MonoWav(bytes: ByteArray, sampleRate: Int): ShortArray? {
     val id = tag(pos)
     val len = b.getInt(pos + 4)
     val body = pos + 8
-    if (len < 0 || body + len > bytes.size) return null
+    if (len < 0 || len > bytes.size - body) return null
     when (id) {
       "fmt " -> {
         if (len < 16) return null
@@ -116,7 +117,7 @@ fun parsePcm16MonoWav(bytes: ByteArray, sampleRate: Int): ShortArray? {
         if (!fmtOk) return null
       }
       "data" -> {
-        if (!fmtOk) return null
+        if (!fmtOk || len % 2 != 0) return null
         val out = ShortArray(len / 2)
         for (i in out.indices) out[i] = b.getShort(body + i * 2)
         return out
@@ -127,41 +128,71 @@ fun parsePcm16MonoWav(bytes: ByteArray, sampleRate: Int): ShortArray? {
   return null
 }
 
+const val MAX_SOUND_ID_BYTES = 256 * 1024
+private const val SOUND_ID_PEAK = Short.MAX_VALUE / 2
+
+/**
+ * A cached sound ID ready to play, or null if it's unusable: over [MAX_SOUND_ID_BYTES], not PCM16 mono at
+ * [sampleRate], malformed, or silent. Truncated to 1 s, peak scaled down to at most half of full scale
+ * (never up), with 30 ms edge fades.
+ */
+fun loadSoundId(bytes: ByteArray, sampleRate: Int): ShortArray? {
+  if (bytes.size > MAX_SOUND_ID_BYTES) return null
+  val all = parsePcm16MonoWav(bytes, sampleRate) ?: return null
+  val pcm = if (all.size > sampleRate) all.copyOf(sampleRate) else all
+  val peak = pcm.maxOfOrNull { abs(it.toInt()) } ?: 0
+  if (peak == 0) return null
+  if (peak > SOUND_ID_PEAK) {
+    val k = SOUND_ID_PEAK.toDouble() / peak
+    for (i in pcm.indices) pcm[i] = (pcm[i] * k).toInt().toShort() // truncates toward 0: stays within the cap
+  }
+  fadeEdges(pcm, 0, pcm.size, sampleRate * KNOCK_FADE_MS / 1000)
+  return pcm
+}
+
 /** The Sound ID knock and the Buzz for a held message (spec §6.4). */
 object Knock {
   private const val SAMPLE_RATE = 16_000
-  private const val MAX_WAV_BYTES = 256 * 1024 // ~8 s at 16 kHz; a sound ID is a few hundred ms
+  private val inFlight = mutableSetOf<String>()
 
   /**
-   * Plays the knock or buzz for [level], at most once per friend per 60 s. Returns true if it played
-   * (and records the time); false if throttled or [level] is LOUD/SILENT.
+   * Plays the knock or buzz for [level], at most once per friend per 60 s. Returns true if it was started;
+   * false if throttled, already playing for this friend, or [level] is LOUD/SILENT. `lastKnockMs` is only
+   * recorded once the sound or vibration has actually started, so a failed knock doesn't eat the window.
    */
   fun playThrottled(ctx: Context, prefs: Prefs, friendId: String, level: Level, nowMs: Long = System.currentTimeMillis()): Boolean {
     if (level != Level.SOUND_ID && level != Level.BUZZ) return false
     if (!shouldKnock(nowMs, prefs.lastKnockMs(friendId))) return false
-    prefs.setLastKnockMs(friendId, nowMs)
-    play(ctx, friendId, level)
+    synchronized(inFlight) { if (!inFlight.add(friendId)) return false }
+    play(ctx, friendId, level,
+      onStarted = { prefs.setLastKnockMs(friendId, nowMs) },
+      onDone = { synchronized(inFlight) { inFlight.remove(friendId) } })
     return true
   }
 
-  /** SOUND_ID → the cached sound ID or the knock; BUZZ → the friend's vibration; otherwise nothing. Doesn't block. */
-  fun play(ctx: Context, friendId: String, level: Level) {
+  /**
+   * SOUND_ID → the cached sound ID or the knock; BUZZ → the friend's vibration; otherwise nothing. Doesn't
+   * block. [onStarted] runs once the sound or vibration has started; [onDone] always runs once it's over.
+   */
+  fun play(ctx: Context, friendId: String, level: Level, onStarted: () -> Unit = {}, onDone: () -> Unit = {}) {
     when (level) {
-      Level.SOUND_ID -> Thread({ playSound(ctx.applicationContext, friendId) }, "walkie-knock").start()
-      Level.BUZZ -> buzz(ctx, friendId)
-      Level.SILENT, Level.LOUD -> {}
+      Level.SOUND_ID -> try {
+        Thread({ try { playSound(ctx.applicationContext, friendId, onStarted) } finally { onDone() } }, "walkie-knock").start()
+      } catch (e: Exception) {
+        WalkieLog.i("knock", "thread failed: ${e.message}")
+        onDone()
+      }
+      Level.BUZZ -> try { if (buzz(ctx, friendId)) onStarted() } finally { onDone() }
+      Level.SILENT, Level.LOUD -> onDone()
     }
   }
 
   private fun soundFor(ctx: Context, friendId: String): ShortArray {
     // Only ever a local read: sound IDs are cached at friend sync, never fetched at wake.
     val f = File(File(ctx.filesDir, "sounds"), "$friendId.wav")
-    if (!friendId.contains('/') && f.isFile && f.length() in 45..MAX_WAV_BYTES) {
+    if (!friendId.contains('/') && f.isFile && f.length() in 45..MAX_SOUND_ID_BYTES) {
       try {
-        parsePcm16MonoWav(f.readBytes(), SAMPLE_RATE)?.takeIf { it.isNotEmpty() }?.let {
-          fadeEdges(it, 0, it.size, SAMPLE_RATE * KNOCK_FADE_MS / 1000)
-          return it
-        }
+        loadSoundId(f.readBytes(), SAMPLE_RATE)?.let { return it }
         WalkieLog.i("knock", "unusable sound for $friendId; using the knock")
       } catch (e: Exception) {
         WalkieLog.i("knock", "sound read failed: ${e.message}")
@@ -170,12 +201,12 @@ object Knock {
     return knockPcm(knockPitchHz(friendId), SAMPLE_RATE)
   }
 
-  private fun playSound(ctx: Context, friendId: String) {
+  private fun playSound(ctx: Context, friendId: String, onStarted: () -> Unit) {
     val pcm = soundFor(ctx, friendId)
-    val guard = VolumeGuard(MusicStreamVolume(ctx))
+    var lease: VolumeArbiter.Lease? = null
     var track: AudioTrack? = null
     try {
-      guard.apply(VolumeLevels.KNOCK_SPEAKER)
+      lease = VolumeSession.acquire(MusicStreamVolume(ctx), VolumeLevels.KNOCK_SPEAKER)
       track = AudioTrack.Builder()
         .setAudioAttributes(
           AudioAttributes.Builder()
@@ -195,6 +226,7 @@ object Knock {
         .build()
       track.write(pcm, 0, pcm.size)
       track.play()
+      onStarted()
       val deadline = System.currentTimeMillis() + pcm.size * 1000L / SAMPLE_RATE + 500
       while (track.playbackHeadPosition < pcm.size && System.currentTimeMillis() < deadline) Thread.sleep(10)
     } catch (e: Exception) {
@@ -204,11 +236,12 @@ object Knock {
         try { it.stop() } catch (_: Exception) {}
         it.release()
       }
-      guard.restore()
+      lease?.release()
     }
   }
 
-  private fun buzz(ctx: Context, friendId: String) {
+  /** True if the vibration was started. */
+  private fun buzz(ctx: Context, friendId: String): Boolean {
     try {
       val v: Vibrator? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
         ctx.getSystemService(VibratorManager::class.java)?.defaultVibrator
@@ -216,7 +249,7 @@ object Knock {
         @Suppress("DEPRECATION")
         ctx.getSystemService(Vibrator::class.java)
       }
-      if (v == null || !v.hasVibrator()) return
+      if (v == null || !v.hasVibrator()) return false
       val pattern = buzzPattern(friendId)
       if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
         v.vibrate(VibrationEffect.createWaveform(pattern, -1))
@@ -224,8 +257,10 @@ object Knock {
         @Suppress("DEPRECATION")
         v.vibrate(pattern, -1)
       }
+      return true
     } catch (e: Exception) {
       WalkieLog.i("knock", "buzz failed: ${e.message}")
+      return false
     }
   }
 }

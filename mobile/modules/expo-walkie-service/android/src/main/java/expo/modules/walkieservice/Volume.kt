@@ -20,6 +20,9 @@ fun fadeGain(msSinceStart: Long, fadeMs: Long = 300): Float {
   return (msSinceStart.toFloat() / fadeMs).coerceIn(0f, 1f)
 }
 
+/** Milliseconds of audio heard, from AudioTrack.playbackHeadPosition (an unsigned 32-bit frame counter). */
+fun heardMs(headFrames: Int, sampleRate: Int): Long = (headFrames.toLong() and 0xFFFFFFFFL) * 1000 / sampleRate
+
 /** The music stream volume, abstracted so [VolumeGuard] can be tested on the JVM. */
 interface AudioVolume {
   fun get(): Int
@@ -35,36 +38,92 @@ class MusicStreamVolume(ctx: Context) : AudioVolume {
 }
 
 /**
- * Sets the music stream to Talkie's level for one playback and restores it afterwards (spec §6.5).
- * Never louder than the user's own index, never raises from 0, and never restores over a change the
- * user made during playback (the current index no longer equals the one Talkie set).
+ * Talkie's hold on the music stream volume (spec §6.5), shared by every playback in the process so a knock
+ * and a message that overlap don't restore over each other.
+ *
+ * - The first acquire captures the user's index. Every acquire may only lower the current index, never
+ *   raise it, and never above the user's index.
+ * - A user index of 0 is never raised: nothing is set and nothing is restored.
+ * - The last release restores the captured user index only if the current index still equals the last
+ *   index Talkie set. If the user changed the volume at any point during the session, Talkie stops
+ *   touching it and keeps their level.
  */
-class VolumeGuard(private val am: AudioVolume) {
-  private var previous: Int? = null
-  private var applied: Int? = null
+class VolumeArbiter {
+  private val lock = Any()
+  private var active = 0
+  private var vol: AudioVolume? = null
+  private var userIndex = 0
+  private var lastSet: Int? = null
+  private var userChanged = false
 
-  fun apply(fraction: Float) {
-    try {
-      val current = am.get()
-      if (current <= 0) return
-      val target = minOf(targetIndex(fraction, am.max), current)
-      if (target != current) am.set(target)
-      previous = current
-      applied = target
-    } catch (e: Exception) {
-      WalkieLog.i("volume", "apply failed: ${e.message}")
+  inner class Lease internal constructor() {
+    private var released = false
+
+    /** Idempotent. The last lease released restores the user's level (see [VolumeArbiter]). */
+    fun release() = synchronized(lock) {
+      if (released) return
+      released = true
+      active--
+      if (active > 0) return
+      val v = vol
+      val set = lastSet
+      try {
+        if (v != null && set != null && !userChanged && v.get() == set) v.set(userIndex)
+      } catch (e: Exception) {
+        WalkieLog.i("volume", "restore failed: ${e.message}")
+      }
+      vol = null
+      lastSet = null
+      userChanged = false
     }
   }
 
-  fun restore() {
-    val prev = previous ?: return
-    val set = applied ?: return
-    previous = null
-    applied = null
+  fun acquire(am: AudioVolume, fraction: Float): Lease = synchronized(lock) {
     try {
-      if (prev != set && am.get() == set) am.set(prev)
+      if (active == 0) {
+        vol = am
+        userIndex = am.get()
+        lastSet = null
+        userChanged = false
+      }
+      val v = vol ?: am
+      val current = v.get()
+      if (current != (lastSet ?: userIndex)) userChanged = true
+      if (userIndex > 0 && current > 0 && !userChanged) {
+        val target = minOf(targetIndex(fraction, v.max), userIndex, current)
+        if (target < current) {
+          v.set(target)
+          lastSet = target
+        }
+      }
     } catch (e: Exception) {
-      WalkieLog.i("volume", "restore failed: ${e.message}")
+      WalkieLog.i("volume", "acquire failed: ${e.message}")
     }
+    active++
+    Lease()
+  }
+}
+
+/** The process-wide [VolumeArbiter]. */
+object VolumeSession {
+  private val shared = VolumeArbiter()
+  fun acquire(am: AudioVolume, fraction: Float): VolumeArbiter.Lease = shared.acquire(am, fraction)
+}
+
+/**
+ * One playback's use of the shared volume session: [apply] takes a lease (a second apply is ignored),
+ * [restore] releases it.
+ */
+class VolumeGuard(private val am: AudioVolume, private val arbiter: VolumeArbiter? = null) {
+  private var lease: VolumeArbiter.Lease? = null
+
+  @Synchronized fun apply(fraction: Float) {
+    if (lease != null) return
+    lease = arbiter?.acquire(am, fraction) ?: VolumeSession.acquire(am, fraction)
+  }
+
+  @Synchronized fun restore() {
+    lease?.release()
+    lease = null
   }
 }

@@ -8,7 +8,14 @@ import android.os.SystemClock
 
 /**
  * Plays frames from a JitterBuffer through AudioTrack (16 kHz mono PCM16).
- * USAGE_MEDIA + CONTENT_TYPE_SPEECH: loudspeaker routing, not muted by the ringer switch (spec §7).
+ * USAGE_MEDIA + CONTENT_TYPE_SPEECH by default: loudspeaker routing, not muted by the ringer switch (spec §7).
+ *
+ * Fades in over the first [fadeMs] of audio actually heard (spec §6.5). If the track refuses the initial
+ * zero gain, the playback is aborted through [onError] rather than played at full gain.
+ *
+ * Player does not touch the stream volume. The caller owns the volume lease ([VolumeGuard] /
+ * [VolumeSession]): it acquires it before [start] and must release it on every end path, namely
+ * [onDrained] (which also follows an error), [onError], and its own call to [stop].
  */
 class Player(
   private val buffer: JitterBuffer,
@@ -26,6 +33,7 @@ class Player(
   @Volatile var catchUpMs = 0L
     private set
   private var thread: Thread? = null
+  @Volatile private var fading = false
 
   fun start() {
     if (running) return
@@ -48,7 +56,10 @@ class Player(
       // Let the tail play out before releasing.
       val totalFrames = written / 2
       val deadline = System.currentTimeMillis() + 2_000
-      while (running && track.playbackHeadPosition < totalFrames && System.currentTimeMillis() < deadline) Thread.sleep(10)
+      while (running && track.playbackHeadPosition < totalFrames && System.currentTimeMillis() < deadline) {
+        updateFade(track)
+        Thread.sleep(10)
+      }
     } catch (e: Exception) {
       WalkieLog.i("player", "error: ${e.message}")
       onError(e.message ?: e.toString())
@@ -84,11 +95,11 @@ class Player(
     // Pre-roll: wait until ~150 ms is buffered (or the message ended) so we don't stutter at the start.
     while (running && !buffer.isPrimed()) Thread.sleep(5)
     if (!running) return
-    var fading = fadeMs > 0
-    if (fading) setGain(track, 0f)
+    fading = fadeMs > 0
+    // Fail closed: if the gain can't start at 0, don't play at full gain (throws to run(), which calls onError).
+    if (fading && track.setVolume(0f) != AudioTrack.SUCCESS) throw IllegalStateException("fade-in: initial gain refused")
     track.play()
     onStarted()
-    var writtenMs = 0L
     var first = true
     val catchUp = CatchUp()
     var speed = 1.0f
@@ -98,18 +109,14 @@ class Player(
       val f = buffer.pop()
       if (f == null) {
         if (buffer.isDrained()) break
+        updateFade(track)
         Thread.sleep(5) // underrun: let the track play silence until data arrives
         continue
       }
       if (first) { first = false; onFirstAudio(f.seq) }
       track.write(f.payload, 0, f.payload.size)
       onWritten(f.payload.size)
-      if (fading) {
-        writtenMs += f.payload.size / 2 * 1000L / Capture.SAMPLE_RATE
-        val g = fadeGain(writtenMs, fadeMs)
-        setGain(track, g)
-        if (g >= 1f) fading = false
-      }
+      updateFade(track)
       try { onFrameWritten(f.payload) } catch (_: Exception) {}
       if (catchUpEnabled) {
         val want = catchUp.speedFor(buffer.queuedMs())
@@ -128,11 +135,15 @@ class Player(
       }
     }
     if (speed > 1.0f) catchUpMs += SystemClock.elapsedRealtime() - fastSince
-    if (fading) setGain(track, 1f)
   }
 
-  private fun setGain(track: AudioTrack, g: Float) {
+  /** Ramps the gain from the audio actually heard so far, until it reaches 1. */
+  private fun updateFade(track: AudioTrack) {
+    if (!fading) return
+    val g = fadeGain(heardMs(track.playbackHeadPosition, Capture.SAMPLE_RATE), fadeMs)
+    // A failure mid-ramp leaves the gain lower, never higher: safe to ignore.
     try { track.setVolume(g) } catch (_: Exception) {}
+    if (g >= 1f) fading = false
   }
 
   companion object {
