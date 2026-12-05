@@ -10,6 +10,7 @@ compatibility_date = "2026-11-20"
 routes = [
   { pattern = "api.joinping.dk", custom_domain = true },
 ]
+workers_dev = true
 
 [vars]
 PUBLIC_RELAY_URL = "wss://api.joinping.dk"
