@@ -46,14 +46,23 @@ class TxSocket internal constructor(private val rtt: RttProbe) : Closeable {
   /** False once the socket failed or closed: a spare in that state must not be used. */
   val usable: Boolean get() = !dead
 
-  /** Sends "start" now; [listener] gets onOpen right away if the socket is already open, else when it opens. */
-  fun begin(start: JSONObject, listener: TxListener) {
+  /**
+   * Sends "start" now; [listener] gets onOpen right away if the socket is already open, else when it opens.
+   * Returns false (nothing sent) if the socket already failed or is closing, or OkHttp refused the frame:
+   * the caller must use a fresh socket (see [TxStart.begin]).
+   */
+  fun begin(start: JSONObject, listener: TxListener): Boolean {
     val alreadyOpen = synchronized(this) {
+      if (dead) return false
       this.listener = listener
       opened
     }
-    ws.send(start.toString())
+    if (!ws.send(start.toString())) {
+      dead = true
+      return false
+    }
     if (alreadyOpen) listener.onOpen()
+    return true
   }
 
   internal fun onOpen() {
@@ -66,8 +75,16 @@ class TxSocket internal constructor(private val rtt: RttProbe) : Closeable {
   }
 
   internal fun onError(code: String, message: String) {
-    if (code == "E_TX_SOCKET") dead = true
-    synchronized(this) { listener }?.onError(code, message)
+    val l = synchronized(this) {
+      if (code == "E_TX_SOCKET") dead = true
+      listener
+    }
+    l?.onError(code, message)
+  }
+
+  /** The relay sent a close frame (e.g. it's restarting): unusable from now on. */
+  internal fun onClosing() {
+    synchronized(this) { dead = true }
   }
 
   internal fun onClosed() { dead = true }
@@ -124,6 +141,10 @@ class RelayClient(private val cfg: WalkieConfig, private val http: OkHttpClient 
       }
       override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) =
         socket.onError("E_TX_SOCKET", t.message ?: t.toString())
+      override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+        socket.onClosing()
+        webSocket.close(1000, null)
+      }
       override fun onClosed(webSocket: WebSocket, code: Int, reason: String) = socket.onClosed()
     })
     return socket

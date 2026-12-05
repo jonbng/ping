@@ -175,8 +175,13 @@ class WalkieService : Service() {
     // Normally the button handler already sent "start" (EarlyTx); otherwise send it from here.
     val early = EarlyTx.take(msgId)
     val marks = early?.marks ?: Marks(msgId, "sender").apply { markAt("press", pressAt) }
-    val socket = early?.socket ?: (SpareTx.take(cfg) ?: RelayClient(cfg).connectTx())
-      .also { it.begin(TxStart.json(cfg, to, msgId), TxStart.listener(msgId, marks)) }
+    val socket = if (early != null && early.socket.usable) {
+      early.socket
+    } else {
+      // The early socket died between the press and now (or there was none): send "start" again on a fresh one.
+      early?.socket?.close()
+      TxStart.begin(SpareTx.take(cfg), { RelayClient(cfg).connectTx() }, TxStart.json(cfg, to, msgId), TxStart.listener(msgId, marks))
+    }
     val s = TxSession(cfg, msgId, socket, marks)
     val micSource = Capture.sourceFor(prefs.micSource)
     s.capture = Capture(

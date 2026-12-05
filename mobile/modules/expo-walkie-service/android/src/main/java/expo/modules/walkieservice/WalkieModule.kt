@@ -132,8 +132,7 @@ class WalkieModule : Module() {
       // Send "start" right now so the relay wakes the receiver while the service and mic are still starting.
       try {
         val marks = Marks(msgId, "sender").apply { markAt("press", pressAt) }
-        val socket = SpareTx.take(cfg) ?: RelayClient(cfg).connectTx()
-        socket.begin(TxStart.json(cfg, to, msgId), TxStart.listener(msgId, marks))
+        val socket = TxStart.begin(SpareTx.take(cfg), { RelayClient(cfg).connectTx() }, TxStart.json(cfg, to, msgId), TxStart.listener(msgId, marks))
         EarlyTx.put(msgId, socket, marks)
       } catch (e: Exception) {
         WalkieLog.i("tx", "early start failed (service will send it): ${e.message}")
