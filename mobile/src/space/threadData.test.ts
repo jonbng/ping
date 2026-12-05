@@ -1,7 +1,8 @@
-import { expect, test } from "bun:test";
+import { describe, expect, test } from "bun:test";
 import type { MessageRow } from "../api/client";
 import {
   canReplay,
+  isUnheard,
   createThreadLoader,
   durationLabel,
   fmtDuration,
@@ -280,4 +281,15 @@ test("justEnded: a row that ended (or arrived ended without levels) since the la
   expect(justEnded([ended], [ended])).toBe(false);
   expect(justEnded([ended], [{ ...ended, transcriptStatus: "done", transcript: "x" }])).toBe(false);
   expect(justEnded([live], [live])).toBe(false);
+});
+
+describe("isUnheard", () => {
+  const base = { id: "m", from: "f", to: "me", startedAt: 0, endedAt: 1000, durationMs: 1000, truncated: false,
+    transcript: null, transcriptStatus: null, heard: false, levels: "" } as const;
+  test("their finished, unheard message", () => expect(isUnheard({ ...base }, "me")).toBe(true));
+  test("heard, live, or mine are not", () => {
+    expect(isUnheard({ ...base, heard: true }, "me")).toBe(false);
+    expect(isUnheard({ ...base, endedAt: null }, "me")).toBe(false);
+    expect(isUnheard({ ...base, from: "me" }, "me")).toBe(false);
+  });
 });

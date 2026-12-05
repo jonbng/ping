@@ -53,6 +53,7 @@ export function Thread({ friend, visible, top, height, onBackground }: Props) {
   const me = useStore((s) => s.me);
   const data = useMemo(() => threadItems(sortThread(rows), stretches), [rows, stretches]);
   const tint = lighten(friend.color, 0.82);
+  const unheardTint = lighten(friend.color, 0.6);
 
   // Newest page on focus, and again when the app comes back (/events was closed meanwhile).
   useEffect(() => {
@@ -107,7 +108,7 @@ export function Thread({ friend, visible, top, height, onBackground }: Props) {
           keyExtractor={keyOf}
           renderItem={({ item }: { item: ThreadItem }) =>
             item.kind === "msg" ? (
-              <Bubble row={item.row} meId={meId} tint={tint} onPress={onBubble} />
+              <Bubble row={item.row} meId={meId} tint={tint} unheardTint={unheardTint} onPress={onBubble} />
             ) : (
               <LiveBubble stretch={item.stretch} meId={meId} me={me} friend={friend} />
             )

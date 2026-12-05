@@ -95,7 +95,6 @@ function TalkBlob(p: {
       onPress={() => openFriend(id)}
       level={levelFor(id)}
       squeeze={squeezeFor(id)}
-      unheard={p.friend.unheard > 0}
       awake={p.friend.here === true}
       latched={p.friend.theirLatch === true}
       latchLabel={`${p.friend.name} is hands-free`}
