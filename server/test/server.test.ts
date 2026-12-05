@@ -222,4 +222,49 @@ describe("relay server", () => {
     expect(await rxB.closed).toBe(1000);
     expect(rxB.frames).toEqual([0, 1]);
   });
+  test("start to a non-friend is refused: error frame not_friends, close 4403, no wake", async () => {
+    const { base, wakes, A, tA } = boot();
+    const c = relay!.users.create({ name: "C", color: "#ff6b4a", eyes: "dots", shape: "round" });
+    const events: any[] = [];
+    relay!.hub.subscribe(c.user.id, (e) => events.push(e));
+    for (const [id, to] of [["nf1", c.user.id], ["nf2", A]] as const) {
+      const tx = await open(`${base}/tx?deviceId=${A}&token=${tA}&secret=${SECRET}`);
+      const col = collect(tx);
+      tx.send(start(id, A, to));
+      expect(await col.closed).toBe(4403);
+      expect(col.texts).toEqual([{ type: "error", code: "bad_request", message: "not_friends" }]);
+    }
+    await Bun.sleep(30);
+    expect(wakes).toEqual([]);
+    expect(events).toEqual([]);
+  });
+
+  test("start with from ≠ token user is refused", async () => {
+    const { base, wakes, A, B, tA } = boot();
+    const tx = await open(`${base}/tx?deviceId=${A}&token=${tA}&secret=${SECRET}`);
+    const col = collect(tx);
+    tx.send(start("spoof", B, A));
+    expect(await col.closed).toBe(4403);
+    expect(col.texts).toEqual([{ type: "error", code: "bad_request", message: "from must equal deviceId" }]);
+    await Bun.sleep(30);
+    expect(wakes).toEqual([]);
+  });
+
+  test("accepted start emits a started event to sender and receiver", async () => {
+    const { base, A, B, tA } = boot();
+    const evA: any[] = [];
+    const evB: any[] = [];
+    relay!.hub.subscribe(A, (e) => evA.push(e));
+    relay!.hub.subscribe(B, (e) => evB.push(e));
+    const before = Date.now();
+    const tx = await open(`${base}/tx?deviceId=${A}&token=${tA}&secret=${SECRET}`);
+    tx.send(start("ev1", A, B));
+    await Bun.sleep(30);
+    for (const evs of [evA, evB]) {
+      expect(evs.length).toBe(1);
+      expect(evs[0]).toMatchObject({ type: "message", phase: "started", msgId: "ev1", from: A, to: B });
+      expect(evs[0].at).toBeGreaterThanOrEqual(before);
+    }
+    tx.close();
+  });
 });

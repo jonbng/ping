@@ -3,7 +3,7 @@ import type { ServerWebSocket } from "bun";
 import { timingSafeEqual } from "node:crypto";
 import { createApi } from "./api";
 import { openDb } from "./db";
-import { EventHub } from "./events";
+import { EventHub, type ServerEvent } from "./events";
 import { UserStore, type User } from "./users";
 import { DeliveryQueue } from "./deliveryQueue";
 import { ForbiddenError, MessageStore, type StoredMessage } from "./messageStore";
@@ -254,8 +254,12 @@ export function startRelay(opts: RelayOptions): Relay {
         if (d.kind !== "tx") return;
         if (c.type === "start") {
           if (d.msgId) return sendJson(ws, { type: "error", code: "bad_request", message: "already started" });
-          if (c.from !== d.deviceId)
-            return sendJson(ws, { type: "error", code: "bad_request", message: "from must equal deviceId" });
+          const refuse = (message: string) => {
+            sendJson(ws, { type: "error", code: "bad_request", message });
+            ws.close(4403);
+          };
+          if (c.from !== d.deviceId) return refuse("from must equal deviceId");
+          if (c.to === c.from || !users.areFriends(c.from, c.to)) return refuse("not_friends");
           try {
             store.start({
               msgId: c.msgId,
@@ -274,6 +278,9 @@ export function startRelay(opts: RelayOptions): Relay {
           log(`[tx] ${c.msgId} start ${c.from} → ${c.to}`);
           queue.setTransmitting(c.from, true);
           queue.enqueue(c.to, c.msgId);
+          const started: ServerEvent = { type: "message", phase: "started", msgId: c.msgId, from: c.from, to: c.to, at: Date.now() };
+          hub.emit(c.from, started);
+          hub.emit(c.to, started);
         } else if (c.type === "end") {
           endTx(d, false);
         }
