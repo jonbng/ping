@@ -41,6 +41,26 @@ class PrefsTest {
     assertEquals("mic", Prefs(store).micSource)
   }
 
+  @Test fun loudnessDefaultsToLoudPersistsAndToleratesJunk() {
+    val store = InMemoryKeyValueStore()
+    assertEquals(Loudness.LOUD, Prefs(store).loudness)
+    Prefs(store).loudness = Loudness.MAX
+    assertEquals(Loudness.MAX, Prefs(store).loudness)
+    Prefs(store).loudness = Loudness.QUIET
+    assertEquals(Loudness.QUIET, Prefs(store).loudness)
+    store.putString("loudness", "deafening")
+    assertEquals(Loudness.LOUD, Prefs(store).loudness)
+  }
+
+  @Test fun alwaysLoudDefaultsOnAndPersists() {
+    val store = InMemoryKeyValueStore()
+    assertTrue(Prefs(store).alwaysLoud)
+    Prefs(store).alwaysLoud = false
+    assertFalse(Prefs(store).alwaysLoud)
+    Prefs(store).alwaysLoud = true
+    assertTrue(Prefs(store).alwaysLoud)
+  }
+
   // --- Playback safety settings (Task 2). Each read goes through a fresh Prefs = cold process. ---
 
   @Test fun sleepDefaultsAndRoundTrips() {

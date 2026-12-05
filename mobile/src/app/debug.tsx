@@ -47,6 +47,7 @@ export default function Debug() {
   const peerName = friends.find((f) => f.id === peer)?.name ?? "—";
   const [registered, setRegistered] = useState<"no" | "yes" | "warm-only">("no");
   const [warm, setWarm] = useState(false);
+  const [alwaysLoud, setAlwaysLoudState] = useState(true);
   const [micSource, setMicSourceState] = useState<Walkie.MicSource>("voice");
   const [battery, setBattery] = useState("?");
   const [talking, setTalking] = useState<"idle" | "waiting" | "live">("idle");
@@ -118,6 +119,7 @@ export default function Debug() {
       if (c.relayUrl !== RELAY_URL || c.secret !== SECRET) add("saved relay/secret differ — tap Register to update", "error");
     });
     Walkie.getBatteryOptimizationStatus().then(setBattery);
+    Walkie.getAlwaysLoud().then(setAlwaysLoudState).catch(() => {});
     const subs = [
       Walkie.addListener("onPushToken", (e) => add(`FCM token ${e.token.slice(0, 12)}…`)),
       Walkie.addListener("onTalkCue", () => {
@@ -178,6 +180,17 @@ export default function Debug() {
     setTalking("idle");
     await Walkie.stopTransmitting().catch((e) => add(`stop failed: ${e.message}`, "error"));
     add("▶ released", "out");
+  };
+
+  const toggleAlwaysLoud = async (on: boolean) => {
+    setAlwaysLoudState(on);
+    try {
+      await Walkie.setAlwaysLoud(on);
+      add(`always out loud ${on ? "on" : "off"}`);
+    } catch (e: any) {
+      setAlwaysLoudState(!on);
+      add(`always out loud failed: ${e.code ?? ""} ${e.message}`, "error");
+    }
   };
 
   const chooseMic = async (s: Walkie.MicSource) => {
@@ -246,6 +259,10 @@ export default function Debug() {
       <View style={[styles.row, { alignItems: "center" }]}>
         <Text style={{ flex: 1 }}>Warm mode (always connected)</Text>
         <Switch value={warm} onValueChange={toggleWarm} />
+      </View>
+      <View style={[styles.row, { alignItems: "center" }]}>
+        <Text style={{ flex: 1 }}>Always out loud (ignores the gate; testing)</Text>
+        <Switch value={alwaysLoud} onValueChange={toggleAlwaysLoud} />
       </View>
       <View style={[styles.row, { alignItems: "center" }]}>
         <Text style={{ width: 60 }}>Mic</Text>

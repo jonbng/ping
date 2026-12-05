@@ -1,7 +1,8 @@
 // "You" state: your code (tap to share), plus "edit my blob" / "add a friend".
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import { Pressable, Share, StyleSheet, Text, View } from "react-native";
 import Animated, { Easing, useAnimatedStyle, useSharedValue, withTiming } from "react-native-reanimated";
+import * as Walkie from "../../modules/expo-walkie-service/src";
 
 const EASE = Easing.bezier(0.22, 1, 0.36, 1);
 
@@ -17,6 +18,24 @@ type Props = {
   onSetHome: () => void;
 };
 
+const LOUDNESS: Walkie.Loudness[] = ["quiet", "normal", "loud", "max"];
+
+/** The loudness setting for the phone speaker: tap cycles quiet → normal → loud → max and plays a sample. */
+function useLoudness(): [Walkie.Loudness, () => void] {
+  const [level, setLevel] = useState<Walkie.Loudness>("loud");
+  useEffect(() => {
+    Walkie.getLoudness().then(setLevel).catch(() => {});
+  }, []);
+  const next = () => {
+    const to = LOUDNESS[(LOUDNESS.indexOf(level) + 1) % LOUDNESS.length];
+    setLevel(to);
+    Walkie.setLoudness(to)
+      .then(() => Walkie.playSampleKnock())
+      .catch(() => setLevel(level));
+  };
+  return [level, next];
+}
+
 export function MeCard({ visible, code, top, onEdit, onAdd, overrideText, onOverride, onSetHome }: Props) {
   const on = useSharedValue(0);
   useEffect(() => {
@@ -27,6 +46,7 @@ export function MeCard({ visible, code, top, onEdit, onAdd, overrideText, onOver
     transform: [{ translateY: (1 - on.value) * 10 }],
   }));
 
+  const [loudness, nextLoudness] = useLoudness();
   const share = () => {
     Share.share({ message: code }).catch(() => {});
   };
@@ -51,6 +71,10 @@ export function MeCard({ visible, code, top, onEdit, onAdd, overrideText, onOver
           accessibilityLabel={`playing out loud: ${overrideText}`} accessibilityHint="changes when talkie may play out loud">
           <Text style={styles.chipText}>out loud: {overrideText}</Text>
         </Pressable>
+        <Pressable onPress={nextLoudness} style={styles.chip} accessibilityRole="button"
+          accessibilityLabel={`loudness: ${loudness}`} accessibilityHint="changes how loud messages play on the speaker">
+          <Text style={styles.chipText}>loudness: {loudness}</Text>
+        </Pressable>
         <Pressable onPress={onSetHome} style={styles.chip} accessibilityRole="button">
           <Text style={styles.chipText}>set this as home</Text>
         </Pressable>
@@ -70,7 +94,7 @@ const styles = StyleSheet.create({
   buttonText: { color: "#ffffff", fontSize: 15 },
   light: { backgroundColor: "#ebeae6" },
   lightText: { color: "#1d1e22" },
-  safety: { flexDirection: "row", gap: 8, marginTop: 14 },
+  safety: { flexDirection: "row", flexWrap: "wrap", justifyContent: "center", gap: 8, marginTop: 14, paddingHorizontal: 16 },
   chip: { height: 34, paddingHorizontal: 14, borderRadius: 99, borderWidth: 1, borderColor: "#dcdbd6", justifyContent: "center" },
   chipText: { fontSize: 13, color: "#5c5d62" },
 });

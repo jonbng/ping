@@ -74,7 +74,7 @@ fun knockPcm(pitchHz: Int, sampleRate: Int = 16_000): ShortArray {
   val first = total * 11 / 25 // 110 ms, then 140 ms
   val out = ShortArray(total)
   val fade = sampleRate * KNOCK_FADE_MS / 1000
-  val amp = Short.MAX_VALUE * 0.5
+  val amp = Short.MAX_VALUE * 0.9
   fun note(from: Int, until: Int, hz: Double) {
     for (i in from until until) out[i] = (amp * sin(2 * PI * hz * (i - from) / sampleRate)).roundToInt().toShort()
     fadeEdges(out, from, until, fade)
@@ -217,7 +217,7 @@ object Knock {
   }
 
   private fun playSound(ctx: Context, friendId: String, onStarted: () -> Unit) {
-    val played = playIfVolumeOk({ VolumeSession.acquire(ctx, VolumeLevels.KNOCK_SPEAKER) }) {
+    val played = playIfVolumeOk({ Prefs.of(ctx).loudness.let { VolumeSession.acquire(ctx, it.knock, raise = it.raise) } }) {
       playPcm(soundFor(ctx, friendId), onStarted)
     }
     if (!played) WalkieLog.i("knock", "volume not confirmed; knock skipped for $friendId")

@@ -230,6 +230,24 @@ class WalkieModule : Module() {
       WalkieService.start(ctx, Intent(WalkieService.ACTION_WARM).putExtra(WalkieService.EXTRA_ON, on), foreground = on)
     }
 
+    AsyncFunction("getLoudness") {
+      Prefs.of(ctx).loudness.key
+    }
+
+    AsyncFunction("setLoudness") { level: String ->
+      val l = Loudness.values().firstOrNull { it.key == level }
+        ?: throw CodedException("E_BAD_ARG", "loudness must be quiet, normal, loud or max", null)
+      Prefs.of(ctx).loudness = l
+    }
+
+    AsyncFunction("getAlwaysLoud") {
+      Prefs.of(ctx).alwaysLoud
+    }
+
+    AsyncFunction("setAlwaysLoud") { on: Boolean ->
+      Prefs.of(ctx).alwaysLoud = on
+    }
+
     AsyncFunction("setMicSource") { source: String ->
       if (source != "voice" && source != "mic") throw CodedException("E_BAD_ARG", "micSource must be voice or mic", null)
       Prefs.of(ctx).micSource = source
@@ -314,15 +332,16 @@ class WalkieModule : Module() {
 
     // The app opened this friend: the held messages are seen.
     // Replays from the app (expo-audio) play at Talkie's capped volume, like a Loud wake (spec §6.4–§6.5).
-    // Synchronous so on/off calls from JS keep their order. The lease never raises the volume.
+    // Synchronous so on/off calls from JS keep their order. On the loudspeaker the lease may raise the volume (per the loudness setting).
     Function("setReplayVolume") { on: Boolean ->
       synchronized(replayLock) {
         if (on) {
           if (replayLease == null) {
             replayLease = try {
               val route = InputsReader(ctx, Prefs.of(ctx)).currentRoute()
-              val fraction = if (route == Route.WIRED || route == Route.BT_HEADPHONES) VolumeLevels.HEADPHONES else VolumeLevels.SPEAKER
-              VolumeSession.acquire(ctx, fraction)
+              val inEar = route == Route.WIRED || route == Route.BT_HEADPHONES
+              val loud = Prefs.of(ctx).loudness
+              VolumeSession.acquire(ctx, if (inEar) VolumeLevels.HEADPHONES else loud.speaker, raise = !inEar && loud.raise)
             } catch (e: Exception) {
               WalkieLog.i("volume", "replay acquire failed: ${e.message}")
               null
