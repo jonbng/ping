@@ -73,8 +73,11 @@ function BubbleView({ row, meId, tint, onPress }: Props) {
   return (
     <Animated.View style={[styles.wrap, mine ? styles.mineWrap : styles.theirWrap, enterStyle]}>
       <Pressable
-        onPress={() => onPress(row)}
-        disabled={!canReplay(row)}
+        // Always enabled: a live bubble must still take the tap (else it reaches the thread's
+        // background and leaves focus); it just does nothing until it can be replayed.
+        onPress={() => {
+          if (canReplay(row)) onPress(row);
+        }}
         accessibilityRole="button"
         accessibilityHint={canReplay(row) ? "replays the message" : undefined}
         style={[styles.pill, { backgroundColor: mine ? MINE_BG : tint }]}

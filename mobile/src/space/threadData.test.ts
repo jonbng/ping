@@ -5,8 +5,11 @@ import {
   createThreadLoader,
   durationLabel,
   fmtDuration,
+  expireOrphans,
   isLive,
+  justEnded,
   mergeThread,
+  ORPHAN_MS,
   PAGE,
   transcriptLabel,
 } from "./threadData";
@@ -148,6 +151,7 @@ test("loader: latest page merges into a thread that only had a placeholder", asy
     },
     get: s.get,
     set: s.set,
+    now: () => 10_000,
   });
   await loader.loadLatest(F);
   expect(calls).toEqual([undefined]);
@@ -157,7 +161,7 @@ test("loader: latest page merges into a thread that only had a placeholder", asy
 test("loader: an event that lands while the page is in flight is kept", async () => {
   const s = fakeStore();
   const d = deferred<MessageRow[]>();
-  const loader = createThreadLoader({ fetch: () => d.promise, get: s.get, set: s.set });
+  const loader = createThreadLoader({ fetch: () => d.promise, get: s.get, set: s.set, now: () => 10_000 });
   const p = loader.loadLatest(F);
   s.set(F, [row("live", 9000, { endedAt: null })]);
   d.resolve([row("a", 1000)]);
@@ -239,4 +243,41 @@ test("loader: a failed fetch leaves the thread alone and reports it", async () =
   await loader.loadLatest(F);
   expect(s.threads[F].map((r) => r.id)).toEqual(["a"]);
   expect(errors.length).toBe(1);
+});
+
+test("expireOrphans: their live row missing from the page and older than 5 min is dropped", () => {
+  const now = 1_000_000;
+  const old = row("old", now - ORPHAN_MS - 1, { endedAt: null, durationMs: null });
+  const young = row("young", now - ORPHAN_MS + 1000, { endedAt: null, durationMs: null });
+  const mineOld = row("mine", now - 10 * ORPHAN_MS, { from: ME, to: F, endedAt: null, durationMs: null });
+  const onPage = row("page", now - 10 * ORPHAN_MS, { endedAt: null, durationMs: null });
+  const ended = row("ended", now - 10 * ORPHAN_MS);
+  const out = expireOrphans([old, young, mineOld, onPage, ended], new Set(["page"]), F, now);
+  expect(out.map((r) => r.id)).toEqual(["young", "mine", "page", "ended"]);
+  expect(ORPHAN_MS).toBe(5 * 60_000);
+});
+
+test("loader: loadLatest drops orphaned live rows from the friend, keeps mine", async () => {
+  const s = fakeStore();
+  const now = 10 * ORPHAN_MS;
+  s.set(F, [
+    row("orphan", now - ORPHAN_MS - 1, { endedAt: null, durationMs: null }),
+    row("mine", now - ORPHAN_MS - 1, { from: ME, to: F, endedAt: null, durationMs: null }),
+  ]);
+  const loader = createThreadLoader({ fetch: async () => [row("a", 1000)], get: s.get, set: s.set, now: () => now });
+  await loader.loadLatest(F);
+  expect(s.threads[F].map((r) => r.id)).toEqual(["mine", "a"]);
+});
+
+test("justEnded: a row that ended (or arrived ended without levels) since the last state", () => {
+  const live = row("m", 5000, { endedAt: null, durationMs: null, levels: "" });
+  const ended = row("m", 5000, { levels: "" });
+  expect(justEnded([live], [ended])).toBe(true);
+  expect(justEnded(undefined, [ended])).toBe(true);
+  expect(justEnded([], [row("n", 1, { levels: "" })])).toBe(true);
+  // A fetched row with levels, an unchanged thread, a transcript update: no.
+  expect(justEnded([], [row("n", 1)])).toBe(false);
+  expect(justEnded([ended], [ended])).toBe(false);
+  expect(justEnded([ended], [{ ...ended, transcriptStatus: "done", transcript: "x" }])).toBe(false);
+  expect(justEnded([live], [live])).toBe(false);
 });
