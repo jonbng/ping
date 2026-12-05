@@ -18,7 +18,8 @@ import android.os.SystemClock
  * the initial gain (0, or [trackGain] without a fade), the playback is aborted through [onError] rather than
  * played at full gain.
  *
- * Loudness on the built-in loudspeaker comes from [loudener] (in-app gain), never from raising the system volume.
+ * Loudness on the built-in loudspeaker comes from [loudener] (in-app gain). A low media volume is raised
+ * separately, by the caller's volume lease, and put back when playback ends.
  *
  * Player does not touch the stream volume. The caller owns the volume lease ([VolumeGuard] /
  * [VolumeSession]): it acquires it before [start] and must release it on every end path, namely

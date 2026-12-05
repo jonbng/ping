@@ -250,10 +250,11 @@ class WalkieService : Service() {
         if (inputs != null && inputs.atHome == true) clearQuietUntilHome(app, "home at wake")
         val d = if (first.level != Level.LOUD) first else {
           val inEar = inputs?.route == Route.WIRED || inputs?.route == Route.BT_HEADPHONES
-          // Never raises the system volume: out loud, the Player's loudener makes it loud; in-ear, a track gain caps it.
+          // Speaker: the loudener, and a low media volume is raised to the floor. In-ear, a track gain caps it.
+          // Mute stays mute.
           val l = try {
             if (inEar) VolumeSession.inEar(app, inputs?.route).let { (lease, gain) -> s.player.trackGain = gain; lease }
-            else VolumeSession.observe(app)
+            else VolumeSession.speaker(app, prefs.loudness)
           } catch (e: Exception) {
             WalkieLog.i("volume", "acquire failed: ${e.message}")
             null

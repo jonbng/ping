@@ -17,19 +17,24 @@ object VolumeLevels {
   const val HEADPHONES = 0.35f
   /** The knock's track gain relative to a message: well below it (about -6 dB). */
   const val KNOCK = 0.5f
+  /**
+   * Speaker floor, as a fraction of the music stream's max index. While speaker audio plays, a stream
+   * above mute and below this is raised to it, then put back. Half of max is audible on a table.
+   */
+  const val SPEAKER_MIN = 0.5f
 }
 
 /**
  * The user's loudness setting for playing out loud on the phone speaker: [makeupDb] of in-app gain through
- * [Loudener] (compressed and limited, so no clipping). Ping never raises the system volume: the user's media
- * volume is the ceiling, and other apps' audio is untouched. QUIET plays the audio as it arrived.
- * Headphones are not affected.
+ * [Loudener] (compressed and limited, so no clipping), and [speakerFloor] as the music-stream fraction a
+ * low but not muted volume is raised to while that audio plays. QUIET plays the audio as it arrived and
+ * does not touch the stream. Headphones are not affected: a low headphone volume stays where the user left it.
  */
-enum class Loudness(val key: String, val makeupDb: Float) {
-  QUIET("quiet", 0f),
-  NORMAL("normal", 6f),
-  LOUD("loud", 10f),
-  MAX("max", 14f);
+enum class Loudness(val key: String, val makeupDb: Float, val speakerFloor: Float) {
+  QUIET("quiet", 0f, 0f),
+  NORMAL("normal", 10f, VolumeLevels.SPEAKER_MIN),
+  LOUD("loud", 16f, VolumeLevels.SPEAKER_MIN),
+  MAX("max", 22f, VolumeLevels.SPEAKER_MIN);
 
   fun loudener(): Loudener = Loudener(makeupDb)
 
@@ -176,10 +181,13 @@ fun reconcileVolume(store: VolumeStore, vol: AudioVolume) {
  * and a message that overlap don't restore over each other.
  *
  * - Each new session (first acquire after none are active) resets its state, then captures the user's index.
- * - The session's first acquire may lower the volume to Ping's level, never raise it above the user's
- *   index. Later acquires in the same session may only lower it further, so overlapping playbacks never get
- *   louder mid-sound. A fraction of 1 never changes the volume: the lease then only confirms the volume can be
- *   read and watches for the user changing it ([VolumeSession.observe]).
+ * - The session's first acquire sets Ping's level. A fraction below 1 is a cap: it may lower the stream to
+ *   that fraction of max, and never above the user's index (headphones). A [floor] above 0 may raise a stream
+ *   that is above mute and below the floor (speaker); it never lowers a stream the user already has above
+ *   the floor. Mute (index 0) is never changed. Later acquires in the same session may only lower it further,
+ *   so overlapping playbacks never get louder mid-sound. A fraction of 1 and a floor of 0
+ *   ([VolumeSession.observe]) never changes the volume: the lease then only confirms the volume can be read
+ *   and watches for the user changing it.
  * - Any sign that the user changed the volume during the session (a [VolumeWatch] change, or an index that
  *   isn't the one Ping expects at an acquire) latches: Ping stops touching the volume until the
  *   session ends and keeps the user's level.
@@ -248,7 +256,7 @@ class VolumeArbiter(private val watch: VolumeWatch? = null, private val store: V
     }
   }
 
-  fun acquire(am: AudioVolume, fraction: Float): Lease = synchronized(lock) {
+  fun acquire(am: AudioVolume, fraction: Float, floor: Float = 0f): Lease = synchronized(lock) {
     val first = active == 0
     if (first) {
       vol = am
@@ -259,7 +267,7 @@ class VolumeArbiter(private val watch: VolumeWatch? = null, private val store: V
     }
     active++
     val ok = try {
-      setLevel(vol ?: am, fraction, first)
+      setLevel(vol ?: am, fraction, floor, first)
     } catch (e: Exception) {
       WalkieLog.i("volume", "acquire failed: ${e.message}")
       false
@@ -268,17 +276,22 @@ class VolumeArbiter(private val watch: VolumeWatch? = null, private val store: V
   }
 
   /**
-   * Moves down to Ping's level (never above the user's index), and only further down after the [first] acquire. True if the
-   * volume is now at that level (or the user's choice).
+   * A fraction below 1 caps the stream (never above the user's index). A [floor] above 0 lifts a speaker
+   * playback that is above mute and below that floor. After the [first] acquire, only further down.
+   * True if the volume is now at that level (or the user's choice).
    */
-  private fun setLevel(v: AudioVolume, fraction: Float, first: Boolean): Boolean {
+  private fun setLevel(v: AudioVolume, fraction: Float, floor: Float, first: Boolean): Boolean {
     val user = userIndex ?: v.get().also { userIndex = it }
     val current = v.get()
     if (current != expected()) userChanged = true
-    if (user <= 0 || current <= 0) return true // muted: nothing loud can play
+    if (user <= 0 || current <= 0) return true // muted: the user chose silence
     if (userChanged) return true // the user set this level during the session: theirs to choose
-    val level = minOf(targetIndex(fraction, v.max), user)
-    val target = if (first) level else minOf(level, current)
+    val want = when {
+      fraction < 1f -> minOf(targetIndex(fraction, v.max), user)
+      floor > 0f -> maxOf(user, targetIndex(floor, v.max)).coerceAtMost(v.max)
+      else -> if (first) user else current // no opinion: leave whatever the session already set
+    }
+    val target = if (first) want else minOf(want, current)
     if (target == current) return true
     // Record what Ping expects before setting, so its own change never looks like the user's.
     lastSet = target
@@ -296,11 +309,17 @@ object VolumeSession {
     shared ?: VolumeArbiter(SettingsVolumeWatch(ctx), VolumeStore(VolumePrefsStore(ctx))).also { shared = it }
   }
 
-  fun acquire(ctx: Context, fraction: Float): VolumeArbiter.Lease =
-    arbiter(ctx).acquire(MusicStreamVolume(ctx.applicationContext), fraction)
+  fun acquire(ctx: Context, fraction: Float, floor: Float = 0f): VolumeArbiter.Lease =
+    arbiter(ctx).acquire(MusicStreamVolume(ctx.applicationContext), fraction, floor)
 
-  /** A lease that leaves the volume where the user has it: the loudness comes from [Loudener] instead. */
+  /** A lease that leaves the volume where the user has it. Used in-ear, where the track gain is the cap. */
   fun observe(ctx: Context): VolumeArbiter.Lease = acquire(ctx, 1f)
+
+  /**
+   * Speaker playback. [Loudness.QUIET] leaves the stream alone. Any other setting raises a stream that is
+   * above mute and below [Loudness.speakerFloor] up to that floor for the lease, then restores it.
+   */
+  fun speaker(ctx: Context, loudness: Loudness): VolumeArbiter.Lease = acquire(ctx, 1f, loudness.speakerFloor)
 
   /**
    * The lease for in-ear playback plus the track gain to play at: the cap as track gain if the curve can be
@@ -322,9 +341,9 @@ object VolumeSession {
 class VolumeGuard(private val am: AudioVolume, private val arbiter: VolumeArbiter) {
   private var lease: VolumeArbiter.Lease? = null
 
-  @Synchronized fun apply(fraction: Float): Boolean {
+  @Synchronized fun apply(fraction: Float, floor: Float = 0f): Boolean {
     lease?.let { return it.ok }
-    return arbiter.acquire(am, fraction).also { lease = it }.ok
+    return arbiter.acquire(am, fraction, floor).also { lease = it }.ok
   }
 
   @Synchronized fun restore() {

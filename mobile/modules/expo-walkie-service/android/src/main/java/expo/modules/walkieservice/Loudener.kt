@@ -7,7 +7,8 @@ import kotlin.math.pow
 import kotlin.math.roundToInt
 
 /**
- * Makes speech loud inside the app, so playing out loud never has to raise the system volume (spec §6.5).
+ * Makes speech loud inside the app (spec §6.5). A normal media volume stays where the user left it; only a
+ * low speaker volume is raised, and that happens outside this class.
  * Speech sits well below full scale; this brings it up to near full scale with:
  *  - a compressor (above [thresholdDb], level rises 1/[ratio] as fast) that evens out loud and soft words,
  *  - [makeupDb] of gain on top, faded out below [floorDb] so room noise between words isn't lifted,

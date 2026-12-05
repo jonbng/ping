@@ -206,13 +206,14 @@ object Knock {
   private fun playPcmAtSoundLevel(
     ctx: Context, pcm: ShortArray?, onStarted: () -> Unit, friendId: String? = null, onHead: (Int) -> Unit,
   ) {
-    // Never raises the system volume: on the speaker the loudener makes it loud; in-ear, a track gain caps it.
+    // Speaker: the loudener, and a low media volume is raised to the floor. In-ear, a track gain caps it.
     val prefs = Prefs.of(ctx)
     val route = try { InputsReader(ctx, prefs).currentRoute() } catch (_: Exception) { null }
     val inEar = route == Route.WIRED || route == Route.BT_HEADPHONES
     var gain = VolumeLevels.KNOCK
     val played = playIfVolumeOk({
-      if (inEar) VolumeSession.inEar(ctx, route).let { (lease, g) -> gain *= g; lease } else VolumeSession.observe(ctx)
+      if (inEar) VolumeSession.inEar(ctx, route).let { (lease, g) -> gain *= g; lease }
+      else VolumeSession.speaker(ctx, prefs.loudness)
     }) {
       val out = pcm?.copyOf() ?: soundFor(ctx, friendId!!)
       if (route == Route.SPEAKER) prefs.loudness.loudener().process(out)

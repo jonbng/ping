@@ -21,9 +21,10 @@ const UPDATE_MS = 50;
 
 const useReplayState = create<{ s: ReplayState }>(() => ({ s: null }));
 
-// Playback safety (spec §6.4–§6.5): a replay plays at Ping's capped volume, like a Loud wake. The native
-// lease is taken as soon as a replay starts loading (before any sound) and given back when it ends. It
-// never raises your volume.
+// Playback safety (spec §6.4–§6.5): a replay takes Ping's volume lease as soon as it starts loading
+// (before any sound) and gives it back when it ends. On the speaker, a media volume above mute and below
+// the floor is raised for the replay and put back after. Headphones are only lowered to the in-ear cap.
+// Mute stays mute. Quiet loudness leaves the stream alone.
 let capped = false;
 function capVolume(on: boolean) {
   if (on === capped) return;

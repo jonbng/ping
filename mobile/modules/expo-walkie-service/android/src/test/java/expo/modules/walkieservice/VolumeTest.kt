@@ -305,7 +305,7 @@ class VolumeTest {
     assertEquals(1f, fadeGain(0, fadeMs = 0), 1e-6f)
   }
 
-  // Playing out loud never raises the volume: the loudness comes from the Loudener instead.
+  // A fraction of 1 with no floor leaves the volume alone. The speaker floor is a separate request.
 
   @Test fun observeLeaveVolumeUntouched() {
     val am = FakeVolume(3)
@@ -325,11 +325,124 @@ class VolumeTest {
     assertEquals(12, am.index)
   }
 
-  @Test fun loudnessSettingsAreInAppGainOnly() {
+  @Test fun loudnessGainsAndSpeakerFloor() {
     assertEquals(0f, Loudness.QUIET.makeupDb, 0f)
     assertFalse(Loudness.QUIET.loudener().active)
+    assertEquals(0f, Loudness.QUIET.speakerFloor, 0f)
+    assertEquals(10f, Loudness.NORMAL.makeupDb, 0f)
+    assertEquals(16f, Loudness.LOUD.makeupDb, 0f)
+    assertEquals(22f, Loudness.MAX.makeupDb, 0f)
+    assertEquals(VolumeLevels.SPEAKER_MIN, Loudness.LOUD.speakerFloor, 0f)
+    assertEquals(Loudness.NORMAL.speakerFloor, Loudness.MAX.speakerFloor, 0f)
     val gains = Loudness.values().map { it.makeupDb }
     assertEquals(gains.sorted(), gains)
+  }
+
+  // Speaker floor: half of max (8 of 15). Mute stays mute. A cap never raises. A later acquire never raises.
+
+  @Test fun raisesLowSpeakerVolumeToTheFloorAndRestores() {
+    val store = VolumeStore(InMemoryKeyValueStore())
+    val am = FakeVolume(2)
+    val l = VolumeArbiter(store = store).acquire(am, 1f, VolumeLevels.SPEAKER_MIN)
+    assertTrue(l.ok)
+    assertEquals(8, am.index)
+    assertEquals(VolumeStore.Saved(2, 8), store.load())
+    l.release()
+    assertEquals(2, am.index)
+    assertEquals(null, store.load())
+  }
+
+  @Test fun leavesSpeakerVolumeAtOrAboveTheFloor() {
+    val at = FakeVolume(8)
+    VolumeArbiter().acquire(at, 1f, VolumeLevels.SPEAKER_MIN).release()
+    assertEquals(emptyList<Int>(), at.sets)
+    val above = FakeVolume(12)
+    VolumeArbiter().acquire(above, 1f, VolumeLevels.SPEAKER_MIN).release()
+    assertEquals(emptyList<Int>(), above.sets)
+  }
+
+  @Test fun doesNotRaiseMutedSpeaker() {
+    val am = FakeVolume(0)
+    val l = VolumeArbiter().acquire(am, 1f, VolumeLevels.SPEAKER_MIN)
+    assertTrue(l.ok)
+    l.release()
+    assertEquals(0, am.index)
+    assertEquals(emptyList<Int>(), am.sets)
+  }
+
+  @Test fun floorDoesNotApplyToACap() {
+    val am = FakeVolume(2)
+    val l = VolumeArbiter().acquire(am, MSG, VolumeLevels.SPEAKER_MIN)
+    assertTrue(l.ok)
+    l.release()
+    assertEquals(2, am.index)
+    assertEquals(emptyList<Int>(), am.sets)
+  }
+
+  @Test fun userChangeDuringARaisedPlaybackIsKept() {
+    val am = FakeVolume(2)
+    val w = FakeWatch()
+    val s = VolumeArbiter(w)
+    val l = s.acquire(am, 1f, VolumeLevels.SPEAKER_MIN)
+    w.fire() // Ping's own raise
+    am.index = 3
+    w.fire()
+    l.release()
+    assertEquals(3, am.index)
+  }
+
+  @Test fun ownRaiseDoesNotLatch() {
+    val am = FakeVolume(2)
+    val w = FakeWatch()
+    val s = VolumeArbiter(w)
+    val l = s.acquire(am, 1f, VolumeLevels.SPEAKER_MIN)
+    w.fire()
+    l.release()
+    assertEquals(2, am.index)
+  }
+
+  @Test fun failedRaiseGivesNotOk() {
+    val am = FakeVolume(2).apply { failSet = true }
+    val l = VolumeArbiter().acquire(am, 1f, VolumeLevels.SPEAKER_MIN)
+    assertFalse(l.ok)
+    l.release()
+    assertEquals(2, am.index)
+  }
+
+  @Test fun overlappingSpeakerFloorsStayUpUntilBothRelease() {
+    val am = FakeVolume(2)
+    val s = VolumeArbiter()
+    val knock = s.acquire(am, 1f, VolumeLevels.SPEAKER_MIN)
+    val msg = s.acquire(am, 1f, VolumeLevels.SPEAKER_MIN)
+    assertEquals(8, am.index)
+    knock.release()
+    assertEquals(8, am.index)
+    msg.release()
+    assertEquals(2, am.index)
+    assertEquals(listOf(8, 2), am.sets)
+  }
+
+  @Test fun laterObserveKeepsARaisedFloor() {
+    val am = FakeVolume(2)
+    val s = VolumeArbiter()
+    val speaker = s.acquire(am, 1f, VolumeLevels.SPEAKER_MIN)
+    val watch = s.acquire(am, 1f)
+    assertEquals(8, am.index)
+    watch.release()
+    speaker.release()
+    assertEquals(2, am.index)
+  }
+
+  @Test fun floorDoesNotRaiseMidSession() {
+    val am = FakeVolume(2)
+    val s = VolumeArbiter()
+    val first = s.acquire(am, 1f)
+    val second = s.acquire(am, 1f, VolumeLevels.SPEAKER_MIN)
+    assertEquals(2, am.index)
+    assertEquals(emptyList<Int>(), am.sets)
+    second.release()
+    first.release()
+    assertEquals(2, am.index)
   }
 
   @Test fun inEarGainCapsWithoutTouchingVolume() {

@@ -13,7 +13,7 @@ export type WalkieConfig = {
 /** Capture source experiment (spec C2): "voice" = VOICE_COMMUNICATION (echo cancellation), "mic" = plain MIC. */
 export type MicSource = "voice" | "mic";
 
-/** How loud messages and the knock play on the phone speaker. "quiet" never goes above your media volume. */
+/** How loud messages and the knock play on the phone speaker. "quiet" leaves the media volume alone. The others also lift a low (not muted) media volume up to a floor while they play. */
 export type Loudness = "quiet" | "normal" | "loud" | "max";
 
 export type BatteryOptimizationStatus = "exempt" | "optimized" | "unknown";
