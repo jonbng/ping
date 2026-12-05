@@ -1,8 +1,19 @@
-import type { EyeId, ShapeId } from "../blob/catalog";
+import type { EyeId, HaircutId, ShapeId } from "../blob/catalog";
 import type { Sound } from "../sound/catalog";
 
-/** sound: the person's sound ID (sound IDs spec §6); the relay always sends it, an old relay didn't. */
-export type Profile = { name: string; color: string; eyes: EyeId; shape: ShapeId; sound?: Sound };
+/**
+ * sound: the person's sound ID (sound IDs spec §6); the relay always sends it, an old relay didn't.
+ * hair/hairColor: likewise optional so a stale relay's profiles still type-check (a missing cut draws no hair).
+ */
+export type Profile = {
+  name: string;
+  color: string;
+  eyes: EyeId;
+  shape: ShapeId;
+  hair?: HaircutId;
+  hairColor?: string;
+  sound?: Sound;
+};
 export type PublicUser = Profile & { id: string };
 export type Me = PublicUser & { code: string };
 export type FriendSummary = PublicUser & {

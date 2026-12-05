@@ -26,6 +26,8 @@ export function profilePatch(before: Profile, after: Profile): Partial<Profile> 
   if (before.color !== after.color) out.color = after.color;
   if (before.eyes !== after.eyes) out.eyes = after.eyes;
   if (before.shape !== after.shape) out.shape = after.shape;
+  if (before.hair !== after.hair) out.hair = after.hair;
+  if (before.hairColor !== after.hairColor) out.hairColor = after.hairColor;
   if (after.sound && !sameSound(before.sound, after.sound)) out.sound = after.sound;
   return out;
 }

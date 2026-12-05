@@ -1,6 +1,6 @@
 // SQLite schema for the relay. openDb owns every table; other modules only query them.
 import { Database } from "bun:sqlite";
-import { defaultSound, soundJson } from "./avatar";
+import { DEFAULT_HAIR, DEFAULT_HAIR_COLOR, defaultSound, soundJson } from "./avatar";
 
 export function openDb(path: string): Database {
   const db = new Database(path, { create: true });
@@ -13,6 +13,8 @@ export function openDb(path: string): Database {
       color TEXT NOT NULL,
       eyes TEXT NOT NULL,
       shape TEXT NOT NULL,
+      hair TEXT NOT NULL DEFAULT '${DEFAULT_HAIR}',
+      hair_color TEXT NOT NULL DEFAULT '${DEFAULT_HAIR_COLOR}',
       sound TEXT,
       code TEXT UNIQUE NOT NULL,
       code_key TEXT UNIQUE NOT NULL,
@@ -76,6 +78,7 @@ export function openDb(path: string): Database {
   `);
   fillMissingSounds(db);
   addPhotoColumn(db);
+  addHairColumns(db);
   return db;
 }
 
@@ -95,4 +98,16 @@ function fillMissingSounds(db: Database): void {
 function addPhotoColumn(db: Database): void {
   const cols = db.query("PRAGMA table_info(messages)").all() as { name: string }[];
   if (!cols.some((c) => c.name === "photo_path")) db.exec("ALTER TABLE messages ADD COLUMN photo_path TEXT");
+}
+
+/**
+ * Haircuts: the two avatar columns added to databases made before hair. NOT NULL DEFAULT
+ * backfills every existing row in the same step — old users keep the bald look.
+ */
+function addHairColumns(db: Database): void {
+  const cols = db.query("PRAGMA table_info(users)").all() as { name: string }[];
+  if (!cols.some((c) => c.name === "hair")) {
+    db.exec(`ALTER TABLE users ADD COLUMN hair TEXT NOT NULL DEFAULT '${DEFAULT_HAIR}'`);
+    db.exec(`ALTER TABLE users ADD COLUMN hair_color TEXT NOT NULL DEFAULT '${DEFAULT_HAIR_COLOR}'`);
+  }
 }

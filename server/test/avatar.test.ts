@@ -1,13 +1,30 @@
 // Profile validation and the avatar catalog.
 import { expect, test } from "bun:test";
 import {
-  COLORS, EYES, MOTIFS, PITCHES, SHAPES, VOICES, checkSound, defaultSound, soundJson, validateProfile, validateProfilePatch,
+  COLORS, DEFAULT_HAIR, DEFAULT_HAIR_COLOR, EYES, HAIRCUTS, HAIR_COLORS, MOTIFS, PITCHES, SHAPES, VOICES,
+  checkSound, defaultSound, soundJson, validateProfile, validateProfilePatch,
 } from "../src/avatar";
 
 test("catalog values", () => {
   expect(COLORS).toEqual(["#ff6b4a", "#ffb547", "#b9dd55", "#3ccf9e", "#4aa8ff", "#7b6cff", "#ff6fa8", "#c9b39a", "#2b2c31"]);
   expect(EYES).toEqual(["dots", "ovals", "tilted", "wide", "sleepy", "happy", "odd", "cyclops"]);
   expect(SHAPES).toEqual(["round", "pebble", "bean", "cloud", "drop", "lump"]);
+  expect(HAIRCUTS).toEqual([
+    "bald", "buzz", "fringe", "bowl", "side", "ponytail", "tuft", "cowlick",
+    "mohawk", "spiky", "afro", "puffs", "bun", "long",
+  ]);
+  expect(HAIR_COLORS).toEqual([
+    "#2b2422", "#5c3a26", "#8f6a45", "#c96a2d", "#d9a441", "#f2e7c9",
+    "#c7c9cf", "#ff85b3", "#8f6bff", "#3f8ae0", "#35c2a0", "#e0554f",
+  ]);
+});
+
+test("hair: at least ten cuts, its own palette, and safe defaults", () => {
+  expect(HAIRCUTS.length).toBeGreaterThanOrEqual(10);
+  expect(DEFAULT_HAIR).toBe("bald");
+  expect(HAIR_COLORS).toContain(DEFAULT_HAIR_COLOR);
+  // Hair colors are their own palette, not the body's.
+  for (const c of HAIR_COLORS) expect(COLORS).not.toContain(c);
 });
 
 test("validateProfile trims and accepts a good profile", () => {
@@ -42,6 +59,22 @@ test("validateProfilePatch accepts any subset and rejects bad values", () => {
   expect(validateProfilePatch({ eyes: "lasers" }).ok).toBe(false);
   expect(validateProfilePatch({ name: "" }).ok).toBe(false);
   expect(validateProfilePatch("x").ok).toBe(false);
+});
+
+test("hair is optional, validated against the catalog, and independent of the body color", () => {
+  expect(validateProfilePatch({ hair: "mohawk" })).toEqual({ ok: true, value: { hair: "mohawk" } });
+  expect(validateProfilePatch({ hairColor: "#ff85b3" })).toEqual({ ok: true, value: { hairColor: "#ff85b3" } });
+  expect(validateProfilePatch({ hair: "mohawk", hairColor: "#ff85b3" })).toEqual({
+    ok: true, value: { hair: "mohawk", hairColor: "#ff85b3" },
+  });
+  // Unknown cuts and colors are rejected — including body colors, which are not hair colors.
+  expect(validateProfilePatch({ hair: "perm" }).ok).toBe(false);
+  expect(validateProfilePatch({ hairColor: "#ff6b4a" }).ok).toBe(false);
+  expect(validateProfilePatch({ hairColor: "brown" }).ok).toBe(false);
+  // A full profile carries hair like any other field.
+  expect(validateProfile({ name: "Mia", color: "#ff6b4a", eyes: "dots", shape: "round", hair: "puffs", hairColor: "#2b2422" })).toEqual({
+    ok: true, value: { name: "Mia", color: "#ff6b4a", eyes: "dots", shape: "round", hair: "puffs", hairColor: "#2b2422" },
+  });
 });
 
 // Sound IDs (spec 2026-12-05-sound-ids-design.md §6).

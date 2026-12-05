@@ -19,8 +19,8 @@ async function boot() {
 }
 
 const profile = { name: "Ada", color: "#ff6b4a", eyes: "dots", shape: "round" };
-/** What the relay sends back for `profile`: the sound derived from Ada's blob. */
-const shown = { ...profile, sound: { v: 1, voice: "marimba", motif: "knock", pitch: "mid" } };
+/** What the relay sends back for `profile`: the hair defaults plus the sound derived from Ada's blob. */
+const shown = { ...profile, hair: "bald", hairColor: "#5c3a26", sound: { v: 1, voice: "marimba", motif: "knock", pitch: "mid" } };
 const H = { "x-ping-secret": SECRET, "content-type": "application/json" };
 const auth = (token: string) => ({ ...H, authorization: `Bearer ${token}` });
 
@@ -194,9 +194,9 @@ test("PATCH /me {sound} changes only the sound and emits profile with it", async
   await ev.opened;
   const r = await fetch(`${http}/me`, { method: "PATCH", headers: auth(a.token), body: JSON.stringify({ sound: bell }) });
   expect(r.status).toBe(200);
-  expect(await r.json()).toEqual({ id: a.id, code: a.code, ...profile, sound: bell });
+  expect(await r.json()).toEqual({ id: a.id, code: a.code, ...shown, sound: bell });
   await Bun.sleep(50);
-  expect(ev.got).toEqual([{ type: "profile", user: { id: a.id, ...profile, sound: bell } }]);
+  expect(ev.got).toEqual([{ type: "profile", user: { id: a.id, ...shown, sound: bell } }]);
   ev.ws.close();
 });
 

@@ -50,9 +50,9 @@ import type { Friend } from "../api/client";
 export const BG = "#f6f5f2";
 const EASE = Easing.bezier(0.22, 1, 0.36, 1);
 /** Before you've made your blob: a small grey one with dot eyes. */
-const PLACEHOLDER: Avatar = { color: "#c9c8c3", eyes: "dots", shape: "round" };
+const PLACEHOLDER: Avatar = { color: "#c9c8c3", eyes: "dots", shape: "round", hair: "bald", hairColor: "#5c3a26" };
 /** What the grey blob turns into when you start making yours (prototype). */
-const FIRST_BLOB: Avatar = { color: "#ff6b4a", eyes: "dots", shape: "pebble" };
+const FIRST_BLOB: Avatar = { color: "#ff6b4a", eyes: "dots", shape: "pebble", hair: "tuft", hairColor: "#5c3a26" };
 /** The "your code is …" pill after onboarding: shown once the blob has flown to its corner. */
 const CODE_PILL_DELAY_MS = 500;
 const CODE_PILL_MS = 2400;

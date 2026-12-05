@@ -1,7 +1,19 @@
-// Avatar catalog (colors, eyes, shapes) and profile validation.
+// Avatar catalog (colors, eyes, shapes, hair) and profile validation.
 export const COLORS = ["#ff6b4a", "#ffb547", "#b9dd55", "#3ccf9e", "#4aa8ff", "#7b6cff", "#ff6fa8", "#c9b39a", "#2b2c31"] as const;
 export const EYES = ["dots", "ovals", "tilted", "wide", "sleepy", "happy", "odd", "cyclops"] as const;
 export const SHAPES = ["round", "pebble", "bean", "cloud", "drop", "lump"] as const;
+export const HAIRCUTS = [
+  "bald", "buzz", "fringe", "bowl", "side", "ponytail", "tuft", "cowlick",
+  "mohawk", "spiky", "afro", "puffs", "bun", "long",
+] as const;
+/** Hair's own palette — independent of the blob's body color. */
+export const HAIR_COLORS = [
+  "#2b2422", "#5c3a26", "#8f6a45", "#c96a2d", "#d9a441", "#f2e7c9",
+  "#c7c9cf", "#ff85b3", "#8f6bff", "#3f8ae0", "#35c2a0", "#e0554f",
+] as const;
+/** What a profile without hair gets: the pre-haircut look, and a plain brown if they later pick a cut. */
+export const DEFAULT_HAIR = "bald";
+export const DEFAULT_HAIR_COLOR = "#5c3a26";
 
 // Sound IDs (spec 2026-12-05-sound-ids-design.md §6): a recipe the phone synthesizes.
 export const VOICES = ["marimba", "pluck", "bell", "whistle", "hum", "wood"] as const;
@@ -9,8 +21,16 @@ export const MOTIFS = ["up", "down", "updown", "downup", "knock", "triple", "cli
 export const PITCHES = ["low", "mid", "high"] as const;
 export type Sound = { v: 1; voice: string; motif: string; pitch: string };
 
-/** Avatar fields; `sound` is optional on input (a default is derived from the blob). */
-export type Profile = { name: string; color: string; eyes: string; shape: string; sound?: Sound };
+/** Avatar fields; `sound` and hair are optional on input (defaults are derived). */
+export type Profile = {
+  name: string;
+  color: string;
+  eyes: string;
+  shape: string;
+  hair?: string;
+  hairColor?: string;
+  sound?: Sound;
+};
 type Result<T> = { ok: true; value: T } | { ok: false; error: string };
 
 const MAX_NAME = 16;
@@ -25,8 +45,17 @@ function checkName(v: unknown): Result<string> {
   return { ok: true, value: name };
 }
 
-function checkOne(field: "color" | "eyes" | "shape", v: unknown): Result<string> {
-  const allowed: readonly string[] = field === "color" ? COLORS : field === "eyes" ? EYES : SHAPES;
+function checkOne(field: "color" | "eyes" | "shape" | "hair" | "hairColor", v: unknown): Result<string> {
+  const allowed: readonly string[] =
+    field === "color"
+      ? COLORS
+      : field === "eyes"
+        ? EYES
+        : field === "shape"
+          ? SHAPES
+          : field === "hair"
+            ? HAIRCUTS
+            : HAIR_COLORS;
   if (typeof v !== "string" || !allowed.includes(v)) return { ok: false, error: `unknown ${field}` };
   return { ok: true, value: v };
 }
@@ -91,7 +120,7 @@ export function validateProfilePatch(input: unknown): Result<Partial<Profile>> {
     if (!r.ok) return r;
     out.name = r.value;
   }
-  for (const f of ["color", "eyes", "shape"] as const) {
+  for (const f of ["color", "eyes", "shape", "hair", "hairColor"] as const) {
     if (!(f in src)) continue;
     const r = checkOne(f, src[f]);
     if (!r.ok) return r;

@@ -3,15 +3,16 @@
 // identical rows, either shell can read the other's database.
 import { bytesToBase64Url } from "../../../src/base64";
 import { codeKey, generateCode } from "../../../src/codes";
-import { checkSound, defaultSound, soundJson, type Profile, type Sound } from "../../../src/avatar";
+import { DEFAULT_HAIR, DEFAULT_HAIR_COLOR, checkSound, defaultSound, soundJson, type Profile, type Sound } from "../../../src/avatar";
 import { sha256Hex } from "../../../src/hash";
 import { AlreadyFriendsError, type FriendSummary, type PublicUser, type User, type UserStore } from "../../../src/users";
 
 type UserRow = {
-  id: string; name: string; color: string; eyes: string; shape: string; sound: string | null; code: string; created_at: number;
+  id: string; name: string; color: string; eyes: string; shape: string;
+  hair: string; hair_color: string; sound: string | null; code: string; created_at: number;
 };
 
-const COLUMNS = "id, name, color, eyes, shape, sound, code, created_at";
+const COLUMNS = "id, name, color, eyes, shape, hair, hair_color, sound, code, created_at";
 const CODE_ATTEMPTS = 8;
 
 /** A stored sound; NULL or anything unusable reads as the blob's default. */
@@ -22,7 +23,8 @@ function readSound(r: { color: string; eyes: string; shape: string; sound: strin
 
 function toUser(r: UserRow): User {
   return {
-    id: r.id, name: r.name, color: r.color, eyes: r.eyes, shape: r.shape, sound: readSound(r), code: r.code, createdAt: r.created_at,
+    id: r.id, name: r.name, color: r.color, eyes: r.eyes, shape: r.shape,
+    hair: r.hair, hairColor: r.hair_color, sound: readSound(r), code: r.code, createdAt: r.created_at,
   };
 }
 
@@ -45,20 +47,22 @@ export class D1UserStore implements UserStore {
     const token = bytesToBase64Url(crypto.getRandomValues(new Uint8Array(32)));
     const createdAt = this.now();
     const sound = p.sound ?? defaultSound(p.color, p.eyes, p.shape);
+    const hair = p.hair ?? DEFAULT_HAIR;
+    const hairColor = p.hairColor ?? DEFAULT_HAIR_COLOR;
     for (let i = 0; i < CODE_ATTEMPTS; i++) {
       const code = this.genCode();
       try {
         await this.db
           .prepare(
-            "INSERT INTO users (id, name, color, eyes, shape, sound, code, code_key, token_hash, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO users (id, name, color, eyes, shape, hair, hair_color, sound, code, code_key, token_hash, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
           )
-          .bind(id, p.name, p.color, p.eyes, p.shape, soundJson(sound), code, codeKey(code), await this.tokenHash(token), createdAt)
+          .bind(id, p.name, p.color, p.eyes, p.shape, hair, hairColor, soundJson(sound), code, codeKey(code), await this.tokenHash(token), createdAt)
           .run();
       } catch (e) {
         if (String(e).includes("UNIQUE") && String(e).includes("code")) continue;
         throw e;
       }
-      return { user: { id, name: p.name, color: p.color, eyes: p.eyes, shape: p.shape, sound, code, createdAt }, token };
+      return { user: { id, name: p.name, color: p.color, eyes: p.eyes, shape: p.shape, hair, hairColor, sound, code, createdAt }, token };
     }
     throw new Error("could not generate a unique friend code");
   }
@@ -88,11 +92,13 @@ export class D1UserStore implements UserStore {
       color: patch.color ?? cur.color,
       eyes: patch.eyes ?? cur.eyes,
       shape: patch.shape ?? cur.shape,
+      hair: patch.hair ?? cur.hair,
+      hairColor: patch.hairColor ?? cur.hairColor,
       sound: patch.sound ?? cur.sound,
     };
     await this.db
-      .prepare("UPDATE users SET name = ?, color = ?, eyes = ?, shape = ?, sound = ? WHERE id = ?")
-      .bind(next.name, next.color, next.eyes, next.shape, soundJson(next.sound), id)
+      .prepare("UPDATE users SET name = ?, color = ?, eyes = ?, shape = ?, hair = ?, hair_color = ?, sound = ? WHERE id = ?")
+      .bind(next.name, next.color, next.eyes, next.shape, next.hair, next.hairColor, soundJson(next.sound), id)
       .run();
     return { ...cur, ...next };
   }
@@ -121,7 +127,7 @@ export class D1UserStore implements UserStore {
   async friendsOf(id: string): Promise<FriendSummary[]> {
     const rows = await this.db
       .prepare(
-        `SELECT u.id, u.name, u.color, u.eyes, u.shape, u.sound,
+        `SELECT u.id, u.name, u.color, u.eyes, u.shape, u.hair, u.hair_color, u.sound,
            (SELECT MAX(m.started_at) FROM messages m
               WHERE (m.from_id = u.id AND m.to_id = f.a) OR (m.from_id = f.a AND m.to_id = u.id)) AS last_at,
            (SELECT COUNT(*) FROM messages m
@@ -132,14 +138,19 @@ export class D1UserStore implements UserStore {
       )
       .bind(id)
       .all<{
-        id: string; name: string; color: string; eyes: string; shape: string; sound: string | null; last_at: number | null; unheard: number;
+        id: string; name: string; color: string; eyes: string; shape: string;
+        hair: string; hair_color: string; sound: string | null; last_at: number | null; unheard: number;
       }>();
     return rows.results.map((r) => ({
-      id: r.id, name: r.name, color: r.color, eyes: r.eyes, shape: r.shape, sound: readSound(r), lastMessageAt: r.last_at, unheard: r.unheard,
+      id: r.id, name: r.name, color: r.color, eyes: r.eyes, shape: r.shape,
+      hair: r.hair, hairColor: r.hair_color, sound: readSound(r), lastMessageAt: r.last_at, unheard: r.unheard,
     }));
   }
 
   toPublic(u: User): PublicUser {
-    return { id: u.id, name: u.name, color: u.color, eyes: u.eyes, shape: u.shape, sound: u.sound };
+    return {
+      id: u.id, name: u.name, color: u.color, eyes: u.eyes, shape: u.shape,
+      hair: u.hair, hairColor: u.hairColor, sound: u.sound,
+    };
   }
 }

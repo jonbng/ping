@@ -22,10 +22,11 @@ test("cleanCode trims, rejects blank", () => {
 });
 
 test("profilePatch keeps only changed fields", () => {
-  const a = { name: "jo", color: "#ff6b4a", eyes: "dots", shape: "pebble" } as const;
+  const a = { name: "jo", color: "#ff6b4a", eyes: "dots", shape: "pebble", hair: "buzz", hairColor: "#5c3a26" } as const;
   expect(profilePatch(a, { ...a })).toEqual({});
   expect(profilePatch(a, { ...a, color: "#4aa8ff", shape: "bean" })).toEqual({ color: "#4aa8ff", shape: "bean" });
   expect(profilePatch(a, { ...a, name: "jon" })).toEqual({ name: "jon" });
+  expect(profilePatch(a, { ...a, hair: "mohawk", hairColor: "#ff85b3" })).toEqual({ hair: "mohawk", hairColor: "#ff85b3" });
 });
 
 test("errorCopy maps relay codes and network failures", () => {
