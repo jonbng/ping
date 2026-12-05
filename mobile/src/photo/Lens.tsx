@@ -1,11 +1,23 @@
 // Your blob as the camera (photos design §2.1–2.2). The live camera sits over your blob, cut to its shape:
 // a Skia layer paints the background everywhere outside the shape (the space is one flat color, so painting
-// over is a mask), with a thin ring in your color. Press = squeeze; release = a blink and a shot.
-import { Canvas, FillType, Group, Path, Skia, type SkPath } from "@shopify/react-native-skia";
+// over is a mask), with a thin ring in your color. Press = squeeze; release = a flash and a shot.
+//
+// The camera view itself never moves, fades or scales: on Android its surface ignores opacity and transforms,
+// so animating it shows the preview poking out past the shape. Everything that animates is drawn over it: a
+// copy of your blob that fades away once the camera is live, and the mask, which squeezes.
+import { Canvas, FillType, Group, Path, Skia, vec, type SkPath } from "@shopify/react-native-skia";
 import { CameraView, Camera, type CameraType } from "expo-camera";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Pressable, StyleSheet, Text, Vibration } from "react-native";
-import Animated, { useAnimatedStyle, useSharedValue, withSequence, withSpring, withTiming } from "react-native-reanimated";
+import { Pressable, StyleSheet, Text, Vibration, View } from "react-native";
+import Animated, {
+  useAnimatedStyle,
+  useDerivedValue,
+  useSharedValue,
+  withSequence,
+  withSpring,
+  withTiming,
+} from "react-native-reanimated";
+import { Blob } from "../blob/Blob";
 import { SHAPES, type Avatar } from "../blob/catalog";
 import { shapePath } from "../blob/geometry";
 import type { Spot } from "../space/layout";
@@ -14,18 +26,19 @@ import { BG, EASE, MUTED } from "../space/ui";
 import { oneAtATime } from "./perms";
 import type { Source } from "./state";
 
-/** Wait for your blob's flight to the middle before the camera opens in it. */
-const OPEN_AFTER_MS = 420;
-const FADE = { duration: 380, easing: EASE };
-const PRESS_IN = { duration: 120, easing: EASE };
-/** The squeeze: the lens shrinks by this much while pressed. */
-const SQUEEZE = 0.07;
+/** Your blob's flight to the middle (FriendBlob's MOVE) plus a beat: the lens opens where it landed. */
+const OPEN_AFTER_MS = 640;
+const FADE = { duration: 420, easing: EASE };
+const PRESS_IN = { duration: 110, easing: EASE };
+const PRESS_OUT = { damping: 10, stiffness: 280 };
+/** The squeeze: the shape shrinks by this much while pressed. */
+const SQUEEZE = 0.08;
 const RING = 3;
 
-/** Outside the blob, in its 100 × 100 design box (with margin), as one even-odd path. */
+/** Everything around the blob (a margin wide enough to stay covered while squeezed), as one even-odd path. */
 function maskPath(shape: Avatar["shape"]): SkPath {
   return Skia.PathBuilder.Make()
-    .addRect(Skia.XYWHRect(-4, -4, 108, 108))
+    .addRect(Skia.XYWHRect(-60, -60, 220, 220))
     .addPath(Skia.Path.MakeFromSVGString(shapePath(SHAPES[shape]))!)
     .setFillType(FillType.EvenOdd) // the rect minus the blob
     .detach();
@@ -46,7 +59,12 @@ export function Lens({ avatar, spot, open, onShot }: Props) {
   const cam = useRef<CameraView>(null);
   const busy = useRef(false);
 
-  // Open: ask for the camera (once), then mount it after the flight. Close: unmount at once.
+  const ready = useSharedValue(0);
+  const press = useSharedValue(0);
+  const flash = useSharedValue(0);
+
+  // Open: ask for the camera (once), then open it once your blob has landed. Close: gone at once (your blob
+  // underneath flies back to its corner).
   useEffect(() => {
     if (!open) return;
     let gone = false;
@@ -64,31 +82,27 @@ export function Lens({ avatar, spot, open, onShot }: Props) {
       gone = true;
       clearTimeout(t);
       setLive(false);
+      ready.set(0);
+      press.set(0);
     };
-  }, [open]);
-
-  const ready = useSharedValue(0);
-  const press = useSharedValue(0);
-  const flash = useSharedValue(0);
-  useEffect(() => {
-    if (!live || !allowed) ready.set(withTiming(0, { duration: 160 }));
-  }, [live, allowed, ready]);
+  }, [open, ready, press]);
 
   const mask = useMemo(() => maskPath(avatar.shape), [avatar.shape]);
   const ring = useMemo(() => Skia.Path.MakeFromSVGString(shapePath(SHAPES[avatar.shape]))!, [avatar.shape]);
+  const squeeze = useDerivedValue(() => [{ scale: 1 - SQUEEZE * press.value }]);
 
-  const style = useAnimatedStyle(() => ({ opacity: ready.value, transform: [{ scale: 1 - SQUEEZE * press.value }] }));
+  const coverStyle = useAnimatedStyle(() => ({ opacity: 1 - ready.value, transform: [{ scale: 1 - SQUEEZE * press.value }] }));
   const flashStyle = useAnimatedStyle(() => ({ opacity: flash.value }));
   const hint = useSharedValue(0);
   useEffect(() => {
-    hint.set(withTiming(open ? 1 : 0, FADE));
-  }, [open, hint]);
+    hint.set(withTiming(live ? 1 : 0, FADE));
+  }, [live, hint]);
   const hintStyle = useAnimatedStyle(() => ({ opacity: hint.value }));
 
   const shoot = async () => {
-    if (busy.current || !cam.current || ready.get() < 0.5) return;
+    if (busy.current || !cam.current || ready.get() < 0.9) return;
     busy.current = true;
-    flash.set(withSequence(withTiming(1, { duration: 50 }), withTiming(0, { duration: 340, easing: EASE })));
+    flash.set(withSequence(withTiming(0.95, { duration: 40 }), withTiming(0, { duration: 360, easing: EASE })));
     Vibration.vibrate(14);
     try {
       const pic = await cam.current.takePictureAsync({ quality: 0.85, shutterSound: false });
@@ -101,7 +115,7 @@ export function Lens({ avatar, spot, open, onShot }: Props) {
     }
   };
 
-  if (!spot) return null;
+  if (!spot || !live) return null;
   const size = spot.size;
   const left = spot.x - size / 2;
   const top = spot.y - size / 2;
@@ -109,9 +123,9 @@ export function Lens({ avatar, spot, open, onShot }: Props) {
 
   return (
     <>
-      <Animated.View
-        pointerEvents={open && allowed ? "auto" : "none"}
-        style={[styles.lens, { left, top, width: size, height: size }, style]}
+      <View
+        pointerEvents={allowed ? "auto" : "none"}
+        style={[styles.lens, { left, top, width: size, height: size }]}
         accessible
         accessibilityRole="button"
         accessibilityLabel="take a photo"
@@ -121,14 +135,14 @@ export function Lens({ avatar, spot, open, onShot }: Props) {
           press.set(withTiming(1, PRESS_IN));
         }}
         onResponderRelease={() => {
-          press.set(withSpring(0, { damping: 9, stiffness: 260 }));
+          press.set(withSpring(0, PRESS_OUT));
           void shoot();
         }}
         onResponderTerminate={() => {
           press.set(withTiming(0, PRESS_IN));
         }}
       >
-        {live && allowed ? (
+        {allowed ? (
           <CameraView
             ref={cam}
             style={StyleSheet.absoluteFill}
@@ -146,18 +160,21 @@ export function Lens({ avatar, spot, open, onShot }: Props) {
         <Animated.View pointerEvents="none" style={[StyleSheet.absoluteFill, styles.flash, flashStyle]} />
         <Canvas style={StyleSheet.absoluteFill} pointerEvents="none">
           <Group transform={[{ scale: k }]}>
-            <Path path={mask} color={BG} />
-            <Path path={ring} style="stroke" strokeWidth={RING / k} color={avatar.color} />
+            <Group origin={vec(50, 50)} transform={squeeze}>
+              <Path path={mask} color={BG} />
+              <Path path={ring} style="stroke" strokeWidth={RING / k} color={avatar.color} />
+            </Group>
           </Group>
         </Canvas>
-      </Animated.View>
-      <Animated.View
-        pointerEvents={open ? "box-none" : "none"}
-        style={[styles.hintRow, { top: top + size + 6, left: spot.x - 120 }, hintStyle]}
-      >
+        {/* Your blob, until the camera is live: its eyes "open into" the lens. */}
+        <Animated.View pointerEvents="none" style={[StyleSheet.absoluteFill, coverStyle]}>
+          <Blob avatar={avatar} size={size} />
+        </Animated.View>
+      </View>
+      <Animated.View pointerEvents="box-none" style={[styles.hintRow, { top: top + size + 6, left: spot.x - 120 }, hintStyle]}>
         <Text style={styles.hint}>{allowed === false ? "pick a photo below" : "squeeze to snap"}</Text>
         {allowed ? (
-          <Pressable hitSlop={10} onPress={() => setFacing((f) => (f === "back" ? "front" : "back"))} accessibilityRole="button">
+          <Pressable hitSlop={12} onPress={() => setFacing((f) => (f === "back" ? "front" : "back"))} accessibilityRole="button">
             <Text style={[styles.hint, styles.flip]}>flip</Text>
           </Pressable>
         ) : null}

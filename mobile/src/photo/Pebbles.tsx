@@ -1,7 +1,6 @@
 // Photos as pebbles (photos design §2.2–2.7). Under the lens: the fresh shot and your 9 latest photos, drifting.
 // Drag one and the lens settles back into your corner (mode → field) while the pebble follows your finger.
-// Resting it on a friend for a moment talks to them, like holding their blob; letting go sends it (with what
-// you said, or on its own if you dropped it straight on them). Let go anywhere else and it floats back.
+// Let go on a friend and they gulp it: the photo is sent. Let go anywhere else and it floats back.
 import * as Media from "expo-media-library/legacy";
 import { Image } from "expo-image";
 import { useEffect, useRef, useState } from "react";
@@ -16,10 +15,8 @@ import Animated, {
   withSpring,
   withTiming,
 } from "react-native-reanimated";
-import * as Walkie from "../../modules/expo-walkie-service/src";
 import { ME, type Layout, type Spot } from "../space/layout";
 import { useStore } from "../state/store";
-import { HOLD_MS, startPhotoTalk } from "../talk/useTalk";
 import { squeezeFor } from "../talk/values";
 import { oneAtATime } from "./perms";
 import { sendPhoto } from "./send";
@@ -31,8 +28,6 @@ const FADE = { duration: 320, easing: EASE };
 const GULP = { duration: 260, easing: Easing.in(Easing.cubic) };
 /** A finger that moves this far has picked the pebble up. */
 const PICK_PX = 6;
-/** Rest on a friend this long and you're talking to them (a little longer than holding their blob). */
-const DWELL_MS = HOLD_MS + 170;
 const GALLERY = 9;
 
 /** Design-space homes (320 × 660): the shot just under the lens, the gallery in two loose rows. */
@@ -96,9 +91,6 @@ export function Pebbles({ open, place, spots }: Props) {
   const carry = useRef<{
     src: Source;
     hover: string | null;
-    timer: ReturnType<typeof setTimeout> | null;
-    prepared: boolean;
-    talk: { to: string; stop(): Promise<string | null> } | null;
   } | null>(null);
 
   const friendAt = (x: number, y: number): string | null => {
@@ -118,16 +110,12 @@ export function Pebbles({ open, place, spots }: Props) {
   const leaveHover = () => {
     const c = carry.current;
     if (!c?.hover) return;
-    if (c.timer) clearTimeout(c.timer);
-    c.timer = null;
-    if (!c.talk) squeezeFor(c.hover).set(withTiming(0, FADE));
-    if (c.prepared && !c.talk) Walkie.cancelPrepare().catch(() => {});
-    c.prepared = false;
+    squeezeFor(c.hover).set(withTiming(0, FADE));
     c.hover = null;
   };
 
   const onStart = (src: Source) => {
-    carry.current = { src, hover: null, timer: null, prepared: false, talk: null };
+    carry.current = { src, hover: null };
     setCarried(src.id);
     // The lens settles back into your corner; the field comes back to give it to someone.
     useStore.setState({ mode: "field", focusedId: null });
@@ -135,7 +123,7 @@ export function Pebbles({ open, place, spots }: Props) {
 
   const onMove = (x: number, y: number) => {
     const c = carry.current;
-    if (!c || c.talk) return; // talking: the photo is theirs, wherever the finger goes
+    if (!c) return;
     const hit = friendAt(x, y);
     if (hit === c.hover) return;
     leaveHover();
@@ -143,14 +131,6 @@ export function Pebbles({ open, place, spots }: Props) {
     c.hover = hit;
     squeezeFor(hit).set(withTiming(0.7, FADE));
     Vibration.vibrate(8);
-    c.prepared = true;
-    Walkie.prepareTransmitting().catch(() => {});
-    c.timer = setTimeout(() => {
-      c.timer = null;
-      if (carry.current !== c || c.hover !== hit) return;
-      const talk = startPhotoTalk(hit);
-      if (talk) c.talk = { to: hit, stop: talk.stop };
-    }, DWELL_MS);
   };
 
   const onEnd = (): Drop => {
@@ -158,22 +138,17 @@ export function Pebbles({ open, place, spots }: Props) {
     carry.current = null;
     setCarried(null);
     if (!c) return { kind: "home" };
-    const to = c.talk?.to ?? c.hover;
-    if (c.timer) clearTimeout(c.timer);
-    if (!c.talk && c.prepared && !to) Walkie.cancelPrepare().catch(() => {});
+    const to = c.hover;
     if (!to) {
       useStore.setState({ mode: "lens", focusedId: null });
       return { kind: "home" };
     }
-    // Dropped straight on them: the mic was only warmed.
-    if (!c.talk && c.prepared) Walkie.cancelPrepare().catch(() => {});
     // They gulp it.
     const sq = squeezeFor(to);
     sq.set(withSequence(withTiming(1, { duration: 140 }), withDelay(60, withSpring(0, { damping: 7, stiffness: 220 }))));
     Vibration.vibrate(18);
     const src = c.src;
-    const talk = c.talk;
-    void (talk ? talk.stop() : Promise.resolve(null)).then((msgId) => sendPhoto(src, to, msgId));
+    void sendPhoto(src, to);
     if (src.id === usePhoto.getState().shot?.id) setTimeout(() => usePhoto.getState().setShot(null), GULP.duration + 40);
     const s = spotsNow.current[to];
     return s ? { kind: "gulp", x: s.x, y: s.y } : { kind: "home" };
