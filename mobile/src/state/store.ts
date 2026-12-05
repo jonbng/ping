@@ -75,7 +75,28 @@ export const useStore = create<StoreState>((set, get) => ({
       }
       case "message": {
         const other = e.from === meId ? e.to : e.from;
-        if (e.phase === "ended") {
+        if (e.phase === "started") {
+          // Incoming while their thread is on screen (or loaded): a live "…" bubble that `ended` /
+          // `discarded` reconcile by msgId. Mine come from useTalk after the talk cue, not from here.
+          if (e.to !== meId) return;
+          const thread = s.threads[other];
+          const focused = s.mode === "focus" && s.focusedId === other;
+          if ((!thread && !focused) || thread?.some((r) => r.id === e.msgId)) return;
+          const row: MessageRow = {
+            id: e.msgId,
+            from: e.from,
+            to: e.to,
+            startedAt: e.at,
+            endedAt: null,
+            durationMs: null,
+            truncated: false,
+            transcript: null,
+            transcriptStatus: "pending",
+            heard: false,
+            levels: "",
+          };
+          set({ threads: { ...s.threads, [other]: [row, ...(thread ?? [])] } });
+        } else if (e.phase === "ended") {
           const thread = s.threads[other];
           let threads = s.threads;
           if (thread) {

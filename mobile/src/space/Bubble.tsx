@@ -1,0 +1,100 @@
+// One message in the thread (spec §5.1, prototype `.pill`): a quiet rounded pill, theirs tinted with
+// their color, mine neutral; the transcript (or "…" / "no transcript") and a small grey duration.
+// Tap replays it; while it plays a faint fill sweeps left to right over the message's duration.
+import { memo, useEffect, useState } from "react";
+import { Pressable, StyleSheet, Text } from "react-native";
+import Animated, {
+  cancelAnimation,
+  Easing,
+  useAnimatedStyle,
+  useSharedValue,
+  withTiming,
+} from "react-native-reanimated";
+import type { MessageRow } from "../api/client";
+import { useReplaying } from "../talk/replay";
+import { canReplay, durationLabel, isLive, transcriptLabel } from "./threadData";
+
+export const MINE_BG = "#eae9e5";
+const EASE = Easing.bezier(0.22, 1, 0.36, 1);
+const ENTER = { duration: 400, easing: EASE };
+const FILL_OUT = { duration: 300, easing: EASE };
+
+type Props = {
+  row: MessageRow;
+  meId: string | null;
+  /** Their bubble's tint: lighten(friend color, 0.82). */
+  tint: string;
+  onPress: (row: MessageRow) => void;
+};
+
+/** Re-renders once a second while the message is live (its running duration). */
+function useNow(live: boolean): number {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (!live) return;
+    const t = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(t);
+  }, [live]);
+  return now;
+}
+
+function BubbleView({ row, meId, tint, onPress }: Props) {
+  const mine = row.from === meId;
+  const live = isLive(row);
+  const now = useNow(live);
+  const state = useReplaying(row.id);
+
+  const enter = useSharedValue(0);
+  useEffect(() => {
+    enter.value = withTiming(1, ENTER);
+  }, [enter]);
+  const enterStyle = useAnimatedStyle(() => ({
+    opacity: enter.value,
+    transform: [{ translateY: (1 - enter.value) * 10 }],
+  }));
+
+  const fill = useSharedValue(0);
+  const fillOn = useSharedValue(0);
+  const playing = state === "playing";
+  useEffect(() => {
+    if (playing) {
+      cancelAnimation(fill);
+      fill.value = 0;
+      fillOn.value = 1;
+      fill.value = withTiming(1, { duration: Math.max(1, row.durationMs ?? 0), easing: Easing.linear });
+    } else {
+      fillOn.value = withTiming(0, FILL_OUT, (done) => {
+        if (done) fill.value = 0;
+      });
+    }
+  }, [playing, row.durationMs, fill, fillOn]);
+  const fillStyle = useAnimatedStyle(() => ({ width: `${fill.value * 100}%`, opacity: fillOn.value }));
+
+  return (
+    <Animated.View style={[styles.wrap, mine ? styles.mineWrap : styles.theirWrap, enterStyle]}>
+      <Pressable
+        onPress={() => onPress(row)}
+        disabled={!canReplay(row)}
+        accessibilityRole="button"
+        accessibilityHint={canReplay(row) ? "replays the message" : undefined}
+        style={[styles.pill, { backgroundColor: mine ? MINE_BG : tint }]}
+      >
+        <Animated.View pointerEvents="none" style={[styles.fill, fillStyle]} />
+        <Text style={styles.text}>{transcriptLabel(row)}</Text>
+        <Text style={styles.dur}>{durationLabel(row, meId, now)}</Text>
+      </Pressable>
+    </Animated.View>
+  );
+}
+
+export const Bubble = memo(BubbleView);
+
+const styles = StyleSheet.create({
+  wrap: { maxWidth: "80%" },
+  mineWrap: { alignSelf: "flex-end" },
+  theirWrap: { alignSelf: "flex-start" },
+  pill: { paddingVertical: 9, paddingHorizontal: 14, borderRadius: 20, overflow: "hidden" },
+  fill: { position: "absolute", left: 0, top: 0, bottom: 0, backgroundColor: "rgba(0,0,0,0.06)" },
+  text: { fontSize: 14, lineHeight: 19, color: "#1d1e22" },
+  dur: { fontSize: 11, color: "#9a9b9f", marginTop: 1 },
+});
