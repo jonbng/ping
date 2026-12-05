@@ -4,10 +4,11 @@ import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openDb } from "../src/db";
-import { BunMessageLog, type MessageLog } from "../src/history";
+import type { MessageLog } from "../src/history";
+import { BunMessageLog } from "../src/history.bun";
 import type { StoredMessage } from "../src/messageStore";
 import { encodeFrame } from "../src/protocol";
-import { BunUserStore } from "../src/users";
+import { BunUserStore } from "../src/users.bun";
 
 let dir: string;
 beforeEach(() => {

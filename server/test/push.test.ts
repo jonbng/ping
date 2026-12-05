@@ -2,7 +2,8 @@ import { beforeAll, describe, expect, test } from "bun:test";
 import { exportPKCS8, generateKeyPair } from "jose";
 import { FcmSender, parseServiceAccount } from "../src/push/fcm";
 import { PushRouter } from "../src/push/router";
-import { BunRegistry, type Registry } from "../src/registry";
+import type { Registry } from "../src/registry";
+import { BunRegistry } from "../src/registry.bun";
 import type { StoredMessage } from "../src/messageStore";
 import type { ServerControl } from "../src/protocol";
 

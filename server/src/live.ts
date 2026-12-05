@@ -1,15 +1,11 @@
 // Live talk (spec §5.3, §5.4, §6.3): latches, live stretches, and their transcript-only history.
 //
 // - LiveState: who is latched to whom (one latch per person), and which pairs have an open stretch. A stretch
-//   opens on the first latch in a pair and closes graceMs after the last latch in it is released.
-// - LiveLog: SQLite rows for stretches and their utterances. An utterance's audio is a temp WAV that is deleted
-//   once it's transcribed; only the text is kept.
-import type { Database } from "bun:sqlite";
-import { mkdirSync, rmSync } from "node:fs";
-import { join, resolve } from "node:path";
-import { pcm16ToWav } from "./audio";
-import { MSG_ID_RE } from "./protocol";
-
+//   opens on the first latch in a pair and closes graceMs after the last latch in it is released. Pure,
+//   injectable timers — identical in both shells.
+// - LiveLog: the interface both shells share. The Bun relay's sqlite + temp WAV files implementation is
+//   BunLiveLog in liveLog.bun.ts; the Workers relay's is D1LiveLog (D1 rows + R2 temp objects). This file
+//   is runtime-neutral.
 type Timer = unknown;
 
 export type StretchStatus = "open" | "pending" | "done";
@@ -35,8 +31,6 @@ export type Stretch = {
   utterances: Utterance[];
 };
 
-const pairKey = (x: string, y: string) => (x < y ? `${x}|${y}` : `${y}|${x}`);
-
 export interface LiveStateOptions {
   /** A stretch stays open this long after its last latch is released (spec §5.4). Default 5000. */
   graceMs?: number;
@@ -55,6 +49,8 @@ interface OpenStretch {
   lastReleaseAt: number;
   closeTimer?: Timer;
 }
+
+const pairKey = (x: string, y: string) => (x < y ? `${x}|${y}` : `${y}|${x}`);
 
 export class LiveState {
   private readonly latches = new Map<string, string>(); // by → with
@@ -141,12 +137,7 @@ export class LiveState {
   }
 }
 
-type StretchRaw = { id: string; a: string; b: string; started_at: number; ended_at: number | null; summary: string | null; status: StretchStatus };
-type UttRaw = { id: string; stretch_id: string; speaker: string; started_at: number; ended_at: number; text: string | null; status: UtteranceStatus };
-
-const toUtt = (r: UttRaw): Utterance => ({ id: r.id, speaker: r.speaker, startedAt: r.started_at, endedAt: r.ended_at, text: r.text, status: r.status });
-
-/** Stretches and utterances, shared by both relay shells. `open` returns its id synchronously — the
+/** Stretches and utterances, shared by both shells. `open` returns its id synchronously — the
  * implementations may queue the insert (the Bun one writes it immediately) because LiveState.onOpened
  * needs the id on the spot. Everything else is Promise-returning (D1 shares these signatures). */
 export interface LiveLog {
@@ -154,6 +145,7 @@ export interface LiveLog {
   close(id: string, endedAt: number): Promise<void>;
   addUtterance(u: { id: string; stretchId: string; speaker: string; startedAt: number; endedAt: number; pcm: Uint8Array }): Promise<void>;
   utteranceParties(id: string): Promise<{ speaker: string; other: string } | undefined>;
+  /** The Bun shell: a file path. The Workers shell: an R2 key. */
   utterancePath(id: string): Promise<string | undefined>;
   setUtterance(id: string, status: Exclude<UtteranceStatus, "pending">, text?: string): Promise<string | undefined>;
   pendingUtterances(): Promise<string[]>;
@@ -163,124 +155,6 @@ export interface LiveLog {
   finish(id: string, summary: string | null): Promise<void>;
   get(id: string): Promise<Stretch | undefined>;
   page(me: string, friend: string, before?: number, limit?: number): Promise<Stretch[]>;
-}
-
-export class BunLiveLog implements LiveLog {
-  private readonly dir: string;
-
-  constructor(private readonly db: Database, audioDir: string) {
-    this.dir = resolve(audioDir, "live");
-  }
-
-  open(a: string, b: string, startedAt: number): string {
-    const id = crypto.randomUUID();
-    this.db.query("INSERT INTO live_stretches (id, a, b, started_at, status) VALUES (?, ?, ?, ?, 'open')").run(id, a, b, startedAt);
-    return id;
-  }
-
-  async close(id: string, endedAt: number): Promise<void> {
-    this.db.query("UPDATE live_stretches SET ended_at = ?, status = 'pending' WHERE id = ? AND status = 'open'").run(endedAt, id);
-  }
-
-  /** Writes the utterance's audio to a temp WAV and records it as pending. */
-  async addUtterance(u: { id: string; stretchId: string; speaker: string; startedAt: number; endedAt: number; pcm: Uint8Array }): Promise<void> {
-    if (!MSG_ID_RE.test(u.id)) throw new Error("invalid utterance id");
-    mkdirSync(this.dir, { recursive: true });
-    const path = join(this.dir, `${u.id}.wav`);
-    await Bun.write(path, pcm16ToWav(u.pcm));
-    this.db
-      .query("INSERT OR IGNORE INTO live_utterances (id, stretch_id, speaker, started_at, ended_at, audio_path, status) VALUES (?, ?, ?, ?, ?, ?, 'pending')")
-      .run(u.id, u.stretchId, u.speaker, u.startedAt, u.endedAt, path);
-  }
-
-  /** Who said it and who they were talking to. */
-  async utteranceParties(id: string): Promise<{ speaker: string; other: string } | undefined> {
-    const r = this.db
-      .query("SELECT u.speaker, s.a, s.b FROM live_utterances u JOIN live_stretches s ON s.id = u.stretch_id WHERE u.id = ?")
-      .get(id) as { speaker: string; a: string; b: string } | null;
-    return r ? { speaker: r.speaker, other: r.speaker === r.a ? r.b : r.a } : undefined;
-  }
-
-  async utterancePath(id: string): Promise<string | undefined> {
-    const r = this.db.query("SELECT audio_path FROM live_utterances WHERE id = ?").get(id) as { audio_path: string | null } | null;
-    return r?.audio_path ?? undefined;
-  }
-
-  /** Saves the text and deletes the audio (spec §6.3: only transcripts are kept). Returns the stretch id. */
-  async setUtterance(id: string, status: Exclude<UtteranceStatus, "pending">, text?: string): Promise<string | undefined> {
-    const path = await this.utterancePath(id);
-    if (path) rmSync(path, { force: true });
-    this.db.query("UPDATE live_utterances SET status = ?, text = ?, audio_path = NULL WHERE id = ?").run(status, text ?? null, id);
-    const r = this.db.query("SELECT stretch_id FROM live_utterances WHERE id = ?").get(id) as { stretch_id: string } | null;
-    return r?.stretch_id;
-  }
-
-  /** Pending utterances, for re-queueing on startup. Ones whose audio is gone are marked failed. */
-  async pendingUtterances(): Promise<string[]> {
-    const rows = this.db.query("SELECT id, audio_path FROM live_utterances WHERE status = 'pending' ORDER BY started_at").all() as { id: string; audio_path: string | null }[];
-    const out: string[] = [];
-    for (const r of rows) {
-      if (r.audio_path && (await Bun.file(r.audio_path).exists())) out.push(r.id);
-      else await this.setUtterance(r.id, "failed");
-    }
-    return out;
-  }
-
-  /** Stretches left open by a restart: close them at their last utterance (or start). */
-  async closeAbandoned(): Promise<string[]> {
-    const rows = this.db.query("SELECT id, started_at FROM live_stretches WHERE status = 'open'").all() as { id: string; started_at: number }[];
-    for (const r of rows) {
-      const last = this.db.query("SELECT MAX(ended_at) AS t FROM live_utterances WHERE stretch_id = ?").get(r.id) as { t: number | null };
-      await this.close(r.id, last.t ?? r.started_at);
-    }
-    return rows.map((r) => r.id);
-  }
-
-  /** Ended, and no utterance is still pending. */
-  async readyToFinish(id: string): Promise<boolean> {
-    const s = this.raw(id);
-    if (!s || s.status !== "pending") return false;
-    const n = this.db.query("SELECT COUNT(*) AS n FROM live_utterances WHERE stretch_id = ? AND status = 'pending'").get(id) as { n: number };
-    return n.n === 0;
-  }
-
-  /** Stretches still waiting for transcripts or a summary (startup). */
-  async pendingStretches(): Promise<string[]> {
-    return (this.db.query("SELECT id FROM live_stretches WHERE status = 'pending'").all() as { id: string }[]).map((r) => r.id);
-  }
-
-  async finish(id: string, summary: string | null): Promise<void> {
-    this.db.query("UPDATE live_stretches SET summary = ?, status = 'done' WHERE id = ?").run(summary, id);
-  }
-
-  async get(id: string): Promise<Stretch | undefined> {
-    const s = this.raw(id);
-    return s ? this.withUtterances(s) : undefined;
-  }
-
-  /** Newest first, like /messages. */
-  async page(me: string, friend: string, before?: number, limit = 20): Promise<Stretch[]> {
-    const n = Math.min(50, Math.max(1, Math.floor(limit)));
-    const rows = this.db
-      .query(
-        `SELECT id, a, b, started_at, ended_at, summary, status FROM live_stretches
-           WHERE ((a = ?1 AND b = ?2) OR (a = ?2 AND b = ?1)) AND (?3 IS NULL OR started_at < ?3)
-           ORDER BY started_at DESC LIMIT ?4`,
-      )
-      .all(me, friend, before ?? null, n) as StretchRaw[];
-    return rows.map((r) => this.withUtterances(r));
-  }
-
-  private raw(id: string): StretchRaw | undefined {
-    return (this.db.query("SELECT id, a, b, started_at, ended_at, summary, status FROM live_stretches WHERE id = ?").get(id) as StretchRaw | null) ?? undefined;
-  }
-
-  private withUtterances(s: StretchRaw): Stretch {
-    const utts = this.db
-      .query("SELECT id, stretch_id, speaker, started_at, ended_at, text, status FROM live_utterances WHERE stretch_id = ? ORDER BY started_at, rowid")
-      .all(s.id) as UttRaw[];
-    return { id: s.id, a: s.a, b: s.b, startedAt: s.started_at, endedAt: s.ended_at, summary: s.summary, status: s.status, utterances: utts.map(toUtt) };
-  }
 }
 
 /** Plain transcript for the summarizer: "Name: text" lines in time order. */

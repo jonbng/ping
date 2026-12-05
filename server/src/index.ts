@@ -10,7 +10,7 @@ import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { FcmSender, parseServiceAccount } from "./push/fcm";
 import { PushRouter } from "./push/router";
-import { BunRegistry } from "./registry";
+import { BunRegistry } from "./registry.bun";
 import { startRelay } from "./server";
 import { DeepInfraSummarizer } from "./summarize";
 import { ElevenLabsRealtimeTranscriber } from "./realtime";

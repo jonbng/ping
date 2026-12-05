@@ -1,7 +1,8 @@
 // SQLite users, tokens and friendships.
 import { expect, test } from "bun:test";
 import { openDb } from "../src/db";
-import { AlreadyFriendsError, BunUserStore } from "../src/users";
+import { AlreadyFriendsError } from "../src/users";
+import { BunUserStore } from "../src/users.bun";
 
 const mia = { name: "Mia", color: "#ff6b4a", eyes: "tilted", shape: "bean" };
 const theo = { name: "Theo", color: "#3ccf9e", eyes: "odd", shape: "lump" };

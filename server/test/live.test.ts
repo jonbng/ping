@@ -3,7 +3,8 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openDb } from "../src/db";
-import { BunLiveLog, LiveState, transcriptText } from "../src/live";
+import { LiveState, transcriptText } from "../src/live";
+import { BunLiveLog } from "../src/liveLog.bun";
 
 function state() {
   const events: string[] = [];

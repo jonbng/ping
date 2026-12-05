@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openDb } from "../src/db";
-import { BunMessageLog } from "../src/history";
+import { BunMessageLog } from "../src/history.bun";
 import type { StoredMessage } from "../src/messageStore";
 import { encodeFrame } from "../src/protocol";
 import { startRelay, type Relay } from "../src/server";
