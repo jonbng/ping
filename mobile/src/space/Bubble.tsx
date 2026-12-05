@@ -14,9 +14,9 @@ import Animated, {
 import type { MessageRow } from "../api/client";
 import { useReplaying } from "../talk/replay";
 import { canReplay, durationLabel, isLive, isUnheard, transcriptLabel } from "./threadData";
+import { EASE, FAINT, INK } from "./ui";
 
 export const MINE_BG = "#eae9e5";
-const EASE = Easing.bezier(0.22, 1, 0.36, 1);
 const ENTER = { duration: 400, easing: EASE };
 const FILL_OUT = { duration: 300, easing: EASE };
 const HEARD = { duration: 600, easing: EASE };
@@ -111,8 +111,8 @@ const styles = StyleSheet.create({
   wrap: { maxWidth: "80%" },
   mineWrap: { alignSelf: "flex-end" },
   theirWrap: { alignSelf: "flex-start" },
-  pill: { paddingVertical: 9, paddingHorizontal: 14, borderRadius: 20, overflow: "hidden" },
+  pill: { paddingVertical: 9, paddingHorizontal: 15, borderRadius: 20, overflow: "hidden" },
   fill: { position: "absolute", left: 0, top: 0, bottom: 0, backgroundColor: "rgba(0,0,0,0.06)" },
-  text: { fontSize: 14, lineHeight: 19, color: "#1d1e22" },
-  dur: { fontSize: 11, color: "#9a9b9f", marginTop: 1 },
+  text: { fontSize: 15, lineHeight: 20, color: INK },
+  dur: { fontSize: 11, color: FAINT, marginTop: 2, fontVariant: ["tabular-nums"] },
 });
