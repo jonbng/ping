@@ -1,9 +1,0 @@
-<?xml version="1.0" encoding="UTF-8"?>
-<testsuite name="expo.modules.walkieservice.FrameCodecTest" tests="3" skipped="0" failures="0" errors="0" timestamp="2026-12-05T11:25:05.915Z" hostname="pantalaimon" time="0.021">
-  <properties/>
-  <testcase name="roundTripsLargeSeqAndPayload" classname="expo.modules.walkieservice.FrameCodecTest" time="0.011"/>
-  <testcase name="rejectsShortFrames" classname="expo.modules.walkieservice.FrameCodecTest" time="0.003"/>
-  <testcase name="matchesServerByteLayout" classname="expo.modules.walkieservice.FrameCodecTest" time="0.005"/>
-  <system-out><![CDATA[]]></system-out>
-  <system-err><![CDATA[]]></system-err>
-</testsuite>
