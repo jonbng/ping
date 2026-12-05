@@ -51,7 +51,13 @@
         {
           "android": {
             "usesCleartextTraffic": true,
-            "networkInspector": false
+            "networkInspector": false,
+            "buildArchs": [
+              "arm64-v8a"
+            ],
+            "enableMinifyInReleaseBuilds": true,
+            "enableShrinkResourcesInReleaseBuilds": true,
+            "extraProguardRules": "-dontwarn com.google.mlkit.**\n-dontwarn com.google.android.gms.vision.**\n-dontwarn com.google.android.gms.common.moduleinstall.**\n-dontwarn androidx.camera.mlkit.**"
           }
         }
       ],
@@ -76,7 +82,8 @@
           ]
         }
       ],
-      "./plugins/withReleaseSigning"
+      "./plugins/withReleaseSigning",
+      "./plugins/withoutMlKit"
     ],
     "experiments": {
       "typedRoutes": true,
