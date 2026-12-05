@@ -1,10 +1,11 @@
 // Per-user realtime event fan-out for the /events socket.
-import type { Stretch } from "./live";
+import type { Stretch, Utterance } from "./live";
 import type { FriendSummary, PublicUser } from "./users";
 
 export type ServerEvent =
   | { type: "message"; phase: "started" | "ended" | "discarded"; msgId: string; from: string; to: string; at: number; durationMs?: number }
-  | { type: "transcript"; msgId: string; status: "done" | "failed" | "none"; text?: string }
+  /** "partial": the text so far while it's still being said (streaming transcription). */
+  | { type: "transcript"; msgId: string; status: "partial" | "done" | "failed" | "none"; text?: string }
   | { type: "friend"; friend: FriendSummary }
   | { type: "profile"; user: PublicUser }
   | { type: "heard"; msgId: string; from: string }
@@ -14,7 +15,9 @@ export type ServerEvent =
   /** Someone in a pair you're part of latched or unlatched (spec §5.3). */
   | { type: "latch"; by: string; with: string; on: boolean }
   /** A live stretch started, ended, or got its transcript and summary (spec §5.4). */
-  | { type: "live"; stretch: Stretch };
+  | { type: "live"; stretch: Stretch }
+  /** An utterance of an open stretch: its text so far while it's said ("pending"), then its final state. */
+  | { type: "utterance"; stretchId: string; utterance: Utterance };
 
 export class EventHub {
   private subs = new Map<string, Set<(e: ServerEvent) => void>>();

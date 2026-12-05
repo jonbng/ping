@@ -1,6 +1,6 @@
 import { create } from "zustand";
 import type { Friend, Me, MessageRow, ServerEvent, Stretch } from "../api/client";
-import { mergeStretches, upsertStretch } from "../talk/live";
+import { mergeStretches, upsertStretch, upsertUtterance } from "../talk/live";
 
 export type Mode = "name" | "make" | "safety" | "field" | "focus" | "me" | "edit" | "add";
 
@@ -172,7 +172,9 @@ export const useStore = create<StoreState>((set, get) => ({
               threads: {
                 ...s.threads,
                 [fid]: rows.map((r) =>
-                  r.id === e.msgId
+                  r.id === e.msgId &&
+                  // A late streamed piece never replaces the final transcript.
+                  !(e.status === "partial" && r.transcriptStatus !== "pending" && r.transcriptStatus !== "partial" && r.transcriptStatus !== null)
                     ? { ...r, transcriptStatus: e.status, transcript: e.text ?? r.transcript }
                     : r,
                 ),
@@ -180,6 +182,14 @@ export const useStore = create<StoreState>((set, get) => ({
             });
             return;
           }
+        }
+        return;
+      }
+      case "utterance": {
+        for (const [fid, list] of Object.entries(s.stretches)) {
+          if (!list.some((x) => x.id === e.stretchId)) continue;
+          set({ stretches: { ...s.stretches, [fid]: list.map((x) => (x.id === e.stretchId ? upsertUtterance(x, e.utterance) : x)) } });
+          return;
         }
         return;
       }

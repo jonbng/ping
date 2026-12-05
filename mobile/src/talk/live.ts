@@ -1,6 +1,6 @@
 // Live talk (spec 2026-12-05-live-talk-design.md): pure helpers for the latch gesture and the live stretch
 // pill in a thread. The UI is in FriendBlob / Thread / LiveBubble.
-import type { MessageRow, Stretch } from "../api/client";
+import type { MessageRow, Stretch, Utterance } from "../api/client";
 
 /** Sliding this far sideways during a hold latches (spec §5.3). */
 export const LATCH_DX = 60;
@@ -32,11 +32,17 @@ export type StretchBody =
   | { kind: "empty" };
 
 /**
- * What the pill shows: "…" until it's finished, then the summary for long ones (tap to expand the lines),
- * else the lines. A long one without a summary (no key, or the model declined) falls back to the lines.
+ * What the pill shows: while it's going, the lines so far as they're transcribed ("…" before the first);
+ * once finished, the summary for long ones (tap to expand the lines), else the lines. A long one without a
+ * summary (no key, or the model declined) falls back to the lines.
  */
 export function stretchBody(s: Stretch): StretchBody {
-  if (s.status !== "done") return { kind: "pending" };
+  if (s.status !== "done") {
+    const sofar = s.utterances
+      .filter((u) => (u.status === "done" || u.status === "pending") && u.text && u.text.trim())
+      .map((u) => ({ speaker: u.speaker, text: u.text!.trim() }));
+    return sofar.length ? { kind: "lines", lines: sofar } : { kind: "pending" };
+  }
   const lines = s.utterances
     .filter((u) => u.status === "done" && u.text && u.text.trim())
     .map((u) => ({ speaker: u.speaker, text: u.text!.trim() }));
@@ -45,9 +51,38 @@ export function stretchBody(s: Stretch): StretchBody {
   return lines.length ? { kind: "lines", lines } : { kind: "empty" };
 }
 
+/** An utterance into its stretch (streamed text so far, or its final state), in time order. */
+export function upsertUtterance(s: Stretch, u: Utterance): Stretch {
+  const have = s.utterances.find((x) => x.id === u.id);
+  // A late streamed piece never replaces the final text.
+  if (have && have.status !== "pending" && u.status === "pending") return s;
+  const utterances = [...s.utterances.filter((x) => x.id !== u.id), u].sort((a, b) => a.startedAt - b.startedAt);
+  return { ...s, utterances };
+}
+
+/**
+ * The relay's copy of a stretch over ours: its utterances win, except it doesn't know the streamed text of
+ * ones still pending, and it may not have an utterance that is still being said.
+ */
+function keepStreamed(have: Stretch | undefined, got: Stretch): Stretch {
+  if (!have) return got;
+  const gotIds = new Set(got.utterances.map((u) => u.id));
+  const mine = new Map(have.utterances.map((u) => [u.id, u]));
+  const utterances = got.utterances.map((u) => {
+    const h = mine.get(u.id);
+    if (u.status !== "pending" || !h) return u;
+    if (h.status !== "pending") return h; // we already have its final text
+    return !u.text && h.text ? { ...u, text: h.text } : u;
+  });
+  if (got.status !== "done") for (const h of have.utterances) if (!gotIds.has(h.id)) utterances.push(h);
+  utterances.sort((a, b) => a.startedAt - b.startedAt);
+  return { ...got, utterances };
+}
+
 /** Newest first, replacing an older copy of the same stretch. */
 export function upsertStretch(list: readonly Stretch[], s: Stretch): Stretch[] {
-  return [s, ...list.filter((x) => x.id !== s.id)].sort((a, b) => b.startedAt - a.startedAt);
+  const merged = keepStreamed(list.find((x) => x.id === s.id), s);
+  return [merged, ...list.filter((x) => x.id !== s.id)].sort((a, b) => b.startedAt - a.startedAt);
 }
 
 /** A fetched page merged over what's known (events can be newer than the page). */
@@ -56,7 +91,7 @@ export function mergeStretches(have: readonly Stretch[], page: readonly Stretch[
   const byId = new Map(have.map((s) => [s.id, s]));
   for (const s of page) {
     const h = byId.get(s.id);
-    byId.set(s.id, h && rank[h.status] > rank[s.status] ? h : s);
+    byId.set(s.id, h && rank[h.status] > rank[s.status] ? h : keepStreamed(h, s));
   }
   return [...byId.values()].sort((a, b) => b.startedAt - a.startedAt);
 }
