@@ -16,9 +16,22 @@ export type HoldOptions = {
   onStop(): void;
   onCancel(): void;
   onTap(): void;
+  /**
+   * Live talk (spec §5.3): the finger slid sideways during a talk. Return true if the talk was latched: the
+   * press is then over without stopping it (no onStop).
+   */
+  onLatch?(): boolean;
 };
 
-export type Hold = { down(): void; up(): void; leave(): void };
+export type Hold = {
+  down(): void;
+  up(): void;
+  leave(): void;
+  /** A talk is in progress (past the threshold). */
+  talking(): boolean;
+  /** Tries to latch the talk in progress. True if it did; the press is then over. */
+  latch(): boolean;
+};
 
 export function createHold(o: HoldOptions): Hold {
   let active = false;
@@ -64,5 +77,12 @@ export function createHold(o: HoldOptions): Hold {
     },
     up: () => end(true),
     leave: () => end(false),
+    talking: () => active && started,
+    latch() {
+      if (!active || !started || !o.onLatch?.()) return false;
+      active = false;
+      started = false;
+      return true;
+    },
   };
 }

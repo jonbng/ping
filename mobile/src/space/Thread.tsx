@@ -4,17 +4,29 @@
 import { useCallback, useEffect, useMemo } from "react";
 import { AppState, FlatList, Pressable, StyleSheet, View } from "react-native";
 import Animated, { Easing, useAnimatedStyle, useSharedValue, withTiming } from "react-native-reanimated";
-import type { Friend, MessageRow } from "../api/client";
+import type { Friend, MessageRow, Stretch } from "../api/client";
 import { lighten } from "../blob/geometry";
 import { api } from "../state/session";
 import { useStore } from "../state/store";
 import { currentReplay, replay, stopReplay } from "../talk/replay";
 import { showVoiceLevel } from "../talk/useTalk";
+import { itemKey, threadItems, type ThreadItem } from "../talk/live";
 import { Bubble } from "./Bubble";
+import { LiveBubble } from "./LiveBubble";
 import { createThreadLoader, justEnded, sortThread } from "./threadData";
 
 const FADE = { duration: 450, easing: Easing.bezier(0.22, 1, 0.36, 1) };
 const EMPTY: MessageRow[] = [];
+const NO_STRETCHES: Stretch[] = [];
+
+/** Live stretches (spec §5.4): the newest page on every focus, merged with what events already told us. */
+async function loadStretches(friendId: string) {
+  try {
+    useStore.getState().setStretches(friendId, await api.live(friendId));
+  } catch (e) {
+    console.warn("live history fetch failed", e);
+  }
+}
 
 const loader = createThreadLoader({
   fetch: (friendId, before) => api.messages(friendId, before),
@@ -37,15 +49,21 @@ export function Thread({ friend, visible, top, height, onBackground }: Props) {
   const id = friend.id;
   const meId = useStore((s) => s.me?.id ?? null);
   const rows = useStore((s) => s.threads[id] ?? EMPTY);
-  const data = useMemo(() => sortThread(rows), [rows]);
+  const stretches = useStore((s) => s.stretches[id] ?? NO_STRETCHES);
+  const me = useStore((s) => s.me);
+  const data = useMemo(() => threadItems(sortThread(rows), stretches), [rows, stretches]);
   const tint = lighten(friend.color, 0.82);
 
   // Newest page on focus, and again when the app comes back (/events was closed meanwhile).
   useEffect(() => {
     if (!visible) return;
     void loader.loadLatest(id);
+    void loadStretches(id);
     const sub = AppState.addEventListener("change", (s) => {
-      if (s === "active") void loader.loadLatest(id);
+      if (s === "active") {
+        void loader.loadLatest(id);
+        void loadStretches(id);
+      }
     });
     // An `ended` event has no levels envelope: refetch so the new row replays with a wobble.
     const unsub = useStore.subscribe((s, prev) => {
@@ -87,7 +105,13 @@ export function Thread({ friend, visible, top, height, onBackground }: Props) {
           inverted
           data={data}
           keyExtractor={keyOf}
-          renderItem={({ item }) => <Bubble row={item} meId={meId} tint={tint} onPress={onBubble} />}
+          renderItem={({ item }: { item: ThreadItem }) =>
+            item.kind === "msg" ? (
+              <Bubble row={item.row} meId={meId} tint={tint} onPress={onBubble} />
+            ) : (
+              <LiveBubble stretch={item.stretch} meId={meId} me={me} friend={friend} />
+            )
+          }
           ItemSeparatorComponent={Gap}
           onEndReached={() => void loader.loadOlder(id)}
           onEndReachedThreshold={0.5}
@@ -100,7 +124,7 @@ export function Thread({ friend, visible, top, height, onBackground }: Props) {
   );
 }
 
-const keyOf = (r: MessageRow) => r.id;
+const keyOf = itemKey;
 const Gap = () => <View style={styles.gap} />;
 
 const styles = StyleSheet.create({

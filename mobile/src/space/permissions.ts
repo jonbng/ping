@@ -1,4 +1,5 @@
-// Right after "that's me" (spec §5.2 state 3): microphone + notifications, then the battery exemption.
+// Right after "that's me" (spec §5.2 state 3): microphone + notifications, a line on who transcribes
+// (live talk spec §6.3), then the battery exemption.
 // Stays in the same space: the system dialogs sit over the blob, the "why" lines are StatusPills.
 import { PermissionsAndroid, Platform, type Permission } from "react-native";
 import * as Walkie from "../../modules/expo-walkie-service/src";
@@ -6,6 +7,9 @@ import { hideStatus, showStatus } from "./StatusPill";
 
 const WHY = "so your friends can reach you";
 const BATTERY = "let Talkie run in the background";
+/** Live talk spec §6.3: friends are told once that speech leaves the relay for transcription and summaries. */
+const AI_NOTE = "what you say is transcribed by OpenAI · long live talks are summarized by Anthropic";
+const AI_NOTE_MS = 5000;
 
 let batteryTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -31,6 +35,7 @@ export async function requestPermissions(opts: { batteryOfferAfterMs?: number } 
     hideStatus();
     console.warn("permission request failed", e);
   }
+  showStatus(AI_NOTE, AI_NOTE_MS);
 
   let status: Walkie.BatteryOptimizationStatus = "unknown";
   try {
@@ -48,7 +53,7 @@ export async function requestPermissions(opts: { batteryOfferAfterMs?: number } 
     });
   };
   if (batteryTimer) clearTimeout(batteryTimer);
-  const wait = opts.batteryOfferAfterMs ?? 0;
+  const wait = Math.max(opts.batteryOfferAfterMs ?? 0, AI_NOTE_MS);
   if (wait > 0) batteryTimer = setTimeout(offer, wait);
   else offer();
 }

@@ -48,6 +48,8 @@ type Outgoing = {
   failed: boolean;
   /** The sticky "{name} hears you" pill. */
   pill: number | null;
+  /** Live talk (spec §5.3): went hands-free; released without a stop. */
+  latched: boolean;
 };
 
 /** Closed from a hold's threshold until its start settled, the finger is up and its stop was sent. */
@@ -132,6 +134,7 @@ function startTalk(friendId: string): Outgoing | null {
     cued: false,
     failed: false,
     pill: null,
+    latched: false,
   };
   current = s;
   // A replay from the speaker would bleed into the mic.
@@ -149,7 +152,9 @@ async function begin(s: Outgoing) {
   // The permission dialog takes the touch, so a first-time hold usually ends here: nothing sent.
   if (s.released || s.failed) return startSettled(s);
   try {
-    const { msgId } = await Walkie.startTransmitting(s.friendId);
+    // A friend who is here hears this live and may talk back at once: use call audio (spec §6.2, §7.1).
+    const here = useStore.getState().friends.find((f) => f.id === s.friendId)?.here === true;
+    const { msgId } = await Walkie.startTransmitting(s.friendId, here);
     s.msgId = msgId;
     lastOut = { msgId, friendId: s.friendId };
   } catch (e) {
@@ -212,6 +217,50 @@ function finish(s: Outgoing) {
   }
 }
 
+/** Unlatches I asked for, so the relay's "off" isn't reported as "{name} left". */
+const unlatching = new Set<string>();
+
+/**
+ * The finger slid sideways during a talk (spec §5.3): keep the mic open hands-free. Only once the talk has
+ * really started (its id is known) and only with a friend who is here. True if it latched.
+ */
+function latchTalk(s: Outgoing): boolean {
+  const store = useStore.getState();
+  const meId = store.me?.id;
+  const here = store.friends.find((f) => f.id === s.friendId)?.here === true;
+  if (!meId || !here || !s.msgId || s.failed || s.released) return false;
+  s.latched = true;
+  s.released = true;
+  s.finished = true; // no stop: the talk goes on until unlatch
+  if (current === s) current = null;
+  settle(s);
+  s.ticket.released();
+  s.ticket.stopSent(); // other blobs can be held again (that unlatches this one, natively)
+  store.applyLatch(meId, s.friendId, true);
+  Walkie.setLatched(s.friendId, true).catch(warn("setLatched failed"));
+  showStatus(`hands-free with ${nameOf(s.friendId)}`, SENT_MS);
+  return true;
+}
+
+/** Hang up (tap your own blob while latched). */
+export function unlatch(friendId: string) {
+  const meId = useStore.getState().me?.id;
+  if (!meId) return;
+  unlatching.add(friendId);
+  useStore.getState().applyLatch(meId, friendId, false);
+  Walkie.setLatched(friendId, false).catch(warn("unlatch failed"));
+}
+
+/** Who I'm latched to, if anyone. */
+export function latchedTo(): string | null {
+  return useStore.getState().friends.find((f) => f.myLatch)?.id ?? null;
+}
+
+/** A live stretch is open with this friend (either of us latched). */
+function inStretchWith(): string | null {
+  return useStore.getState().friends.find((f) => f.myLatch || f.theirLatch)?.id ?? null;
+}
+
 /** A tap on a friend: open their focus (from the field, focus, you, or add-a-friend). */
 export function openFriend(id: string) {
   const { mode, focus } = useStore.getState();
@@ -240,6 +289,11 @@ export function useTalk(friendId: string): Hold {
         session = null;
       },
       onTap: () => openFriend(friendId),
+      onLatch: () => {
+        if (!session || !latchTalk(session)) return false;
+        session = null;
+        return true;
+      },
     });
   });
   // A blob that goes away mid-hold (friend list refetch) stops the transmission.
@@ -283,6 +337,20 @@ export function useTalkEvents(): void {
       // Leaving the foreground mid-hold (call, home gesture) must still send the stop.
       AppState.addEventListener("change", (state) => {
         if (state !== "active" && current) stopTalk(current);
+      }),
+      Walkie.addListener("onLatch", (e) => {
+        const store = useStore.getState();
+        store.applyLatch(e.by, e.with, e.on);
+        const meId = store.me?.id;
+        if (e.by !== meId || e.on) return;
+        if (e.rejected) showStatus(`${nameOf(e.with)} isn't here`);
+        else if (!unlatching.delete(e.with)) showStatus(`${nameOf(e.with)} left`);
+      }),
+      // Spec §5.5: during a live stretch someone else's message is held; offer it without breaking in.
+      Walkie.addListener("onTransmissionHeld", (e) => {
+        const partner = inStretchWith();
+        if (!partner || partner === e.from) return;
+        showStatus(`${nameOf(e.from) || "someone"} is talking · tap to listen`, 5000, () => openFriend(e.from));
       }),
       Walkie.addListener("onError", (e) => {
         const s = current;

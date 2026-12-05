@@ -10,8 +10,8 @@ import {
   vec,
   type SkPath,
 } from "@shopify/react-native-skia";
-import { useMemo } from "react";
-import { useDerivedValue, useSharedValue, type SharedValue } from "react-native-reanimated";
+import { useEffect, useMemo } from "react";
+import { Easing, useDerivedValue, useSharedValue, withTiming, type SharedValue } from "react-native-reanimated";
 import { SHAPES, type Avatar } from "./catalog";
 import { useBlobClock } from "./clock";
 import { eyeParts, inkFor, lighten, shapePath, type EyePart } from "./geometry";
@@ -26,6 +26,8 @@ type Props = {
   phase?: number;
   /** 0..1, shrinks the blob by up to 6% ("getting ready"). */
   squeeze?: SharedValue<number>;
+  /** Live talk (spec §5.1): they have the app open. The eyes open a little wider (eased, no overshoot). */
+  awake?: boolean;
 };
 
 const pathCache = new Map<string, SkPath>();
@@ -87,8 +89,16 @@ export function Eye({ part }: { part: EyePart }) {
   }
 }
 
-export function Blob({ avatar, size, level, phase = 0, squeeze }: Props) {
+/** How much wider awake eyes are. */
+const AWAKE_EYES = 0.14;
+const AWAKE_EASE = { duration: 600, easing: Easing.bezier(0.22, 1, 0.36, 1) };
+
+export function Blob({ avatar, size, level, phase = 0, squeeze, awake = false }: Props) {
   const zero = useSharedValue(0);
+  const wake = useSharedValue(awake ? 1 : 0);
+  useEffect(() => {
+    wake.value = withTiming(awake ? 1 : 0, AWAKE_EASE);
+  }, [awake, wake]);
   const lv = level ?? zero;
   const sq = squeeze ?? zero;
 
@@ -110,7 +120,10 @@ export function Blob({ avatar, size, level, phase = 0, squeeze }: Props) {
   });
 
   const bodyTransform = useDerivedValue(() => [{ scale: bodyScale(clock.value, phase, lv.value, sq.value) }]);
-  const eyesTransform = useDerivedValue(() => [{ scaleY: blinkScaleY(clock.value, phase) }]);
+  const eyesTransform = useDerivedValue(() => [
+    { scale: 1 + AWAKE_EYES * wake.value },
+    { scaleY: blinkScaleY(clock.value, phase) },
+  ]);
 
   const center = vec(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2);
 

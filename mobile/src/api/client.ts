@@ -3,8 +3,36 @@ import type { EyeId, ShapeId } from "../blob/catalog";
 export type Profile = { name: string; color: string; eyes: EyeId; shape: ShapeId };
 export type PublicUser = Profile & { id: string };
 export type Me = PublicUser & { code: string };
-export type FriendSummary = PublicUser & { lastMessageAt: number | null; unheard: number };
+export type FriendSummary = PublicUser & {
+  lastMessageAt: number | null;
+  unheard: number;
+  /** Live talk (spec §5.1, §5.3): they have the app open; they're latched to me; I'm latched to them. */
+  here?: boolean;
+  theirLatch?: boolean;
+  myLatch?: boolean;
+};
 export type Friend = FriendSummary;
+
+export type Utterance = {
+  id: string;
+  speaker: string;
+  startedAt: number;
+  endedAt: number;
+  text: string | null;
+  status: "pending" | "done" | "failed" | "none";
+};
+
+/** A live stretch (spec §5.4): kept as transcripts only, with a summary when it was long. */
+export type Stretch = {
+  id: string;
+  a: string;
+  b: string;
+  startedAt: number;
+  endedAt: number | null;
+  summary: string | null;
+  status: "open" | "pending" | "done";
+  utterances: Utterance[];
+};
 
 export type MessageRow = {
   id: string;
@@ -33,7 +61,11 @@ export type ServerEvent =
   | { type: "transcript"; msgId: string; status: "done" | "failed" | "none"; text?: string }
   | { type: "friend"; friend: FriendSummary }
   | { type: "profile"; user: PublicUser }
-  | { type: "heard"; msgId: string; from: string };
+  | { type: "heard"; msgId: string; from: string }
+  | { type: "held"; msgId: string; from: string; to: string }
+  | { type: "presence"; friendId: string; here: boolean }
+  | { type: "latch"; by: string; with: string; on: boolean }
+  | { type: "live"; stretch: Stretch };
 
 export class ApiError extends Error {
   constructor(
@@ -53,6 +85,8 @@ export type Api = {
   friends(): Promise<FriendSummary[]>;
   messages(friendId: string, before?: number): Promise<MessageRow[]>;
   markHeard(msgId: string): Promise<void>;
+  /** Live stretches with a friend, newest first. */
+  live(friendId: string, before?: number): Promise<Stretch[]>;
   audioSource(msgId: string): { uri: string; headers: Record<string, string> };
 };
 
@@ -103,6 +137,11 @@ export function createApi(opts: {
       return req("GET", `/messages?${q.toString()}`);
     },
     markHeard: (msgId) => req("POST", `/messages/${encodeURIComponent(msgId)}/heard`),
+    live: (friendId, before) => {
+      const q = new URLSearchParams({ with: friendId });
+      if (before !== undefined) q.set("before", String(before));
+      return req("GET", `/live?${q.toString()}`);
+    },
     audioSource: (msgId) => ({
       uri: `${opts.baseUrl}/messages/${encodeURIComponent(msgId)}/audio`,
       headers: headers(true, false),
