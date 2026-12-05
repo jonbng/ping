@@ -321,6 +321,11 @@ Sources inside `read()`: `NotificationManager.currentInterruptionFilter`; `Audio
   4. Careful ↔ Bold → `setBold`.
   5. "Here's what a knock sounds like" → `playSampleKnock()`. Then `setSafetyOnboarded(true)`.
 
+- Added after the Tasks 1–9 reviews:
+  - Opening a friend's Focus (or handling `?replay=latest`) calls `Walkie.clearHeld(friendId)`. Tapping the notification doesn't reset the count by itself.
+  - Replaying a held message from the notification or history must play at Talkie's capped volume (spec §6.4–§6.5). Either route it through a native replay that takes a `VolumeSession` lease, or cap the `expo-audio` player's volume to the same level. A Loud OK override doesn't matter here: the user asked for this replay.
+  - `setOverride("quietUntilHome")` rejects with `E_NO_HOME` when no home is saved, so the UI shows that option only once home is set.
+
 - [ ] **Step 1: Failing test** `held event is stored and clears the hears-you pill`. **Step 2: Run** `cd mobile && npx jest src/api`, FAIL. **Step 3: Implement.** **Step 4: Run**, PASS.
 - [ ] **Step 5: Device check** on the Pixel and the emulator: a fresh install goes through all five steps; an existing install sees them once; the sender sees "B will hear it later" when B's ringer is on vibrate; tapping the held notification opens Focus and replays; the debug screen lists the last decisions, one line each ("BUZZ · ringer · unknown-place").
 - [ ] **Step 6: Commit** `feat(app): safety onboarding, override, held pill, why view`
