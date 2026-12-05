@@ -1,6 +1,8 @@
 // SQLite users, tokens and friendships.
 import { expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { openDb } from "../src/db";
 import { AlreadyFriendsError } from "../src/users";
 import { BunUserStore } from "../src/users.bun";
@@ -149,7 +151,7 @@ test("a NULL or unusable stored sound reads as the blob's default", async () => 
 });
 
 test("openDb fills missing sounds from the blob and leaves set ones alone", async () => {
-  const path = `${process.env.TMPDIR ?? "/tmp"}/ping-sound-migrate-${crypto.randomUUID()}.sqlite`;
+  const path = join(tmpdir(), `ping-sound-migrate-${crypto.randomUUID()}.sqlite`);
   const users = new BunUserStore(openDb(path));
   const a = (await users.create(mia)).user;
   const b = (await users.create({ ...theo, sound: bell })).user;
@@ -188,7 +190,7 @@ test("update changes only the given hair field; friendsOf and toPublic carry the
 });
 
 test("openDb adds the hair columns to a database made before hair", () => {
-  const path = `${process.env.TMPDIR ?? "/tmp"}/ping-hair-migrate-${crypto.randomUUID()}.sqlite`;
+  const path = join(tmpdir(), `ping-hair-migrate-${crypto.randomUUID()}.sqlite`);
   const old = new Database(path);
   old.exec(`CREATE TABLE users (
     id TEXT PRIMARY KEY, name TEXT NOT NULL, color TEXT NOT NULL, eyes TEXT NOT NULL, shape TEXT NOT NULL,
