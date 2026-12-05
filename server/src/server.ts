@@ -15,6 +15,7 @@ import { MetricsBook } from "./metrics";
 import { FRAME_HEADER_BYTES, parseControl, type ServerControl } from "./protocol";
 import type { ControlChannel, WakeResult } from "./push/router";
 import { Registry } from "./registry";
+import { TranscriptionQueue, type Transcriber } from "./transcribe";
 
 export interface Waker {
   wake(receiverId: string, m: StoredMessage): Promise<WakeResult>;
@@ -35,6 +36,8 @@ export interface RelayOptions {
   dbPath?: string;
   /** Where audio files are kept. Default a fresh temp dir. */
   audioDir?: string;
+  /** Speech-to-text backend. Without one, transcripts are saved as "none". */
+  transcriber?: Transcriber;
   log?: (line: string) => void;
 }
 
@@ -45,6 +48,7 @@ export interface Relay {
   users: UserStore;
   hub: EventHub;
   messages: MessageLog;
+  transcriptions: TranscriptionQueue;
   stop(): void;
 }
 
@@ -68,6 +72,25 @@ export function startRelay(opts: RelayOptions): Relay {
   const hub = new EventHub();
   const messages = new MessageLog(db, opts.audioDir ?? mkdtempSync(join(tmpdir(), "talkie-audio-")));
   const api = createApi({ users, hub, messages });
+  const transcriptions = new TranscriptionQueue({
+    transcriber: opts.transcriber,
+    log,
+    load: async (id) => {
+      const path = messages.audioPath(id);
+      if (!path) return undefined;
+      const f = Bun.file(path);
+      if (!(await f.exists())) return undefined;
+      return { bytes: await f.bytes(), mime: "audio/wav" };
+    },
+    save: (id, status, text) => {
+      messages.setTranscript(id, status, text);
+      const row = messages.get(id);
+      if (!row) return;
+      const e: ServerEvent = { type: "transcript", msgId: id, status, text };
+      hub.emit(row.from, e);
+      hub.emit(row.to, e);
+    },
+  });
   const registry = opts.registry ?? new Registry();
   const metrics = new MetricsBook(opts.metricsFile, log);
 
@@ -112,6 +135,7 @@ export function startRelay(opts: RelayOptions): Relay {
           : { type: "message", phase: "discarded", msgId, from: m.from, to: m.to, at: Date.now() };
         hub.emit(m.from, e);
         hub.emit(m.to, e);
+        if (kept && messages.get(msgId)?.transcriptStatus === "pending") transcriptions.enqueue(msgId);
       })
       .catch((err) => log(`[history] ${msgId} FAILED ${err}`));
   };
@@ -338,6 +362,7 @@ export function startRelay(opts: RelayOptions): Relay {
     store.sweep();
     metrics.sweep(600_000);
   }, 60_000);
+  for (const id of messages.pendingTranscripts()) transcriptions.enqueue(id);
   return {
     port: server.port!,
     store,
@@ -345,6 +370,7 @@ export function startRelay(opts: RelayOptions): Relay {
     users,
     hub,
     messages,
+    transcriptions,
     stop() {
       clearInterval(sweeper);
       server.stop(true);

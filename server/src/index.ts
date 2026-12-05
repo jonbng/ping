@@ -1,11 +1,13 @@
 // Relay entry point. Env: PORT (8787), HOST (all interfaces), TALKIE_SECRET (required), PUBLIC_RELAY_URL,
-// FCM_SERVICE_ACCOUNT (path; default ../secrets/fcm-service-account.json; FCM disabled if missing).
+// FCM_SERVICE_ACCOUNT (path; default ../secrets/fcm-service-account.json; FCM disabled if missing),
+// OPENAI_API_KEY (enables transcripts via gpt-4o-mini-transcribe; transcripts are "none" without it).
 import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { FcmSender, parseServiceAccount } from "./push/fcm";
 import { PushRouter } from "./push/router";
 import { Registry } from "./registry";
 import { startRelay } from "./server";
+import { OpenAiTranscriber } from "./transcribe";
 
 const port = Number(process.env.PORT ?? 8787);
 const secret = process.env.TALKIE_SECRET;
@@ -30,6 +32,9 @@ if (existsSync(saPath)) {
   console.warn(`[fcm] DISABLED: no service account at ${saPath}. Only warm-mode (control socket) wakes will work.`);
 }
 
+const openAiKey = process.env.OPENAI_API_KEY;
+if (!openAiKey) console.warn("[transcribe] DISABLED: no OPENAI_API_KEY");
+
 mkdirSync(dataDir, { recursive: true });
 const registry = new Registry(`${dataDir}/registry.json`);
 const relay = startRelay({
@@ -41,5 +46,6 @@ const relay = startRelay({
   metricsFile: `${dataDir}/metrics.jsonl`,
   dbPath: `${dataDir}/talkie.sqlite`,
   audioDir: `${dataDir}/audio`,
+  transcriber: openAiKey ? new OpenAiTranscriber(openAiKey) : undefined,
 });
 console.log(`[relay] listening on :${relay.port} (public ${relayUrl})`);
