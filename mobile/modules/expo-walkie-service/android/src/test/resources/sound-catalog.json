@@ -1,0 +1,5 @@
+{
+  "voices": ["marimba", "pluck", "bell", "whistle", "hum", "wood"],
+  "motifs": ["up", "down", "updown", "downup", "knock", "triple", "climb", "fall"],
+  "pitches": ["low", "mid", "high"]
+}

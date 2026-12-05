@@ -129,7 +129,8 @@ fun parsePcm16MonoWav(bytes: ByteArray, sampleRate: Int): ShortArray? {
 }
 
 const val MAX_SOUND_ID_BYTES = 256 * 1024
-private const val SOUND_ID_PEAK = Short.MAX_VALUE / 2
+/** The loudest sample a sound ID may have: half of full scale. */
+const val SOUND_ID_PEAK = Short.MAX_VALUE / 2
 
 /**
  * A cached sound ID ready to play, or null if it's unusable: over [MAX_SOUND_ID_BYTES], not PCM16 mono at
