@@ -94,7 +94,10 @@ Notes from the build: importing the shared interfaces dragged the Bun-flavored i
 
 **Files:** Create `server/workers/src/router.ts` — secret gate (`constantTimeEqual`), bearer→user (D1 with a small isolate LRU, 60 s), REST passthrough reusing the portable modules where possible, WS upgrade forwarding: `/tx`→`UserDO(me)`, `/ctl`+`/events`→`UserDO(me)`, `/rx/:id`→pair resolution (`?from=` or one D1 read) →`PairDO`. Test: auth 401s, upgrade routing to the right DO id, old-build `/rx` resolution.
 
-- [ ] tests → implement → PASS → Commit `feat(workers): edge router + upgrade routing`
+Notes from the build: `api.ts` gained two injections so both shells run it unchanged — the event sink (`EventSink`, satisfied by the Bun shell's in-process `EventHub`, implemented in the Workers shell as an RPC shim to `RelayUser.emit`) and the asset loader (`serveAsset`, files on the VPS, R2 objects in Workers; the photo route's immutable cache header intact). Queue acks inside `/played` and the metrics sinks land with their DOs (Tasks 6/8); their store-side effects already work.
+
+- [x] tests → implement → PASS (20 tests in real workerd; `bun test ./test` 211 PASS, both tscs clean)
+- [ ] Commit `feat(workers): edge router + upgrade routing`
 
 ### Task 6: UserDO
 

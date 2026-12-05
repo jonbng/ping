@@ -1,9 +1,9 @@
-// Workers entry (workers-relay design §5, plan Task 3). Skeleton: the auth gate and JSON errors are
-// real; routing (REST → D1/R2, WS upgrades → the DOs) lands with Task 5.
+// Workers entry (workers-relay design §5, plan Task 5): routing lives in router.ts; this file owns
+// the Env contract and the Durable Object exports.
 //
 // This shell imports ONLY the portable core from ../../src — no node:fs, no bun:sqlite, no Buffer —
 // which is what the whole async-store refactor bought us. The Bun* classes stay in the VPS shell.
-import { constantTimeEqual } from "../../src/hash";
+import { route } from "./router";
 import type { RelayPair } from "./do/pair";
 import type { RelayUser } from "./do/user";
 import type { Telemetry } from "./do/telemetry";
@@ -26,16 +26,9 @@ export interface Env {
   TELEMETRY_DO: DurableObjectNamespace<Telemetry>;
 }
 
-const jerr = (status: number, error: string) => Response.json({ error }, { status });
-
 export default {
   async fetch(req: Request, env: Env): Promise<Response> {
-    const url = new URL(req.url);
-    if (url.pathname === "/health") return new Response("ok");
-    const given = new TextEncoder().encode(req.headers.get("x-ping-secret") ?? url.searchParams.get("secret") ?? "");
-    if (!constantTimeEqual(given, new TextEncoder().encode(env.PING_SECRET))) return jerr(401, "unauthorized");
-    // Routing lands with Task 5; until then everything past the gate is an honest 404.
-    return jerr(404, "not_found");
+    return route(req, env);
   },
 } satisfies ExportedHandler<Env>;
 

@@ -1,0 +1,156 @@
+// The edge router (workers-relay design §5, plan Task 5). Stateless, every PoP: the auth gate and
+// JSON errors are byte-identical with the Bun relay, REST rides the shared portable modules over
+// the D1/R2 stores, and WebSocket upgrades are forwarded whole — the Durable Object owns the socket.
+//
+// Not yet routed (they land with their Durable Objects, per the plan): the delivery-queue acks
+// inside /played and /held (Task 6, UserDO) and the metrics sinks (Task 8, TelemetryDO). Their
+// store-side effects already work; the phone sees the same status codes as the VPS relay.
+import { createApi, type AssetLoader } from "../../src/api";
+import type { ServerEvent } from "../../src/events";
+import { constantTimeEqual } from "../../src/hash";
+import type { User, UserStore } from "../../src/users";
+import { D1LiveLog } from "./stores/d1Live";
+import { D1MessageLog } from "./stores/d1Messages";
+import { D1Registry } from "./stores/d1Registry";
+import { D1UserStore } from "./stores/d1Users";
+import type { Env } from "./index";
+
+const jerr = (status: number, error: string) => Response.json({ error }, { status });
+const str = (v: unknown): v is string => typeof v === "string" && v.length > 0;
+const pairKey = (x: string, y: string) => (x < y ? `${x}|${y}` : `${y}|${x}`);
+const te = new TextEncoder();
+
+/** bearer → user, cached per isolate for a minute. Tokens never change; a cache miss is one D1 read. */
+const tokenCache = new Map<string, { user: User; expires: number }>();
+const TOKEN_TTL_MS = 60_000;
+const TOKEN_CACHE_CAP = 500;
+
+async function bearerUser(users: UserStore, req: Request, url: URL): Promise<User | undefined> {
+  const h = req.headers.get("authorization");
+  const token = h?.startsWith("Bearer ") ? h.slice(7).trim() : (url.searchParams.get("token") ?? "");
+  if (!token) return undefined;
+  const hit = tokenCache.get(token);
+  if (hit && hit.expires > Date.now()) return hit.user;
+  const user = await users.byToken(token);
+  if (!user) return undefined;
+  if (tokenCache.size >= TOKEN_CACHE_CAP) tokenCache.delete(tokenCache.keys().next().value!);
+  tokenCache.set(token, { user, expires: Date.now() + TOKEN_TTL_MS });
+  return user;
+}
+
+/** Serves a stored asset from R2 (the Bun shell's twin reads files from disk). */
+const serveR2 = (bucket: R2Bucket): AssetLoader => async (key, init) => {
+  if (!key) return null;
+  const obj = await bucket.get(key);
+  if (!obj) return null;
+  return new Response(obj.body, {
+    headers: { "content-type": init.contentType, ...(init.cacheControl ? { "cache-control": init.cacheControl } : {}) },
+  });
+};
+
+const body = async (req: Request): Promise<Record<string, unknown>> => {
+  try {
+    return (await req.json()) as Record<string, unknown>;
+  } catch {
+    return {};
+  }
+};
+
+export async function route(req: Request, env: Env): Promise<Response> {
+  const url = new URL(req.url);
+  if (url.pathname === "/health") return new Response("ok");
+  const given = te.encode(req.headers.get("x-ping-secret") ?? url.searchParams.get("secret") ?? "");
+  if (!constantTimeEqual(given, te.encode(env.PING_SECRET))) return jerr(401, "unauthorized");
+
+  const users = new D1UserStore(env.DB);
+  const me = await bearerUser(users, req, url);
+  const unauthorized = () => jerr(401, "unauthorized");
+  const userStub = (id: string) => env.USER_DO.get(env.USER_DO.idFromName(id));
+
+  /** Events reach the user's Durable Object by RPC (the Bun shell's twin is the in-process EventHub). */
+  const rpcHub = {
+    emit(userId: string, e: ServerEvent): void {
+      void userStub(userId).emit(e).catch(() => {});
+    },
+  };
+
+  // WebSockets: the upgrade request is forwarded whole; the DO owns the socket (design §5).
+  if (url.pathname === "/tx" || url.pathname === "/ctl" || url.pathname === "/events" || url.pathname.startsWith("/rx/")) {
+    if (!me) return unauthorized();
+    const deviceId = url.searchParams.get("deviceId") ?? me.id;
+    if (deviceId !== me.id) return unauthorized();
+    // /tx (the sender's own DO — the pair is only known after "start"), /ctl and /events.
+    if (!url.pathname.startsWith("/rx/")) return userStub(me.id).fetch(req);
+    // /rx/:msgId — resolve the pair first: ?from= when the app sent it (the wake payload carries the
+    // sender id), else one D1 read. The row always exists by the time a push went out (design §8).
+    let rxId: string;
+    try {
+      rxId = decodeURIComponent(url.pathname.slice(4));
+    } catch {
+      return jerr(404, "not_found");
+    }
+    const from = url.searchParams.get("from");
+    let pair: string;
+    if (from) {
+      pair = pairKey(me.id, from);
+    } else {
+      const row = await env.DB.prepare("SELECT from_id, to_id FROM messages WHERE id = ?").bind(rxId).first<{ from_id: string; to_id: string }>();
+      if (!row) return jerr(404, "not_found");
+      pair = pairKey(row.from_id, row.to_id);
+    }
+    // Ownership is checked inside the PairDO once the message exists (rx may connect before "start").
+    return env.PAIR_DO.get(env.PAIR_DO.idFromName(pair)).fetch(req);
+  }
+
+  if (req.method === "GET" && url.pathname === "/live") {
+    if (!me) return unauthorized();
+    const other = url.searchParams.get("with");
+    if (!other) return jerr(400, "bad_request");
+    if (!(await users.areFriends(me.id, other))) return jerr(403, "not_friends");
+    const before = Number(url.searchParams.get("before") ?? "");
+    const limit = Number(url.searchParams.get("limit") ?? "");
+    return Response.json(
+      await new D1LiveLog(env.DB, env.AUDIO).page(me.id, other, Number.isFinite(before) && before > 0 ? before : undefined, limit || 20),
+    );
+  }
+
+  const messages = new D1MessageLog(env.DB, env.AUDIO);
+  const apiRes = await createApi({ users, hub: rpcHub, messages, serveAsset: serveR2(env.AUDIO) })(req, url, me);
+  if (apiRes) return apiRes;
+
+  // TelemetryDO lands with Task 8; until then the marks are accepted and dropped, and the bench's
+  // read stays an honest empty list rather than a 404.
+  if (req.method === "GET" && url.pathname === "/metrics/recent") return Response.json([]);
+  if (req.method !== "POST") return jerr(404, "not_found");
+  if (url.pathname === "/metrics/decision") return new Response(null, { status: 204 });
+  const b = await body(req);
+  switch (url.pathname) {
+    case "/register":
+      if (!me) return unauthorized();
+      if (!str(b.deviceId) || !str(b.token) || (b.platform !== "android" && b.platform !== "ios")) return jerr(400, "bad_request");
+      if (b.deviceId !== me.id) return jerr(403, "forbidden");
+      await new D1Registry(env.DB).upsert({ deviceId: b.deviceId, platform: b.platform, token: b.token });
+      return new Response(null, { status: 204 });
+    case "/played":
+      if (!me) return unauthorized();
+      if (!str(b.deviceId) || !str(b.msgId)) return jerr(400, "bad_request");
+      if (b.deviceId !== me.id) return jerr(403, "forbidden");
+      // The queue's onPlayed ack lands with the UserDO (Task 6); nothing queues before that exists.
+      if (await messages.markHeard(b.msgId, b.deviceId)) {
+        const row = await messages.get(b.msgId);
+        if (row) rpcHub.emit(b.deviceId, { type: "heard", msgId: row.id, from: row.from });
+      }
+      return new Response(null, { status: 204 });
+    case "/held":
+      // Held bookkeeping is the delivery queue's (Task 6). Accept it now so the phone never retries.
+      if (!me) return unauthorized();
+      if (!str(b.deviceId) || !str(b.msgId)) return jerr(400, "bad_request");
+      if (b.deviceId !== me.id) return jerr(403, "forbidden");
+      return new Response(null, { status: 204 });
+    case "/metrics":
+      if (!str(b.msgId) || (b.role !== "sender" && b.role !== "receiver") || typeof b.marks !== "object") return jerr(400, "bad_request");
+      return new Response(null, { status: 204 }); // TelemetryDO (Task 8) collects these
+    default:
+      return jerr(404, "not_found");
+  }
+}

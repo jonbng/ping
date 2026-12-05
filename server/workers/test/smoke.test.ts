@@ -16,7 +16,7 @@ test("without the secret every route is 401 JSON", async () => {
   expect(await r.json()).toEqual({ error: "unauthorized" });
 });
 
-test("a wrong secret is still 401; a right one passes the gate (404 until routing lands)", async () => {
+test("a wrong secret is still 401; a right one passes the gate (route rules apply after)", async () => {
   const bad = await SELF.fetch("https://relay.test/register", {
     method: "POST",
     headers: { "x-ping-secret": "nope" },
@@ -24,11 +24,18 @@ test("a wrong secret is still 401; a right one passes the gate (404 until routin
   });
   expect(bad.status).toBe(401);
   expect(await bad.json()).toEqual({ error: "unauthorized" });
-  const ok = await SELF.fetch("https://relay.test/register", {
+  // Past the gate: /metrics needs no bearer, and a valid report is accepted (TelemetryDO is Task 8).
+  const ok = await SELF.fetch("https://relay.test/metrics", {
+    method: "POST",
+    headers: { "x-ping-secret": "test-secret", "content-type": "application/json" },
+    body: JSON.stringify({ msgId: "m", role: "receiver", rttMs: 5, marks: { woken: 0 } }),
+  });
+  expect(ok.status).toBe(204);
+  // Past the gate but no bearer: /register is a tokened route, so 401 comes from the route itself.
+  const noBearer = await SELF.fetch("https://relay.test/register", {
     method: "POST",
     headers: { "x-ping-secret": "test-secret" },
     body: "{}",
   });
-  expect(ok.status).toBe(404);
-  expect(await ok.json()).toEqual({ error: "not_found" });
+  expect(noBearer.status).toBe(401);
 });

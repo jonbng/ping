@@ -1,16 +1,33 @@
 // JSON routes for identity and friends. Returns null for paths it does not own.
+//
+// Runtime-neutral: both shells run this file. The event sink is injectable (the Bun shell passes its
+// in-process EventHub; the Workers shell passes an RPC shim to the user's Durable Object), and
+// stored assets (photos, WAVs) are served through an injected loader (files on the VPS, R2 objects
+// in the Workers shell) — same routes, same headers, different substrate.
 import { validateProfile, validateProfilePatch } from "./avatar";
-import type { EventHub, ServerEvent } from "./events";
+import type { ServerEvent } from "./events";
 import type { MessageLog } from "./history";
 import { MSG_ID_RE } from "./protocol";
 import { AlreadyFriendsError, type User, type UserStore } from "./users";
 
+/** What the REST layer needs to push an event to a user. EventHub satisfies this structurally. */
+export interface EventSink {
+  emit(userId: string, e: ServerEvent): void;
+}
+
+/** Serves a stored asset (a photo or a WAV) from wherever the shell keeps them. Null → 404. */
+export type AssetLoader = (
+  path: string | undefined,
+  init: { contentType: string; cacheControl?: string },
+) => Promise<Response | null>;
+
 export interface ApiDeps {
   users: UserStore;
-  hub: EventHub;
+  hub: EventSink;
   messages?: MessageLog;
   /** Live talk state for a friend as seen by me (live talk spec §5.1, §5.3). */
   presenceOf?: (me: string, friend: string) => { here: boolean; theirLatch: boolean; myLatch: boolean };
+  serveAsset: AssetLoader;
 }
 
 /** A phone photo, resized by the app, is well under this. */
@@ -98,15 +115,18 @@ export function createApi(deps: ApiDeps): (req: Request, url: URL, me: User | un
       const row = await messages.get(id);
       if (msgRoute![2] === "photo") {
         if (!row || (row.from !== me.id && row.to !== me.id)) return err(404, "not_found");
-        const path = await messages.photoPath(id);
-        if (!path || !(await Bun.file(path).exists())) return err(404, "not_found");
-        return new Response(Bun.file(path), { headers: { "content-type": "image/jpeg", "cache-control": "private, max-age=31536000, immutable" } });
+        const res = await deps.serveAsset(await messages.photoPath(id), {
+          contentType: "image/jpeg",
+          cacheControl: "private, max-age=31536000, immutable",
+        });
+        if (!res) return err(404, "not_found");
+        return res;
       }
       if (msgRoute![2] === "audio") {
         if (!row || (row.from !== me.id && row.to !== me.id)) return err(404, "not_found");
-        const path = await messages.audioPath(id);
-        if (!path || !(await Bun.file(path).exists())) return err(404, "not_found");
-        return new Response(Bun.file(path), { headers: { "content-type": "audio/wav" } });
+        const res = await deps.serveAsset(await messages.audioPath(id), { contentType: "audio/wav" });
+        if (!res) return err(404, "not_found");
+        return res;
       }
       if (!row || row.to !== me.id) return err(404, "not_found");
       if (await messages.markHeard(id, me.id)) hub.emit(me.id, { type: "heard", msgId: id, from: row.from });

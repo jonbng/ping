@@ -128,10 +128,20 @@ export async function startRelay(opts: RelayOptions): Promise<Relay> {
   const hub = new EventHub();
   const audioDir = opts.audioDir ?? mkdtempSync(join(tmpdir(), "ping-audio-"));
   const messages = new BunMessageLog(db, audioDir);
+  /** Serves a stored asset from the VPS disk (the Workers shell's twin reads R2 instead). */
+  const serveFile: import("./api").AssetLoader = async (path, init) => {
+    if (!path) return null;
+    const f = Bun.file(path);
+    if (!(await f.exists())) return null;
+    return new Response(f, {
+      headers: { "content-type": init.contentType, ...(init.cacheControl ? { "cache-control": init.cacheControl } : {}) },
+    });
+  };
   const api = createApi({
     users,
     hub,
     messages,
+    serveAsset: serveFile,
     presenceOf: (me, friend) => ({
       here: presence.isHere(friend),
       theirLatch: live.latchedWith(friend) === me,
