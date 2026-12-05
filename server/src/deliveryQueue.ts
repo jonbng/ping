@@ -5,8 +5,6 @@
 
 type Timer = unknown;
 
-export type FinishReason = "played" | "held" | "undeliverable" | "connect_timeout" | "no_ack";
-
 export interface DeliveryQueueOptions {
   deliver: (receiverId: string, msgId: string) => void;
   /** Called when the current message leaves the queue, with why. */
@@ -16,31 +14,59 @@ export interface DeliveryQueueOptions {
   clearTimer?: (h: Timer) => void;
   endAckFallbackMs?: number;
   connectTimeoutMs?: number;
+  /** Wall clock, for snapshot deadlines. Default Date.now. */
+  now?: () => number;
+}
+
+export type FinishReason = "played" | "held" | "undeliverable" | "connect_timeout" | "no_ack";
+
+/** What a current message's armed timer will do, and when — enough to survive a DO eviction. */
+export interface CurrentTimerInfo {
+  reason: FinishReason;
+  dueAt: number;
+}
+
+export interface CurrentSnapshot {
+  msgId: string;
+  connected: boolean;
+  timer?: CurrentTimerInfo;
+}
+
+/** Plain data (JSON-safe): everything the queue tracks, timers as absolute deadlines. */
+export interface QueueSnapshot {
+  queues: [string, string[]][];
+  currents: [string, CurrentSnapshot][];
+  transmitting: [string, number][];
+  receiverOf: [string, string][];
+  ended: string[];
 }
 
 interface Current {
   msgId: string;
   connected: boolean;
   timer?: Timer;
+  timerInfo?: CurrentTimerInfo;
 }
 
 export class DeliveryQueue {
-  private readonly queues = new Map<string, string[]>();
-  private readonly currents = new Map<string, Current>();
+  private queues = new Map<string, string[]>();
+  private currents = new Map<string, Current>();
   // Count, not a flag: a fast re-press opens a new /tx before the previous socket's end is processed.
-  private readonly transmitting = new Map<string, number>();
-  private readonly receiverOf = new Map<string, string>();
-  private readonly ended = new Set<string>();
+  private transmitting = new Map<string, number>();
+  private receiverOf = new Map<string, string>();
+  private ended = new Set<string>();
   private readonly setTimer: (fn: () => void, ms: number) => Timer;
   private readonly clearTimer: (h: Timer) => void;
   private readonly endAckFallbackMs: number;
   private readonly connectTimeoutMs: number;
+  private readonly now: () => number;
 
   constructor(private readonly opts: DeliveryQueueOptions) {
     this.setTimer = opts.setTimer ?? ((fn, ms) => setTimeout(fn, ms));
     this.clearTimer = opts.clearTimer ?? ((h) => clearTimeout(h as ReturnType<typeof setTimeout>));
     this.endAckFallbackMs = opts.endAckFallbackMs ?? 5_000;
     this.connectTimeoutMs = opts.connectTimeoutMs ?? 30_000;
+    this.now = opts.now ?? Date.now;
   }
 
   enqueue(receiverId: string, msgId: string): void {
@@ -57,6 +83,7 @@ export class DeliveryQueue {
     cur.connected = true;
     this.clearTimer(cur.timer);
     cur.timer = undefined;
+    cur.timerInfo = undefined;
     if (this.ended.has(msgId)) this.armEndFallback(receiverId, cur);
   }
 
@@ -111,6 +138,7 @@ export class DeliveryQueue {
 
   private armEndFallback(receiverId: string, cur: Current) {
     this.clearTimer(cur.timer);
+    cur.timerInfo = { reason: "no_ack", dueAt: this.now() + this.endAckFallbackMs };
     cur.timer = this.setTimer(() => this.finish(receiverId, "no_ack"), this.endAckFallbackMs);
   }
 
@@ -138,8 +166,42 @@ export class DeliveryQueue {
     if (q!.length === 0) this.queues.delete(receiverId);
     const cur: Current = { msgId: next, connected: false };
     // Push lost / receiver never shows up: give up on this one so the queue doesn't stall.
+    cur.timerInfo = { reason: "connect_timeout", dueAt: this.now() + this.connectTimeoutMs };
     cur.timer = this.setTimer(() => this.finish(receiverId, "connect_timeout"), this.connectTimeoutMs);
     this.currents.set(receiverId, cur);
     this.opts.deliver(receiverId, next);
+  }
+
+  /** Everything the queue tracks, as plain data with absolute timer deadlines. */
+  snapshot(): QueueSnapshot {
+    return {
+      queues: [...this.queues.entries()].map(([r, q]) => [r, [...q]]),
+      currents: [...this.currents.entries()].map(([r, c]) => [r, { msgId: c.msgId, connected: c.connected, timer: c.timerInfo }]),
+      transmitting: [...this.transmitting.entries()],
+      receiverOf: [...this.receiverOf.entries()],
+      ended: [...this.ended],
+    };
+  }
+
+  /**
+   * Rebuilds from a snapshot (a DO wake after eviction). Armed timers come back with their remaining
+   * time — the in-memory ones were lost with the isolate, the deadlines were not.
+   */
+  restore(s: QueueSnapshot): void {
+    this.queues = new Map(s.queues.map(([r, q]) => [r, [...q]]));
+    this.transmitting = new Map(s.transmitting);
+    this.receiverOf = new Map(s.receiverOf);
+    this.ended = new Set(s.ended);
+    this.currents = new Map(
+      s.currents.map(([r, c]) => {
+        const cur: Current = { msgId: c.msgId, connected: c.connected };
+        if (c.timer) {
+          cur.timerInfo = c.timer;
+          const remaining = Math.max(0, c.timer.dueAt - this.now());
+          cur.timer = this.setTimer(() => this.finish(r, c.timer!.reason), remaining);
+        }
+        return [r, cur];
+      }),
+    );
   }
 }

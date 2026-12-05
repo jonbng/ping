@@ -7,11 +7,13 @@ function fakeTimers() {
   let id = 0;
   const timers = new Map<number, { at: number; fn: () => void }>();
   return {
+    now: () => now,
     setTimer: (fn: () => void, ms: number) => {
       timers.set(++id, { at: now + ms, fn });
       return id;
     },
     clearTimer: (h: unknown) => void timers.delete(h as number),
+    evict: () => timers.clear(), // the isolate died: its in-memory timers are gone
     advance(ms: number) {
       const target = now + ms;
       for (;;) {
@@ -200,5 +202,78 @@ describe("DeliveryQueue", () => {
     q2.onUndeliverable("B", "a");
     expect(got).toEqual(["B:a", "B:b"]);
     expect(logs[0]).toMatch(/\[queue\] onFinished FAILED .*db down/);
+  });
+
+  // A DO wake after eviction: the isolate's timers are gone, the snapshot's deadlines are not.
+  describe("snapshot / restore", () => {
+    const boot = (t: ReturnType<typeof fakeTimers>, out: string[], fin?: string[]) =>
+      new DeliveryQueue({
+        deliver: (r, m) => out.push(`${r}:${m}`),
+        setTimer: t.setTimer,
+        clearTimer: t.clearTimer,
+        now: t.now,
+        onFinished: (r, m, why) => fin?.push(`${r}:${m}:${why}`),
+      });
+
+    test("a restored connect timeout fires with its remaining time", () => {
+      const t = fakeTimers();
+      const out: string[] = [];
+      const q = boot(t, out);
+      q.enqueue("B", "m1");
+      q.enqueue("B", "m2");
+      t.advance(10_000); // 20 s of the 30 s timeout left
+      const snap = q.snapshot();
+      t.evict(); // the isolate died with its timers
+      const revived = boot(t, out); // the DO woke: a fresh queue
+      revived.restore(snap);
+      t.advance(19_999);
+      expect(out).toEqual(["B:m1"]);
+      t.advance(1);
+      expect(out).toEqual(["B:m1", "B:m2"]);
+    });
+
+    test("a restored end-ack fallback fires as no_ack, and played cancels it", () => {
+      const t = fakeTimers();
+      const fin: string[] = [];
+      const q = boot(t, [], fin);
+      q.enqueue("B", "m1");
+      q.enqueue("B", "m2");
+      q.onRxConnected("B", "m1");
+      q.onMessageEnded("m1");
+      t.advance(1_000); // 4 s of the 5 s fallback left
+      t.evict(); // the isolate died with its timers
+      const revived = boot(t, [], fin);
+      revived.restore(q.snapshot());
+      t.advance(3_999);
+      expect(fin).toEqual([]);
+      t.advance(1);
+      expect(fin).toEqual(["B:m1:no_ack"]);
+      expect(revived.current("B")).toBe("m2");
+      // And a late played still cancels a restored fallback that has not fired yet.
+      revived.onRxConnected("B", "m2");
+      revived.onMessageEnded("m2");
+      t.evict(); // a second eviction: m2's fallback timer dies too
+      const q3 = boot(t, [], fin);
+      q3.restore(revived.snapshot());
+      q3.onPlayed("B", "m2");
+      expect(fin).toEqual(["B:m1:no_ack", "B:m2:played"]);
+      t.advance(60_000);
+      expect(fin).toEqual(["B:m1:no_ack", "B:m2:played"]); // the restored fallback was cancelled, nothing else armed
+    });
+
+    test("transmitting counts and the ended set survive a restore", () => {
+      const t = fakeTimers();
+      const out: string[] = [];
+      const q = boot(t, out);
+      q.setTransmitting("B", true);
+      q.setTransmitting("B", true);
+      q.enqueue("B", "m1");
+      const revived = boot(t, out);
+      revived.restore(q.snapshot());
+      revived.setTransmitting("B", false);
+      expect(out).toEqual([]); // one count still held
+      revived.setTransmitting("B", false);
+      expect(out).toEqual(["B:m1"]);
+    });
   });
 });
