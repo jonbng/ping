@@ -154,21 +154,38 @@ class Prefs(private val store: KeyValueStore) {
 
   fun declineHome(bssid: String) = store.putString("safety.homeDeclined.${normBssid(bssid)}", "1")
 
+  /** Reads and writes go through one process-wide lock (the tile, the module and the gate all change it). */
   var override: Override?
-    get() = readJson("safety.override") { o ->
-      when (o.getString("kind")) {
-        "loudOk" -> Override.LoudOk(o.getLong("untilMs"))
-        "quiet" -> Override.Quiet(o.getLong("untilMs"))
-        "quietUntilHome" -> Override.QuietUntilHome
-        else -> null
-      }
+    get() = synchronized(OVERRIDE_LOCK) { readOverride() }
+    set(v) = synchronized(OVERRIDE_LOCK) { writeOverride(v) }
+
+  /** Compare-and-set: clears the override only if [expected] holds for the stored one. True if it cleared it. */
+  fun clearOverrideIf(expected: (Override?) -> Boolean): Boolean = synchronized(OVERRIDE_LOCK) {
+    if (!expected(readOverride())) return false
+    writeOverride(null)
+    true
+  }
+
+  /** Read-modify-write under the lock; returns the stored result. */
+  fun updateOverride(f: (Override?) -> Override?): Override? = synchronized(OVERRIDE_LOCK) {
+    f(readOverride()).also(::writeOverride)
+  }
+
+  private fun readOverride(): Override? = readJson("safety.override") { o ->
+    when (o.getString("kind")) {
+      "loudOk" -> Override.LoudOk(o.getLong("untilMs"))
+      "quiet" -> Override.Quiet(o.getLong("untilMs"))
+      "quietUntilHome" -> Override.QuietUntilHome
+      else -> null
     }
-    set(v) = store.putString("safety.override", when (v) {
-      null -> null
-      is Override.LoudOk -> JSONObject().put("kind", "loudOk").put("untilMs", v.untilMs)
-      is Override.Quiet -> JSONObject().put("kind", "quiet").put("untilMs", v.untilMs)
-      Override.QuietUntilHome -> JSONObject().put("kind", "quietUntilHome")
-    }?.toString())
+  }
+
+  private fun writeOverride(v: Override?) = store.putString("safety.override", when (v) {
+    null -> null
+    is Override.LoudOk -> JSONObject().put("kind", "loudOk").put("untilMs", v.untilMs)
+    is Override.Quiet -> JSONObject().put("kind", "quiet").put("untilMs", v.untilMs)
+    Override.QuietUntilHome -> JSONObject().put("kind", "quietUntilHome")
+  }?.toString())
 
   fun lastKnockMs(friendId: String): Long =
     store.getString("safety.lastKnockMs.$friendId")?.toLongOrNull() ?: 0L
@@ -211,6 +228,7 @@ class Prefs(private val store: KeyValueStore) {
 
   companion object {
     private const val MAX_NIGHTS = 7
+    private val OVERRIDE_LOCK = Any()
 
     private fun requireValid(w: Window) {
       require(w.startMin in 0..1439 && w.endMin in 0..1439) { "sleep window minutes must be in 0..1439: $w" }

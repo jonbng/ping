@@ -25,6 +25,7 @@ class JitterBuffer(
   private var ended = false
   private var primed = false
   private var discarding = false
+  private var framesIn = 0L
 
   var firstPlayedSeq: Long? = null
     private set
@@ -36,8 +37,9 @@ class JitterBuffer(
   private var dry = false
 
   @Synchronized fun push(f: AudioFrame) {
-    if (discarding) return
+    if (discarding) { framesIn++; return }
     if (f.seq < nextSeq || frames.containsKey(f.seq)) return // late or duplicate
+    framesIn++
     frames[f.seq] = f
     received++
     val now = clock()
@@ -83,6 +85,9 @@ class JitterBuffer(
   }
 
   @Synchronized fun isDrained(): Boolean = ended && frames.isEmpty()
+
+  /** Frames that arrived for this message (duplicates aside), including those dropped after [discard]. */
+  @Synchronized fun framesReceived(): Long = framesIn
 
   /** The relay said the message is over (or the socket failed), whether or not frames are still queued. */
   @Synchronized fun isEnded(): Boolean = ended

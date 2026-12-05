@@ -126,4 +126,14 @@ class JitterBufferTest {
     jb.markEnded()
     assertTrue(jb.isEnded())
   }
+
+  @Test fun countsFramesReceivedEvenWhileDiscarding() {
+    val jb = JitterBuffer()
+    assertEquals(0L, jb.framesReceived())
+    jb.push(f(0)); jb.push(f(0)) // a duplicate isn't counted
+    assertEquals(1L, jb.framesReceived())
+    jb.discard()
+    jb.push(f(1)); jb.push(f(2))
+    assertEquals(3L, jb.framesReceived())
+  }
 }

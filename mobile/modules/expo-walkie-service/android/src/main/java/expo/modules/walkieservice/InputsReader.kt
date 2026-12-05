@@ -139,17 +139,38 @@ class InputsReader(ctx: Context, private val prefs: Prefs) {
     return Reading(inputs, detail)
   }
 
-  private fun outDev(d: AudioDeviceInfo): OutDev {
+  /** [OutDev.lookupOk] is false when a Bluetooth read threw (address, or the class guess for an unconfirmed device). */
+  internal fun outDev(d: AudioDeviceInfo): OutDev {
     if (d.type !in BT_TYPES) return OutDev(d.type)
-    val a = safeRead("btAddress", quiet = null) { d.address }?.takeIf { it.isNotBlank() }?.let(::normBtAddress)
-    return OutDev(d.type, a, a?.let(prefs::btKind), a != null && guessFromClass(a))
+    var addrOk = true
+    val a = try { d.address } catch (e: Exception) {
+      WalkieLog.i("inputs", "btAddress read failed: ${e.message}")
+      addrOk = false
+      null
+    }?.takeIf { it.isNotBlank() }?.let(::normBtAddress)
+    val kind = a?.let(prefs::btKind)
+    val guess = if (a != null && kind == null) guessFromClass(a) else false
+    return OutDev(d.type, a, kind, guess == true, lookupOk = addrOk && guess != null)
   }
 
+  /** null if the read threw. */
   @SuppressLint("MissingPermission")
-  private fun guessFromClass(address: String): Boolean = safeRead("btClass", quiet = false) {
+  private fun guessFromClass(address: String): Boolean? = safeRead("btClass", quiet = null) {
     val adapter = ctx.getSystemService(BluetoothManager::class.java)?.adapter ?: return@safeRead false
     val cls = adapter.getRemoteDevice(address).bluetoothClass ?: return@safeRead false
     guessBtHeadphones(cls.majorDeviceClass, cls.deviceClass)
+  }
+
+  /**
+   * What is playing right now: the track's [routed] device when known (the source of truth), else the media
+   * route read. Never throws. Blocking binder calls: call it off the main thread.
+   */
+  fun observe(routed: AudioDeviceInfo?): RouteObs {
+    if (routed != null) {
+      val d = try { outDev(routed) } catch (e: Exception) { null }
+      if (d != null) return observeRoute(listOf(d))
+    }
+    return observeRoute(readRoute().outputs)
   }
 
   companion object {
@@ -268,7 +289,46 @@ data class OutDev(
   val address: String? = null,
   val kind: BtKind? = null,
   val guessedHeadphones: Boolean = false,
+  /** False if reading the Bluetooth details threw: [kind]/[guessedHeadphones] may be wrong. */
+  val lookupOk: Boolean = true,
 )
+
+/** The kind of output, from its type alone: a change here is always a real change of device. */
+enum class OutCategory { BUILTIN, WIRED, BT, OTHER }
+
+fun outCategory(type: Int): OutCategory = when (type) {
+  in BUILTIN_TYPES -> OutCategory.BUILTIN
+  in WIRED_TYPES -> OutCategory.WIRED
+  in BT_TYPES -> OutCategory.BT
+  else -> OutCategory.OTHER
+}
+
+/** One look at the output: its route, the category of the device behind it (null when nothing could be read)
+ *  and whether its Bluetooth details were read cleanly. */
+data class RouteObs(val route: Route, val category: OutCategory?, val kindKnown: Boolean)
+
+/** Observes [outputs] with the same rules as the wake read ([routeFor]). No outputs = a failed read. */
+fun observeRoute(outputs: List<OutDev>): RouteObs {
+  if (outputs.isEmpty()) return RouteObs(Route.BT_UNKNOWN, null, false)
+  val route = routeFor(outputs)
+  if (route == Route.SPEAKER) return RouteObs(Route.SPEAKER, OutCategory.BUILTIN, true)
+  val dev = outputs.first { deviceRoute(it) == route }
+  return RouteObs(route, outCategory(dev.type), dev.lookupOk)
+}
+
+/**
+ * Whether a LOUD message must stop, given what the decision saw and what plays now. A change of device category
+ * always stops. Within one category only a clean read can stop it, so a failed Bluetooth lookup isn't taken for a
+ * change. When either side has no category (a failed read), a clean, different current read stops it.
+ */
+fun routeObsStops(decided: RouteObs, now: RouteObs): Boolean {
+  if (decided.category != null && now.category != null) {
+    if (decided.category != now.category) return true
+    if (!decided.kindKnown || !now.kindKnown) return false
+    return decided.route != now.route
+  }
+  return now.category != null && now.kindKnown && decided.route != now.route
+}
 
 /** Gravity mostly along −z: the screen faces the table. */
 internal fun isFaceDown(z: Float): Boolean = z < FACE_DOWN_Z
