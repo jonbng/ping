@@ -26,8 +26,7 @@ export default function Home() {
       </svg>
       <h1>Ping</h1>
       <p>
-        Hold to talk, and your friend hears you instantly, even on a locked
-        phone with the app closed.
+        Hold to talk, and your friend hears you instantly.
       </p>
       <nav className="downloads" aria-label="Get Ping">
         <a href={ANDROID_APK}>Android</a>
