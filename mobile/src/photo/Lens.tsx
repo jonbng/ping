@@ -36,7 +36,7 @@ const SQUEEZE = 0.08;
 const RING = 3;
 
 /** Everything around the blob (a margin wide enough to stay covered while squeezed), as one even-odd path. */
-function maskPath(shape: Avatar["shape"]): SkPath {
+export function maskPath(shape: Avatar["shape"]): SkPath {
   return Skia.PathBuilder.Make()
     .addRect(Skia.XYWHRect(-60, -60, 220, 220))
     .addPath(Skia.Path.MakeFromSVGString(shapePath(SHAPES[shape]))!)

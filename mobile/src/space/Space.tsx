@@ -17,7 +17,8 @@ import { RELAY_URL, SECRET } from "../config";
 import { loadIdentity, saveIdentity } from "../state/identity";
 import { api, startSession } from "../state/session";
 import { useStore, type Mode } from "../state/store";
-import { AddFriend } from "./AddFriend";
+import { ADD_FIELD_Y, AddFriend } from "./AddFriend";
+import { Scanner } from "../pingcode/Scanner";
 import { BlobMaker } from "./BlobMaker";
 import { cleanName, errorCopy, profilePatch } from "./forms";
 import { FriendBlob } from "./FriendBlob";
@@ -66,6 +67,8 @@ const THREAD_TOP = 236;
 const THREAD_BOTTOM = 660 - 92;
 /** Modes that settle back into the field on back / tapping empty space. */
 const AWAY: readonly Mode[] = ["focus", "me", "edit", "editSound", "add", "lens"];
+/** Scanning steps back to your code (add), not all the way out. */
+const toAdd = () => useStore.getState().setMode("add");
 
 function toField() {
   useStore.setState({ mode: "field", focusedId: null });
@@ -268,7 +271,7 @@ export function Space() {
   // Keep the low inputs (name, friend code) above the soft keyboard: lift the whole space just enough.
   const [rootH, setRootH] = useState(height);
   const inputBottom =
-    mode === "name" ? y(386) + NAME_STEP_BOTTOM : mode === "add" ? y(300) + 44 : making ? y(236) + 32 : 0;
+    mode === "name" ? y(386) + NAME_STEP_BOTTOM : mode === "add" ? y(ADD_FIELD_Y) + 48 : making ? y(236) + 32 : 0;
   const keyboard = useAnimatedKeyboard();
   const liftStyle = useAnimatedStyle(() => {
     const kb = keyboard.height.value;
@@ -297,6 +300,10 @@ export function Space() {
           useStore.getState().setMode("make");
           return true;
         }
+        if (m === "scan") {
+          toAdd();
+          return true;
+        }
         if (!AWAY.includes(m)) return false;
         toField();
         return true;
@@ -309,6 +316,7 @@ export function Space() {
     Keyboard.dismiss();
     // Invited: tapping the empty background says "not now".
     if (useCall.getState().phase === "invited") return useCall.getState().dismiss();
+    if (mode === "scan") return toAdd();
     if (AWAY.includes(mode)) toField();
   };
   const latchedWith = friends.find((f) => f.myLatch);
@@ -535,7 +543,7 @@ export function Space() {
               z={rowZ(f.id)}
               phase={-(i + 1) * 1.7}
               seat={waitingOn ? at(spots[ME]) : undefined}
-              dim={(call.phase === "waiting" && !waitingOn) || mode === "lens"}
+              dim={(call.phase === "waiting" && !waitingOn) || mode === "lens" || mode === "scan"}
               sub={
                 inCall && call.phase === "call" && !f.theirLatch
                   ? "holds to talk"
@@ -651,7 +659,17 @@ export function Space() {
           onSetHome={onSetHome}
         />
 
-        <AddFriend visible={mode === "add"} top={y(300)} busy={busy} onAdd={onAddFriend} />
+        <AddFriend
+          visible={mode === "add"}
+          spot={mode === "add" ? meSpot : undefined}
+          code={me?.code ?? ""}
+          color={me?.color ?? PLACEHOLDER.color}
+          y={y}
+          busy={busy}
+          onAdd={onAddFriend}
+          onScan={() => useStore.getState().setMode("scan")}
+        />
+        <Scanner avatar={me ?? PLACEHOLDER} spot={mode === "scan" ? meSpot : undefined} open={mode === "scan"} onCode={onAddFriend} />
         <PhotoViewer />
       </Animated.View>
     </View>

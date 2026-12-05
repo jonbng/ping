@@ -39,7 +39,10 @@ export const LENS: Spot = { x: 160, y: 236, size: 214 };
 const FOCUSED: Spot = { x: 160, y: 136, size: 140 };
 const ME_CENTER: Partial<Record<Mode, Spot>> = {
   me: { x: 160, y: 196, size: 150 },
-  add: { x: 160, y: 196, size: 150 },
+  // Your Ping code is drawn round your blob (pingcode/geometry: blob 86 of a 235-wide code).
+  add: { x: 160, y: 178, size: 92 },
+  // Scanning: your blob is the camera, like the photo lens.
+  scan: { x: 160, y: 214, size: 214 },
   edit: { x: 160, y: 156, size: 130 },
   name: { x: 160, y: 220, size: 120 },
   make: { x: 160, y: 156, size: 130 },

@@ -100,10 +100,11 @@ test("me and edit: me centered, friends in the row", () => {
   expect(e.b.y).toBe(610);
 });
 
-test("add: same as me", () => {
-  expect(layout("add", ["a"], null, { w: 320, h: 660 })).toEqual(
-    layout("me", ["a"], null, { w: 320, h: 660 }),
-  );
+test("add: you smaller, with room for your code round you; scan: you're the lens", () => {
+  const a = layout("add", ["a"], null, { w: 320, h: 660 });
+  expect(a.me).toEqual({ x: 160, y: 178, size: 92 });
+  expect(a.a.y).toBe(610);
+  expect(layout("scan", ["a"], null, { w: 320, h: 660 }).me).toEqual({ x: 160, y: 214, size: 214 });
 });
 
 test("name and make: me only, friends hidden", () => {
