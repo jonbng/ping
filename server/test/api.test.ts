@@ -13,7 +13,7 @@ function boot() {
     port: 0,
     secret: SECRET,
     log: () => {},
-    router: { wake: async () => ({ via: "none", sentAt: Date.now() }), attachControl: () => () => {} },
+    router: { wake: async () => ({ via: "none", sentAt: Date.now() }), notifyMissed: async () => {}, attachControl: () => () => {} },
   });
   return { http: `http://localhost:${relay.port}`, ws: `ws://localhost:${relay.port}` };
 }
