@@ -74,6 +74,18 @@ class WalkieModule : Module() {
       }
     }
 
+    AsyncFunction("getConfig") {
+      val p = Prefs.of(ctx)
+      val c = p.config ?: return@AsyncFunction null
+      mapOf(
+        "relayUrl" to c.relayUrl,
+        "deviceId" to c.deviceId,
+        "secret" to c.secret,
+        "displayName" to c.displayName,
+        "warmMode" to p.warmMode,
+      )
+    }
+
     AsyncFunction("startTransmitting") { to: String ->
       val pressAt = SystemClock.elapsedRealtime()
       if (ContextCompat.checkSelfPermission(ctx, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {

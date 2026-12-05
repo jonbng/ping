@@ -197,6 +197,12 @@ class RelayClient(private val cfg: WalkieConfig, private val http: OkHttpClient 
         .readTimeout(0, TimeUnit.MILLISECONDS) // websockets: no read timeout
         .pingInterval(20, TimeUnit.SECONDS)
         .build()
+        .also {
+          // Debug builds: expo-dev-launcher's network inspector instruments OkHttp and delayed our WebSocket
+          // upgrade by ~1 s. Disabled via expo-build-properties android.networkInspector=false (app.json); warn if it ever comes back.
+          if (it.interceptors.isNotEmpty() || it.networkInterceptors.isNotEmpty())
+            WalkieLog.i("http", "WARNING: OkHttp interceptors attached (latency may be skewed): ${it.interceptors} ${it.networkInterceptors}")
+        }
     }
     private val scheduler = Executors.newSingleThreadScheduledExecutor()
     private fun enc(s: String) = URLEncoder.encode(s, "UTF-8")
