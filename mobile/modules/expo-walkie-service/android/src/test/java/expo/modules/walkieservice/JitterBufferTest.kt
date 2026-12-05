@@ -104,4 +104,26 @@ class JitterBufferTest {
     assertNull(jb.pop())
     assertEquals(0, jb.underruns)
   }
+
+  @Test fun isEndedTrueAfterMarkEndedEvenWithFramesQueued() {
+    val jb = JitterBuffer()
+    jb.push(f(0)); jb.push(f(1))
+    assertFalse(jb.isEnded())
+    jb.markEnded()
+    assertTrue(jb.isEnded())
+    assertFalse(jb.isDrained()) // frames still queued: ended, not drained
+  }
+
+  @Test fun discardDropsQueuedAndLaterFramesButStillEnds() {
+    val jb = JitterBuffer()
+    (0L until 10L).forEach { jb.push(f(it)) }
+    jb.discard()
+    assertEquals(0L, jb.queuedMs())
+    (10L until 1_000L).forEach { jb.push(f(it)) } // a held message keeps streaming: nothing accumulates
+    assertEquals(0L, jb.queuedMs())
+    assertNull(jb.pop())
+    assertFalse(jb.isEnded())
+    jb.markEnded()
+    assertTrue(jb.isEnded())
+  }
 }
