@@ -39,6 +39,7 @@ class WalkieModule : Module() {
       WalkieLog.init(ctx)
       WalkieBus.listener = { name, body -> sendEvent(name, body) }
       SpareTx.setConfig(Prefs.of(ctx).config)
+      AppVisibility.foreground = appContext.currentActivity != null
       SpareTx.setForeground(appContext.currentActivity != null)
       MicPrewarm.setForeground(ctx, appContext.currentActivity != null)
       val cm = ctx.getSystemService(ConnectivityManager::class.java)
@@ -56,6 +57,7 @@ class WalkieModule : Module() {
 
     OnDestroy {
       WalkieBus.listener = null
+      AppVisibility.foreground = false
       SpareTx.setForeground(false)
       MicPrewarm.setForeground(ctx, false)
       networkCallback?.let { cb ->
@@ -66,10 +68,12 @@ class WalkieModule : Module() {
 
     // A pre-connected send socket only while the app is visible (spec C1: never a socket in the background).
     OnActivityEntersForeground {
+      AppVisibility.foreground = true
       SpareTx.setForeground(true)
       MicPrewarm.setForeground(ctx, true)
     }
     OnActivityEntersBackground {
+      AppVisibility.foreground = false
       SpareTx.setForeground(false)
       MicPrewarm.setForeground(ctx, false)
     }
