@@ -9,7 +9,7 @@
 // A 4401 on /events ends the session, clears the stored identity and resets the store to onboarding.
 import { AppState, type NativeEventSubscription } from "react-native";
 import * as Walkie from "../../modules/expo-walkie-service/src";
-import { createApi } from "../api/client";
+import { createApi, type ServerEvent } from "../api/client";
 import { connectEvents } from "../api/events";
 import { httpBase, RELAY_URL, SECRET } from "../config";
 import { clearPendingFocus } from "./deeplink";
@@ -17,6 +17,14 @@ import { clearIdentity } from "./identity";
 import { useStore } from "./store";
 
 let token: string | null = null;
+
+/** Relay events, after the store has applied them (for pills and other side effects outside the store). */
+type EventListener = (e: ServerEvent) => void;
+const eventListeners = new Set<EventListener>();
+export function onServerEvent(fn: EventListener): () => void {
+  eventListeners.add(fn);
+  return () => eventListeners.delete(fn);
+}
 let closeEvents: (() => void) | null = null;
 let appSub: NativeEventSubscription | null = null;
 
@@ -44,7 +52,16 @@ function open(t: string) {
     url: RELAY_URL,
     secret: SECRET,
     token: t,
-    onEvent: (e) => useStore.getState().applyEvent(e),
+    onEvent: (e) => {
+      useStore.getState().applyEvent(e);
+      for (const fn of eventListeners) {
+        try {
+          fn(e);
+        } catch (err) {
+          console.warn("event listener failed", err);
+        }
+      }
+    },
     onOpen: () => {
       api
         .friends()

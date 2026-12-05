@@ -21,6 +21,12 @@ let noteTimer: ReturnType<typeof setTimeout> | null = null;
  * is …" one) isn't replaced. Never throws.
  */
 export async function requestPermissions(opts: { batteryOfferAfterMs?: number } = {}): Promise<void> {
+  await askBasics();
+  await offerAfterPermissions(opts);
+}
+
+/** The microphone + notifications dialogs only. */
+export async function askBasics(): Promise<void> {
   if (Platform.OS !== "android") return;
 
   const wanted: Permission[] = [PermissionsAndroid.PERMISSIONS.RECORD_AUDIO];
@@ -36,6 +42,14 @@ export async function requestPermissions(opts: { batteryOfferAfterMs?: number } 
     hideStatus();
     console.warn("permission request failed", e);
   }
+}
+
+/**
+ * The pills that follow the dialogs: who transcribes, then (if the battery is `optimized`) the exemption offer.
+ * The playback safety steps run in between (Space), so these wait until they're done.
+ */
+export async function offerAfterPermissions(opts: { batteryOfferAfterMs?: number } = {}): Promise<void> {
+  if (Platform.OS !== "android") return;
   // In the pill sequence: after the ones the caller shows first (batteryOfferAfterMs), before the battery offer.
   const noteAt = opts.batteryOfferAfterMs ?? 0;
   if (noteTimer) clearTimeout(noteTimer);

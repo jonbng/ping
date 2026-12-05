@@ -1,6 +1,6 @@
 // The one screen (spec §5.2). Every state is a layout of the same blobs; nothing navigates.
 import { router, useFocusEffect } from "expo-router";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AppState, BackHandler, Keyboard, Pressable, StyleSheet, Text, useWindowDimensions, View } from "react-native";
 import Animated, {
   Easing,
@@ -25,7 +25,10 @@ import { createBusyGate, retryOnce } from "./gate";
 import { layout, ME, type Spot } from "./layout";
 import { MeCard } from "./MeCard";
 import { NameStep } from "./NameStep";
-import { requestPermissions } from "./permissions";
+import { askBasics, offerAfterPermissions } from "./permissions";
+import { SafetySteps } from "./SafetySteps";
+import { requestSafetyPermissions } from "./safetyPermissions";
+import { nextOverride, overrideLabel } from "./safety";
 import { showStatus } from "./StatusPill";
 import { Thread } from "./Thread";
 import { stopReplay } from "../talk/replay";
@@ -128,6 +131,63 @@ export function Space() {
 
   // A replay stops when focus changes (another friend, or leaving focus) and when the app leaves the foreground.
   useEffect(() => () => stopReplay(), [focusedId, mode]);
+  // Opening a friend clears their held-message notification and its count (playback safety, spec §6.4).
+  useEffect(() => {
+    if (focusedId) Walkie.clearHeld(focusedId).catch((e) => console.warn("clearHeld failed", e));
+  }, [focusedId]);
+
+  // The You state's safety row: refreshed whenever you open it, and every 30 s while it shows the time left.
+  const [safety, setSafety] = useState<Walkie.SafetyState | null>(null);
+  const [now, setNow] = useState(() => Date.now());
+  const refreshSafety = useCallback(() => {
+    Walkie.getSafety()
+      .then((st) => {
+        setSafety(st);
+        setNow(Date.now());
+      })
+      .catch((e) => console.warn("getSafety failed", e));
+  }, []);
+  useEffect(() => {
+    if (mode !== "me") return;
+    refreshSafety();
+    const t = setInterval(refreshSafety, 30_000);
+    return () => clearInterval(t);
+  }, [mode, refreshSafety]);
+  const onOverride = () => {
+    const next = nextOverride(safety?.override ?? null, safety?.hasHome === true);
+    Walkie.setOverride(next?.kind ?? null, next?.minutes)
+      .catch((e) => {
+        console.warn("setOverride failed", e);
+        showStatus("couldn't change that");
+      })
+      .finally(refreshSafety);
+  };
+  const onSetHome = () => {
+    void (async () => {
+      // Marking home needs location; ask for it here if onboarding was declined.
+      const g = await requestSafetyPermissions();
+      if (!g.location) {
+        showStatus("talkie needs your location for that", 2400);
+        return;
+      }
+      showStatus("finding where you are…", 0);
+      return Walkie.markHomeHere().catch(() => false);
+    })()
+      .then((ok) => {
+        if (ok === undefined) return;
+        showStatus(ok ? "home saved" : "couldn't tell where you are · try again by a window", 2400);
+        refreshSafety();
+      });
+  };
+
+  // After making your blob: the pills (your code, restart, battery) wait until the safety steps are done.
+  const afterSafety = useRef<(() => void) | null>(null);
+  const onSafetyDone = () => {
+    const then = afterSafety.current;
+    afterSafety.current = null;
+    useStore.setState({ mode: "field", focusedId: null });
+    then?.();
+  };
   useEffect(() => {
     const sub = AppState.addEventListener("change", (st) => {
       if (st !== "active") stopReplay();
@@ -178,6 +238,7 @@ export function Space() {
     useCallback(() => {
       const sub = BackHandler.addEventListener("hardwareBackPress", () => {
         const m = useStore.getState().mode;
+        if (m === "safety") return true; // the safety steps finish with "done"
         if (m === "make") {
           if (gate.isBusy()) return true; // creating you: stay put
           useStore.getState().setMode("name");
@@ -250,11 +311,15 @@ export function Space() {
       // Pills in sequence: your code, then (if configure failed) the restart line, then the battery offer.
       const restartAt = CODE_PILL_DELAY_MS + CODE_PILL_MS + 300;
       const batteryAt = (configured ? restartAt : restartAt + RESTART_PILL_MS + 300) + 100;
-      await requestPermissions({ batteryOfferAfterMs: batteryAt });
-      useStore.setState({ mode: "field", focusedId: null });
+      await askBasics();
       const code = created.code;
-      setTimeout(() => showStatus(`your code is ${code}`, CODE_PILL_MS), CODE_PILL_DELAY_MS);
-      if (!configured) setTimeout(() => showStatus(RESTART_PILL, RESTART_PILL_MS), restartAt);
+      afterSafety.current = () => {
+        void offerAfterPermissions({ batteryOfferAfterMs: batteryAt });
+        setTimeout(() => showStatus(`your code is ${code}`, CODE_PILL_MS), CODE_PILL_DELAY_MS);
+        if (!configured) setTimeout(() => showStatus(RESTART_PILL, RESTART_PILL_MS), restartAt);
+      };
+      // Playback safety (spec §6.6): right after the microphone and notifications.
+      useStore.setState({ mode: "safety", focusedId: null });
     });
   };
 
@@ -390,12 +455,17 @@ export function Space() {
           onDone={mode === "edit" ? finishEdit : finishMake}
         />
 
+        <SafetySteps visible={mode === "safety"} titleTop={y(250)} formTop={y(330)} onDone={onSafetyDone} />
+
         <MeCard
           visible={mode === "me"}
           code={me?.code ?? ""}
           top={y(300)}
           onEdit={onEdit}
           onAdd={() => useStore.getState().setMode("add")}
+          overrideText={overrideLabel(safety?.override ?? null, now)}
+          onOverride={onOverride}
+          onSetHome={onSetHome}
         />
 
         <AddFriend visible={mode === "add"} top={y(300)} busy={busy} onAdd={onAddFriend} />

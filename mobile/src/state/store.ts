@@ -2,7 +2,7 @@ import { create } from "zustand";
 import type { Friend, Me, MessageRow, ServerEvent, Stretch } from "../api/client";
 import { mergeStretches, upsertStretch } from "../talk/live";
 
-export type Mode = "name" | "make" | "field" | "focus" | "me" | "edit" | "add";
+export type Mode = "name" | "make" | "safety" | "field" | "focus" | "me" | "edit" | "add";
 
 export type StoreState = {
   me: Me | null;
@@ -201,6 +201,18 @@ export const useStore = create<StoreState>((set, get) => ({
           stretches: { ...s.stretches, [other]: upsertStretch(s.stretches[other] ?? [], e.stretch) },
           order: e.stretch.status === "open" ? [other, ...s.order.filter((x) => x !== other)] : s.order,
         });
+        return;
+      }
+      case "held": {
+        // The receiver's phone held it (playback safety, spec §6.4): mark the row in whichever thread has it.
+        let found = false;
+        const threads: Record<string, MessageRow[]> = {};
+        for (const [fid, rows] of Object.entries(s.threads)) {
+          threads[fid] = rows.some((r) => r.id === e.msgId)
+            ? ((found = true), rows.map((r) => (r.id === e.msgId ? { ...r, held: true } : r)))
+            : rows;
+        }
+        if (found) set({ threads });
         return;
       }
       case "heard": {

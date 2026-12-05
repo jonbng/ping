@@ -6,12 +6,14 @@ import { AppState, FlatList, Pressable, StyleSheet, View } from "react-native";
 import Animated, { Easing, useAnimatedStyle, useSharedValue, withTiming } from "react-native-reanimated";
 import type { Friend, MessageRow, Stretch } from "../api/client";
 import { lighten } from "../blob/geometry";
+import { takeReplayLatest } from "../state/deeplink";
 import { api } from "../state/session";
 import { useStore } from "../state/store";
 import { currentReplay, replay, stopReplay } from "../talk/replay";
 import { showVoiceLevel } from "../talk/useTalk";
 import { itemKey, threadItems, type ThreadItem } from "../talk/live";
 import { Bubble } from "./Bubble";
+import { latestUnheard } from "./safety";
 import { LiveBubble } from "./LiveBubble";
 import { createThreadLoader, justEnded, sortThread } from "./threadData";
 
@@ -58,7 +60,12 @@ export function Thread({ friend, visible, top, height, onBackground }: Props) {
   // Newest page on focus, and again when the app comes back (/events was closed meanwhile).
   useEffect(() => {
     if (!visible) return;
-    void loader.loadLatest(id);
+    void loader.loadLatest(id).then(() => {
+      // Opened from the held notification: play what they said (at Talkie's capped volume, see replay.ts).
+      if (!takeReplayLatest(id)) return;
+      const row = latestUnheard(useStore.getState().threads[id] ?? [], id);
+      if (row) replay(row, (v) => showVoiceLevel(id, v));
+    });
     void loadStretches(id);
     const sub = AppState.addEventListener("change", (s) => {
       if (s === "active") {
