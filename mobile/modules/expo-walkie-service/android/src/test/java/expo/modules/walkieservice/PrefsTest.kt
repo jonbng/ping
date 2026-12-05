@@ -15,6 +15,13 @@ class PrefsTest {
     assertEquals(cfg, Prefs(store).config)
   }
 
+  @Test fun tokenSurvivesANewInstance() {
+    val store = InMemoryKeyValueStore()
+    val cfg = WalkieConfig("wss://relay.example", "u1", "dev", "Mia", "tok")
+    Prefs(store).config = cfg
+    assertEquals("tok", Prefs(store).config?.token)
+  }
+
   @Test fun nullWhenNothingSaved() {
     assertNull(Prefs(InMemoryKeyValueStore()).config)
   }

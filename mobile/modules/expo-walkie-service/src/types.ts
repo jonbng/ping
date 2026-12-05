@@ -6,6 +6,8 @@ export type WalkieConfig = {
   deviceId: string;
   secret: string;
   displayName: string;
+  /** Per-user auth token issued by the relay. */
+  token: string;
 };
 
 /** Capture source experiment (spec C2): "voice" = VOICE_COMMUNICATION (echo cancellation), "mic" = plain MIC. */

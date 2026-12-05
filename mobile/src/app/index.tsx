@@ -88,7 +88,7 @@ export default function Spike() {
     const missing = await requestPermissions();
     if (missing.length) add(`permissions not granted: ${missing.join(", ")}`, "error");
     try {
-      await Walkie.configure({ relayUrl: RELAY_URL, deviceId, secret: SECRET, displayName });
+      await Walkie.configure({ relayUrl: RELAY_URL, deviceId, secret: SECRET, displayName, token: "" /* spike screen is replaced in a later task */ });
       setRegistered("yes");
       add(`registered as ${deviceId}`);
     } catch (e: any) {
