@@ -65,7 +65,7 @@ This cannot land in pieces: the moment the stores return Promises, every call si
 - [x] **Step 2: Implement** the interfaces, `Bun*` classes (async signatures over the same sync sqlite bodies; `hashToken` via `sha256Hex`), `transcribe.ts` option types.
 - [x] **Step 3: Update `server.ts`/`api.ts`/`index.ts`** call sites per the review focus (stash, serialized finish, fire-and-forget flows wrapped in `void …catch(log)`), then the two integration test boots.
 - [x] **Step 4: Run** `cd server && bun test` → all PASS (211), `bunx tsc --noEmit` clean, hand-boot smoke (`PING_SECRET=dev bun src/index.ts`) healthy. Absorbed the concurrent live-over-/ctl work (`45e1544`: hello caps, `txRoll`, steady marks, ElevenLabs scribe_v3_live) and re-ran the suite against it, per the [live-ctl handoff](2026-12-05-live-ctl-handoff.md) — the six `describe("live audio over /ctl (streams)")` tests pass, stash included (a rolled start's awaits are exactly the frame-race case). `startRelay` became async (it awaits its startup requeues) so the old invariant holds: once it resolves, every requeued job is already in its queue.
-- [ ] **Step 5: Commit** `refactor(server): async store interfaces, one codebase for the Bun and Workers shells`
+- [x] **Step 5: Commit** `refactor(server): async store interfaces, one codebase for the Bun and Workers shells` — done as `86654b9`
 
 ### Task 3: Workers scaffold
 
@@ -83,9 +83,12 @@ Notes from the build: the CF vitest package was renamed mid-2026 — `@cloudflar
 
 ### Task 4: D1/R2 stores
 
-**Files:** Create `server/workers/src/stores/d1Users.ts`, `d1Messages.ts`, `d1Live.ts`, `d1Registry.ts` — each `implements` the Task 2 interface over D1 (`prepare/bind/all`), audio/photo bytes in R2 (`audio/<msgId>.wav|jpg`). Test: each store exercised against miniflare's D1 + R2 bindings, including `open()` returning an id before the insert lands.
+**Files:** Create `server/workers/src/stores/d1Users.ts`, `d1Messages.ts`, `d1Live.ts`, `d1Registry.ts` — each `implements` the Task 2 interface over D1 (`prepare/bind/all`), audio/photo bytes in R2 (`audio/<msgId>.wav|jpg`, utterances at `audio/live/<id>.wav`). Test: each store exercised against miniflare's D1 + R2 bindings, including `open()` returning an id before the insert lands.
 
-- [ ] tests → implement → `bun run test:workers` PASS → Commit `feat(workers): D1/R2 store implementations`
+Notes from the build: importing the shared interfaces dragged the Bun-flavored implementations into the workers typecheck, so the split the design implied became literal — `users.ts`/`history.ts`/`live.ts`/`registry.ts` are now pure interfaces (+ `AlreadyFriendsError`, `LiveState`, `transcriptText`), and the Bun implementations moved to `users.bun.ts`/`history.bun.ts`/`liveLog.bun.ts`/`registry.bun.ts`. Both shells import the same pure files; only the Bun shell sees the `.bun.ts` ones. Migrations are read Node-side (`readD1Migrations`) and applied in the worker by `test/apply.ts` (`applyD1Migrations`); `reset()` + re-apply in `beforeEach` gives each test the fresh database the Bun tests get from `:memory:`. `D1LiveLog` serializes every statement on an internal chain so a close can never land before its open, and reads always see prior writes.
+
+- [x] tests → implement → `bun run test:workers` PASS (10 store tests + 3 smoke, real workerd; `bun test ./test` 211 PASS, both tscs clean)
+- [ ] Commit `feat(workers): D1/R2 store implementations`
 
 ### Task 5: Worker router
 
