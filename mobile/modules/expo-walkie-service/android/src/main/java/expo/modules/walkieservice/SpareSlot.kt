@@ -9,6 +9,8 @@ class SpareSlot<T>(
   private val factory: () -> T?,
   private val usable: (T) -> Boolean,
   private val close: (T) -> Unit,
+  /** False when building the next one is expensive and must not happen on the hot path; call [replace] later. */
+  private val refillOnTake: Boolean = true,
 ) {
   private var foreground = false
   private var spare: T? = null
@@ -27,7 +29,7 @@ class SpareSlot<T>(
     val s = spare
     spare = null
     val result = if (s != null && usable(s)) s else { s?.let(close); null }
-    if (foreground) spare = factory()
+    if (foreground && refillOnTake) spare = factory()
     return result
   }
 

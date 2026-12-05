@@ -8,7 +8,6 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
-import android.media.MediaRecorder
 import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
@@ -179,6 +178,7 @@ class WalkieService : Service() {
     val socket = early?.socket ?: (SpareTx.take(cfg) ?: RelayClient(cfg).connectTx())
       .also { it.begin(TxStart.json(cfg, to, msgId), TxStart.listener(msgId, marks)) }
     val s = TxSession(cfg, msgId, socket, marks)
+    val micSource = Capture.sourceFor(prefs.micSource)
     s.capture = Capture(
       onFrame = { socket.sendFrame(it) },
       onLive = {
@@ -192,7 +192,8 @@ class WalkieService : Service() {
       },
       onCreated = { marks.mark("micCreated") },
       onStarted = { marks.mark("micStarted") },
-      source = if (prefs.micSource == "mic") MediaRecorder.AudioSource.MIC else MediaRecorder.AudioSource.VOICE_COMMUNICATION,
+      source = micSource,
+      prebuilt = MicPrewarm.take(micSource),
     )
     tx = s
     acquireWakeLock()
@@ -206,6 +207,7 @@ class WalkieService : Service() {
     tx = null
     s.capture.stop()
     s.socket.end()
+    MicPrewarm.refresh() // the released recorder is gone: build the next one (only if the app is visible)
     val marks = s.marks.toMap()
     WalkieLog.i("tx", "end ${s.msgId} marks=$marks")
     postMetrics(RelayClient(s.cfg), s.msgId, "sender", marks)

@@ -70,4 +70,13 @@ class SpareSlotTest {
     assertEquals(2, made)
     assertNotNull(s.take())
   }
+
+  @Test fun noRefillOnTakeWhenDisabled() {
+    val s = SpareSlot(factory = { Sock(++made) }, usable = { true }, close = { it.closed = true }, refillOnTake = false)
+    s.setForeground(true)
+    s.take()
+    assertEquals(1, made) // the caller refills later with replace()
+    s.replace()
+    assertEquals(2, made)
+  }
 }

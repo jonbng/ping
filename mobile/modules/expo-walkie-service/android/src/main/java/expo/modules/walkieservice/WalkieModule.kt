@@ -39,6 +39,7 @@ class WalkieModule : Module() {
       WalkieBus.listener = { name, body -> sendEvent(name, body) }
       SpareTx.setConfig(Prefs.of(ctx).config)
       SpareTx.setForeground(appContext.currentActivity != null)
+      MicPrewarm.setForeground(ctx, appContext.currentActivity != null)
       val cm = ctx.getSystemService(ConnectivityManager::class.java)
       val cb = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) = SpareTx.onNetworkChanged()
@@ -55,6 +56,7 @@ class WalkieModule : Module() {
     OnDestroy {
       WalkieBus.listener = null
       SpareTx.setForeground(false)
+      MicPrewarm.setForeground(ctx, false)
       networkCallback?.let { cb ->
         try { ctx.getSystemService(ConnectivityManager::class.java).unregisterNetworkCallback(cb) } catch (_: Exception) {}
       }
@@ -62,8 +64,14 @@ class WalkieModule : Module() {
     }
 
     // A pre-connected send socket only while the app is visible (spec C1: never a socket in the background).
-    OnActivityEntersForeground { SpareTx.setForeground(true) }
-    OnActivityEntersBackground { SpareTx.setForeground(false) }
+    OnActivityEntersForeground {
+      SpareTx.setForeground(true)
+      MicPrewarm.setForeground(ctx, true)
+    }
+    OnActivityEntersBackground {
+      SpareTx.setForeground(false)
+      MicPrewarm.setForeground(ctx, false)
+    }
 
     AsyncFunction("configure") { cfg: Map<String, Any?>, promise: Promise ->
       val c = WalkieConfig(
@@ -75,6 +83,7 @@ class WalkieModule : Module() {
       val prefs = Prefs.of(ctx)
       prefs.config = c
       SpareTx.setConfig(c)
+      MicPrewarm.refresh() // the mic permission is usually granted just before configure()
       WalkieLog.i("module", "configured as ${c.deviceId} → ${c.relayUrl}")
       if (prefs.warmMode) WalkieService.start(ctx, Intent(WalkieService.ACTION_WARM).putExtra(WalkieService.EXTRA_ON, true))
 
@@ -153,6 +162,7 @@ class WalkieModule : Module() {
     AsyncFunction("setMicSource") { source: String ->
       if (source != "voice" && source != "mic") throw CodedException("E_BAD_ARG", "micSource must be voice or mic", null)
       Prefs.of(ctx).micSource = source
+      MicPrewarm.refresh()
     }
 
     AsyncFunction("getBatteryOptimizationStatus") {
