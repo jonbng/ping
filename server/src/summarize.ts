@@ -13,7 +13,7 @@ const SYSTEM =
   "quotes, and nothing that isn't in the transcript.";
 
 const ENDPOINT = "https://api.deepinfra.com/v1/openai/chat/completions";
-export const DEFAULT_SUMMARY_MODEL = "google/gemma-4-31B-it-turbo";
+export const DEFAULT_SUMMARY_MODEL = "deepseek-ai/DeepSeek-V4.1-Flash-1017";
 
 /** DeepInfra's OpenAI-compatible chat completions. */
 export class DeepInfraSummarizer implements Summarizer {

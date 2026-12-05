@@ -2,7 +2,7 @@
 // FCM_SERVICE_ACCOUNT (path; default ../secrets/fcm-service-account.json; FCM disabled if missing),
 // OPENAI_API_KEY (enables transcripts via gpt-4o-mini-transcribe; transcripts are "none" without it),
 // DEEPINFRA_API_KEY (enables summaries of long live stretches; none without it), DEEPINFRA_SUMMARY_MODEL
-// (default google/gemma-4-31B-it-turbo).
+// (default deepseek-ai/DeepSeek-V4.1-Flash-1017).
 import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { FcmSender, parseServiceAccount } from "./push/fcm";
