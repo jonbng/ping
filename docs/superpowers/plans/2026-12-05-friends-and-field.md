@@ -214,7 +214,7 @@ Expected: FAIL.
 
 Put the user from the token into the request context. In `api.ts`, export `createApi(deps: { users: UserStore; hub: EventHub; messages: MessageLog }): (req: Request, url: URL, me: User | undefined) => Promise<Response | null>`. Leave `messages` optional until Task 5. Add the `/events` WebSocket kind (`{ kind: "events"; userId }`), which subscribes to the hub.
 
-Every WebSocket (`/tx`, `/rx`, `/ctl`, `/events`) requires a valid `token`. If `deviceId` is present, it must equal the token's user id; reject with HTTP 401 before the upgrade.
+Every WebSocket (`/tx`, `/rx`, `/ctl`, `/events`) requires a valid `token`. If `deviceId` is present, it must equal the token's user id; reject with HTTP 401 before the upgrade. Exception: `/events` with a missing or invalid token is upgraded and then closed at once with code `4401`, because a browser-style WebSocket client can't see an HTTP 401; the app treats `4401` as "identity revoked".
 
 `POST /register` requires the token, and `deviceId` must equal the token's user.
 
