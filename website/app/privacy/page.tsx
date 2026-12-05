@@ -15,14 +15,14 @@ export default function PrivacyPage() {
       </Link>
       <h1>Privacy</h1>
       <p>
-        Ping is a voice messenger for friends. This is the whole policy —
-        there isn't much to it.
+        Ping is a voice messenger for friends. This is the whole policy.
+        There isn't much to it.
       </p>
 
       <h2>What's stored</h2>
       <ul>
         <li>
-          The name and look you pick — a color, a shape, a sound. No email, no
+          The name and look you pick: a color, a shape, a sound. No email, no
           phone number, no account.
         </li>
         <li>
@@ -40,7 +40,7 @@ export default function PrivacyPage() {
           go along as hints for accuracy.
         </li>
         <li>
-          Dubbing is off unless you turn it on — it, and summaries of long live
+          Dubbing is off unless you turn it on. It, and summaries of long live
           talks, run through ElevenLabs and DeepInfra.
         </li>
         <li>

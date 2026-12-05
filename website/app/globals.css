@@ -60,8 +60,44 @@ p {
 }
 
 footer {
-  margin-top: 44px;
+  margin-top: 36px;
   font-size: 0.95rem;
+}
+
+.downloads {
+  display: flex;
+  justify-content: center;
+  gap: 12px;
+  margin-top: 32px;
+}
+
+.downloads a {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 44px;
+  padding: 0 18px;
+  border-radius: 999px;
+  color: var(--ink);
+  background: #241f1b;
+  text-decoration: none;
+  font-size: 0.98rem;
+  transition-property: transform, background-color;
+  transition-duration: 160ms;
+  transition-timing-function: ease-out;
+}
+
+.downloads a:hover {
+  background: #2c2622;
+}
+
+.downloads a:active {
+  transform: scale(0.96);
+}
+
+.downloads a:focus-visible {
+  outline: 2px solid var(--coral);
+  outline-offset: 3px;
 }
 
 /* ─── the privacy page: a readable left-aligned column ─────────────────── */

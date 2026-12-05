@@ -1,5 +1,8 @@
 import Link from "next/link";
 
+const ANDROID_APK = "https://dl.joinping.dk/ping.apk";
+const IOS_TESTFLIGHT = "https://testflight.apple.com/join/QWTWRwQ1";
+
 export default function Home() {
   return (
     <main>
@@ -23,9 +26,13 @@ export default function Home() {
       </svg>
       <h1>Ping</h1>
       <p>
-        Hold to talk, and your friend hears you instantly — even on a locked
+        Hold to talk, and your friend hears you instantly, even on a locked
         phone with the app closed.
       </p>
+      <nav className="downloads" aria-label="Get Ping">
+        <a href={ANDROID_APK}>Android</a>
+        <a href={IOS_TESTFLIGHT}>iOS</a>
+      </nav>
       <footer>
         <Link href="/privacy">Privacy</Link>
       </footer>
