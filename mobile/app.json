@@ -45,7 +45,8 @@
       ],
       "expo-dev-client",
       "expo-secure-store",
-      "expo-audio"
+      "expo-audio",
+      "./plugins/withReleaseSigning"
     ],
     "experiments": {
       "typedRoutes": true,
