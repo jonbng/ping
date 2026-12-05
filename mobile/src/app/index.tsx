@@ -38,6 +38,7 @@ export default function Spike() {
   const [peer, setPeer] = useState<string>("B");
   const [registered, setRegistered] = useState<"no" | "yes" | "warm-only">("no");
   const [warm, setWarm] = useState(false);
+  const [micSource, setMicSourceState] = useState<Walkie.MicSource>("voice");
   const [battery, setBattery] = useState("?");
   const [talking, setTalking] = useState<"idle" | "waiting" | "live">("idle");
   const [lastMarks, setLastMarks] = useState<string>("");
@@ -55,6 +56,7 @@ export default function Spike() {
       setDeviceId(c.deviceId);
       setDisplayName(c.displayName);
       setWarm(c.warmMode);
+      setMicSourceState(c.micSource);
       add(`loaded saved config: ${c.deviceId} @ ${c.relayUrl}`);
       if (c.relayUrl !== RELAY_URL || c.secret !== SECRET) add("saved relay/secret differ — tap Register to update", "error");
     });
@@ -117,6 +119,16 @@ export default function Spike() {
     add("▶ released", "out");
   };
 
+  const chooseMic = async (s: Walkie.MicSource) => {
+    try {
+      await Walkie.setMicSource(s);
+      setMicSourceState(s);
+      add(`mic source ${s}`);
+    } catch (e: any) {
+      add(`mic source failed: ${e.code ?? ""} ${e.message}`, "error");
+    }
+  };
+
   const toggleWarm = async (on: boolean) => {
     setWarm(on);
     try {
@@ -154,6 +166,14 @@ export default function Spike() {
       <View style={[styles.row, { alignItems: "center" }]}>
         <Text style={{ flex: 1 }}>Warm mode (always connected)</Text>
         <Switch value={warm} onValueChange={toggleWarm} />
+      </View>
+      <View style={[styles.row, { alignItems: "center" }]}>
+        <Text style={{ width: 60 }}>Mic</Text>
+        {(["voice", "mic"] as const).map((s) => (
+          <Pressable key={s} onPress={() => chooseMic(s)} style={[styles.chip, micSource === s && styles.chipOn]}>
+            <Text style={micSource === s ? { color: "white" } : undefined}>{s}</Text>
+          </Pressable>
+        ))}
       </View>
       <View style={[styles.row, { alignItems: "center" }]}>
         <Text style={{ flex: 1 }}>Battery optimization: {battery}</Text>

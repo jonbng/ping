@@ -109,6 +109,7 @@ class WalkieModule : Module() {
         "secret" to c.secret,
         "displayName" to c.displayName,
         "warmMode" to p.warmMode,
+        "micSource" to p.micSource,
       )
     }
 
@@ -147,6 +148,11 @@ class WalkieModule : Module() {
       if (on && Prefs.of(ctx).config == null) throw CodedException("E_NOT_CONFIGURED", "register first", null)
       Prefs.of(ctx).warmMode = on
       WalkieService.start(ctx, Intent(WalkieService.ACTION_WARM).putExtra(WalkieService.EXTRA_ON, on), foreground = on)
+    }
+
+    AsyncFunction("setMicSource") { source: String ->
+      if (source != "voice" && source != "mic") throw CodedException("E_BAD_ARG", "micSource must be voice or mic", null)
+      Prefs.of(ctx).micSource = source
     }
 
     AsyncFunction("getBatteryOptimizationStatus") {

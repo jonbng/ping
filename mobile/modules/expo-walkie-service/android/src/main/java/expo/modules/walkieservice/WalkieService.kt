@@ -8,6 +8,7 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.media.MediaRecorder
 import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
@@ -191,6 +192,7 @@ class WalkieService : Service() {
       },
       onCreated = { marks.mark("micCreated") },
       onStarted = { marks.mark("micStarted") },
+      source = if (prefs.micSource == "mic") MediaRecorder.AudioSource.MIC else MediaRecorder.AudioSource.VOICE_COMMUNICATION,
     )
     tx = s
     acquireWakeLock()

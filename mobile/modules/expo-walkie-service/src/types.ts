@@ -8,6 +8,9 @@ export type WalkieConfig = {
   displayName: string;
 };
 
+/** Capture source experiment (spec C2): "voice" = VOICE_COMMUNICATION (echo cancellation), "mic" = plain MIC. */
+export type MicSource = "voice" | "mic";
+
 export type BatteryOptimizationStatus = "exempt" | "optimized" | "unknown";
 
 export type PushTokenEvent = { token: string; platform: "android" };

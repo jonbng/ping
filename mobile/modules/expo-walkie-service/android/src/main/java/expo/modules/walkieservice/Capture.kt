@@ -7,7 +7,9 @@ import android.media.MediaRecorder
 
 /**
  * Mic capture: 16 kHz mono PCM16, 20 ms frames (320 samples = 640 bytes).
- * VOICE_COMMUNICATION source gives us the platform's echo cancellation / noise suppression.
+ * [source] VOICE_COMMUNICATION gives the platform's echo cancellation / noise suppression; MIC starts plainer.
+ * The talk cue ([onLive]) fires as soon as recording has started: from then on every sample is captured
+ * and sent from frame 0, so the user can talk without waiting for the first full frame.
  * Caller must hold RECORD_AUDIO.
  */
 class Capture(
@@ -16,6 +18,7 @@ class Capture(
   private val onError: (String) -> Unit = {},
   private val onCreated: () -> Unit = {},
   private val onStarted: () -> Unit = {},
+  private val source: Int = MediaRecorder.AudioSource.VOICE_COMMUNICATION,
 ) {
   @Volatile private var running = false
   private var thread: Thread? = null
@@ -27,7 +30,7 @@ class Capture(
     thread = Thread({
       val minBuf = AudioRecord.getMinBufferSize(SAMPLE_RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
       val rec = AudioRecord(
-        MediaRecorder.AudioSource.VOICE_COMMUNICATION,
+        source,
         SAMPLE_RATE,
         AudioFormat.CHANNEL_IN_MONO,
         AudioFormat.ENCODING_PCM_16BIT,
@@ -39,8 +42,8 @@ class Capture(
         rec.startRecording()
         check(rec.recordingState == AudioRecord.RECORDSTATE_RECORDING) { "microphone busy (recording did not start)" }
         onStarted()
+        onLive() // Tmic, the talk cue
         var seq = 0L
-        var live = false
         while (running) {
           val buf = ByteArray(FRAME_BYTES)
           var read = 0
@@ -50,7 +53,6 @@ class Capture(
             read += n
           }
           if (read < FRAME_BYTES) break
-          if (!live) { live = true; onLive() } // first real audio = Tmic, the talk cue
           onFrame(AudioFrame(seq, seq * FRAME_MS, buf))
           seq++
         }

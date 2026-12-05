@@ -25,4 +25,11 @@ class PrefsTest {
     Prefs(store).warmMode = true
     assertTrue(Prefs(store).warmMode)
   }
+
+  @Test fun micSourceDefaultsToVoiceAndPersists() {
+    val store = InMemoryKeyValueStore()
+    assertEquals("voice", Prefs(store).micSource)
+    Prefs(store).micSource = "mic"
+    assertEquals("mic", Prefs(store).micSource)
+  }
 }
