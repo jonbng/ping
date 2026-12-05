@@ -1,0 +1,32 @@
+import { describe, expect, test } from "bun:test";
+import { computeBreakdown, formatLine } from "../src/metrics";
+
+describe("computeBreakdown", () => {
+  const server = { relayStart: 10_000, pushSent: 10_050, pushVia: "fcm", rxAccepted: 10_600 };
+  const sender = { rttMs: 40, marks: { press: 0, startSent: 5, mic: 180 } };
+  const receiver = {
+    rttMs: 60,
+    marks: { woken: 0, rxConnected: 200, audioActive: 380, firstAudioOut: 450, firstWordSeq0Played: 1 },
+  };
+
+  test("anchors device marks to the relay clock", () => {
+    const b = computeBreakdown(server, sender, receiver);
+    // T0 = 10000 - 20 - 5 = 9975; T3 = 10600 + 30 - 200 = 10430; T6 = 10430 + 450 = 10880
+    expect(b.total).toBe(905);
+    expect(b.pressToRelay).toBe(25);
+    expect(b.relayToPush).toBe(50);
+    expect(b.pushToWoken).toBe(380);
+    expect(b.wokenToRx).toBe(200);
+    expect(b.rxToAudioActive).toBe(180);
+    expect(b.audioActiveToFirstOut).toBe(70);
+    expect(b.senderMicWait).toBe(180);
+    expect(b.seq0Played).toBe(true);
+  });
+
+  test("formatLine includes msgId, via and total", () => {
+    const line = formatLine("m1", computeBreakdown(server, sender, receiver), "fcm");
+    expect(line).toContain("m1");
+    expect(line).toContain("via=fcm");
+    expect(line).toContain("total=905ms");
+  });
+});
