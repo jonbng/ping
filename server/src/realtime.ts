@@ -2,6 +2,7 @@
 // gpt-live-transcribe. The relay feeds it each frame as it arrives, shows the text-so-far to both people, and
 // saves the final transcript. Any failure rejects `finish()`, and the caller falls back to the batch
 // Transcriber on the saved audio.
+import { cleanKeywords, type SpeechContext } from "./transcribe";
 
 /** One message or utterance being transcribed while it's said. */
 export interface LiveTranscript {
@@ -15,8 +16,11 @@ export interface LiveTranscript {
 
 export interface StreamingTranscriber {
   /** `onText` gets the whole text so far, trimmed, each time it grows. */
-  open(onText: (soFar: string) => void): LiveTranscript;
+  open(onText: (soFar: string) => void, context?: SpeechContext): LiveTranscript;
 }
+
+/** Latency vs accuracy: higher waits for more audio before emitting text. */
+export type StreamDelay = "minimal" | "low" | "medium" | "high" | "xhigh";
 
 /** The subset of WebSocket the session uses, so tests can fake it. */
 export interface SocketLike {
@@ -33,6 +37,9 @@ const RATE = 24_000;
 
 export interface RealtimeOptions {
   model?: string;
+  /** Languages to expect (ISO 639-1), e.g. ["da", "en"]. */
+  languages?: string[];
+  delay?: StreamDelay;
   /** How long to wait for the final transcript after the audio ends. Default 15000. */
   finalTimeoutMs?: number;
   connect?: (url: string, headers: Record<string, string>) => SocketLike;
@@ -45,14 +52,17 @@ export class OpenAiRealtimeTranscriber implements StreamingTranscriber {
     private readonly opts: RealtimeOptions = {},
   ) {}
 
-  open(onText: (soFar: string) => void): LiveTranscript {
+  open(onText: (soFar: string) => void, context?: SpeechContext): LiveTranscript {
     const connect = this.opts.connect ?? ((url, headers) => new WebSocket(url, { headers } as any) as unknown as SocketLike);
-    return new RealtimeSession(
-      connect(URL, { Authorization: `Bearer ${this.apiKey}` }),
-      this.opts.model ?? "gpt-live-transcribe",
-      this.opts.finalTimeoutMs ?? 15_000,
-      onText,
-    );
+    const keywords = cleanKeywords(context?.keywords ?? []);
+    const transcription = {
+      model: this.opts.model ?? "gpt-live-transcribe",
+      ...(this.opts.languages?.length ? { languages: this.opts.languages } : {}),
+      ...(this.opts.delay ? { delay: this.opts.delay } : {}),
+      ...(context?.prompt ? { prompt: context.prompt } : {}),
+      ...(keywords.length ? { keywords } : {}),
+    };
+    return new RealtimeSession(connect(URL, { Authorization: `Bearer ${this.apiKey}` }), transcription, this.opts.finalTimeoutMs ?? 15_000, onText);
   }
 }
 
@@ -69,7 +79,7 @@ class RealtimeSession implements LiveTranscript {
 
   constructor(
     private readonly ws: SocketLike,
-    private readonly model: string,
+    private readonly transcription: Record<string, unknown>,
     private readonly finalTimeoutMs: number,
     private readonly onText: (soFar: string) => void,
   ) {
@@ -128,7 +138,7 @@ class RealtimeSession implements LiveTranscript {
         this.ws.send(
           JSON.stringify({
             type: "session.update",
-            session: { type: "transcription", audio: { input: { format: { type: "audio/pcm", rate: RATE }, transcription: { model: this.model }, turn_detection: null } } },
+            session: { type: "transcription", audio: { input: { format: { type: "audio/pcm", rate: RATE }, transcription: this.transcription, turn_detection: null } } },
           }),
         );
         return;

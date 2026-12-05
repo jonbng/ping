@@ -174,6 +174,14 @@ export class LiveLog {
       .run(u.id, u.stretchId, u.speaker, u.startedAt, u.endedAt, path);
   }
 
+  /** Who said it and who they were talking to. */
+  utteranceParties(id: string): { speaker: string; other: string } | undefined {
+    const r = this.db
+      .query("SELECT u.speaker, s.a, s.b FROM live_utterances u JOIN live_stretches s ON s.id = u.stretch_id WHERE u.id = ?")
+      .get(id) as { speaker: string; a: string; b: string } | null;
+    return r ? { speaker: r.speaker, other: r.speaker === r.a ? r.b : r.a } : undefined;
+  }
+
   utterancePath(id: string): string | undefined {
     const r = this.db.query("SELECT audio_path FROM live_utterances WHERE id = ?").get(id) as { audio_path: string | null } | null;
     return r?.audio_path ?? undefined;

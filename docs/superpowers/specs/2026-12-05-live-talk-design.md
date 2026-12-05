@@ -63,7 +63,7 @@ All three keep the buffered relay for cold wakes. They differ in how audio trave
 ## 5. The experience
 
 ### 5.1 Presence ("here")
-- A person is **here** while Talkie is in the foreground on their phone, on any state of the field (not only in your Focus). Locking the screen or going Home means not here. The screen turning off because the phone is held to the ear (proximity sensor, §5.6) does **not** count as leaving.
+- A person is **here** while Talkie is in the foreground on their phone, on any state of the field (not only in your Focus). Locking the screen or going Home means not here, with one exception: **during a call, the screen turning off keeps you here** (Jonathan, 2026-12-05), so a call goes on with the phone in a pocket. During a call, going Home, switching apps, or unlocking into another app ends it.
 - **Away vs. here is in the eyes** (decided with Jonathan, 2026-12-05, from the call prototype): a friend who is away looks drowsy, lids half down (eyes at ~42% height, a little lower). A friend who is here has their eyes fully open, and about once every 6 s glances up toward your blob in the corner for a second. No green dot, no badge. Richer states (sleeping, in school…) are a later idea.
 - Presence changes are pushed over `/events` (§6.1) and settle within about a second.
 
@@ -92,7 +92,8 @@ Revised 2026-12-05 with Jonathan, from two prototypes (`.superpowers/brainstorm/
 - The latch is offered only when the friend is here, engages at once on the phone, and is confirmed by the relay. If the relay rejects it (they just left), the call ends with "{name} isn't here", and what you said so far is kept as a held message.
 - **One latch at a time:** holding someone else ends the current one.
 - **The friend leaves** (screen off, app backgrounded) while you're locked in: the call ends ("{name} left"). The last thing you said before they left reaches them as a normal message through the cold path, cut from the last pause of 1 s or more within the final ~10 s, or the whole current utterance if there's no such pause. Words they already heard live may arrive again; that's accepted.
-- **You leave** the app: the call ends and capture stops. Talkie never keeps a latched mic running in the background. *(Open: whether an active call should survive the screen turning off, e.g. phone in a pocket with headphones. Jonathan's call.)*
+- **The screen turns off** during a call (locked, or it times out): the call goes on. Your mic keeps running under the microphone foreground service, and you stay "here". If you unlock into something other than Talkie (not back in front within ~1.5 s), that's leaving. *(Decided by Jonathan, 2026-12-05.)*
+- **You leave** the app (Home, another app): the call ends and capture stops. Talkie never keeps a latched mic running once you've gone elsewhere.
 
 ### 5.4 History
 - A **live stretch** starts when either person latches and ends when neither is latched (plus a few seconds of grace, so an unlatch and re-latch don't split it).

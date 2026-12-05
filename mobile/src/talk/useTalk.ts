@@ -417,7 +417,10 @@ export function useTalkEvents(): void {
       AppState.addEventListener("change", (state) => {
         if (state === "active") return;
         if (current) stopTalk(current);
-        useCall.getState().clear(); // leaving the app ends the call (the native side releases the latch)
+        // A call goes on with the screen off; the native side ends it if you really left (Home, another app),
+        // and its latch "off" clears it here. Waiting or invited ends with the app.
+        const call = useCall.getState();
+        if (call.phase !== "call") call.clear();
       }),
       Walkie.addListener("onLatch", (e) => {
         const store = useStore.getState();

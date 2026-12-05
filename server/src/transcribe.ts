@@ -1,27 +1,56 @@
-// Speech-to-text for ended messages: a one-at-a-time queue with a single retry, and an OpenAI transcriber.
+// Speech-to-text on saved audio (the fallback when streaming fails, and after a restart): a one-at-a-time
+// queue with a single retry, and an OpenAI gpt-transcribe transcriber.
+
+/** Hints that help recognition: what the recording is, and names it may contain. */
+export interface SpeechContext {
+  prompt?: string;
+  keywords?: string[];
+}
+
+/** Keywords must be single-line and free of < and > (the API rejects the whole request otherwise). */
+export function cleanKeywords(words: readonly string[], max = 30): string[] {
+  const out: string[] = [];
+  for (const w of words) {
+    const k = w.replace(/[<>\r\n]+/g, " ").trim().slice(0, 60);
+    if (k && !out.includes(k)) out.push(k);
+    if (out.length >= max) break;
+  }
+  return out;
+}
 
 export interface Transcriber {
-  transcribe(file: Uint8Array, mime: string): Promise<string>;
+  transcribe(file: Uint8Array, mime: string, context?: SpeechContext): Promise<string>;
 }
 
 const ENDPOINT = "https://api.openai.com/v1/audio/transcriptions";
 
+export interface OpenAiTranscriberOptions {
+  model?: string;
+  /** Languages to expect (ISO 639-1), e.g. ["da", "en"]. */
+  languages?: string[];
+  fetchFn?: typeof fetch;
+  timeoutMs?: number;
+}
+
 export class OpenAiTranscriber implements Transcriber {
   constructor(
     private readonly apiKey: string,
-    private readonly fetchFn: typeof fetch = fetch,
-    private readonly timeoutMs = 60_000,
+    private readonly opts: OpenAiTranscriberOptions = {},
   ) {}
 
-  async transcribe(file: Uint8Array, mime: string): Promise<string> {
+  async transcribe(file: Uint8Array, mime: string, context?: SpeechContext): Promise<string> {
     const form = new FormData();
-    form.set("model", "gpt-4o-mini-transcribe");
+    form.set("model", this.opts.model ?? "gpt-transcribe");
     form.set("file", new File([new Uint8Array(file)], "message.wav", { type: mime }));
-    const res = await this.fetchFn(ENDPOINT, {
+    for (const l of this.opts.languages ?? []) form.append("languages[]", l);
+    if (context?.prompt) form.set("prompt", context.prompt);
+    for (const k of cleanKeywords(context?.keywords ?? [])) form.append("keywords[]", k);
+    const fetchFn = this.opts.fetchFn ?? fetch;
+    const res = await fetchFn(ENDPOINT, {
       method: "POST",
       headers: { Authorization: `Bearer ${this.apiKey}` },
       body: form,
-      signal: AbortSignal.timeout(this.timeoutMs),
+      signal: AbortSignal.timeout(this.opts.timeoutMs ?? 60_000),
     });
     if (!res.ok) {
       const body = await res.text().catch(() => "");
@@ -38,6 +67,8 @@ export interface TranscriptionQueueOptions {
   transcriber?: Transcriber;
   load(id: string): Promise<{ bytes: Uint8Array; mime: string } | undefined>;
   save(id: string, status: TranscriptStatus, text?: string): void;
+  /** Names and setting for this recording. */
+  context?: (id: string) => SpeechContext | undefined;
   log?: (line: string) => void;
 }
 
@@ -92,7 +123,7 @@ export class TranscriptionQueue {
         let lastErr: unknown;
         for (let attempt = 1; attempt <= MAX_ATTEMPTS && text === undefined; attempt++) {
           try {
-            text = await this.opts.transcriber!.transcribe(file.bytes, file.mime);
+            text = await this.opts.transcriber!.transcribe(file.bytes, file.mime, this.opts.context?.(id));
           } catch (e) {
             lastErr = e;
           }

@@ -28,22 +28,34 @@ test("OpenAiTranscriber sends model + file and returns trimmed text", async () =
     init = i;
     return new Response(JSON.stringify({ text: " hej " }), { status: 200 });
   }) as unknown as typeof fetch;
-  const t = new OpenAiTranscriber("sk-secret", fakeFetch);
+  const t = new OpenAiTranscriber("sk-secret", { fetchFn: fakeFetch });
   const text = await t.transcribe(new Uint8Array([1, 2, 3]), "audio/wav");
   expect(text).toBe("hej");
   expect(url).toBe("https://api.openai.com/v1/audio/transcriptions");
   expect((init!.headers as Record<string, string>).Authorization).toBe("Bearer sk-secret");
   const form = init!.body as FormData;
-  expect(form.get("model")).toBe("gpt-4o-mini-transcribe");
+  expect(form.get("model")).toBe("gpt-transcribe");
+  expect(form.getAll("languages[]")).toEqual([]);
+  expect(form.get("prompt")).toBeNull();
   const file = form.get("file") as File;
   expect(file.name.endsWith(".wav")).toBe(true);
   expect(file.type).toBe("audio/wav");
   expect(file.size).toBe(3);
 });
 
+test("OpenAiTranscriber sends languages, the prompt and cleaned keywords", async () => {
+  let form: FormData | undefined;
+  const fakeFetch = (async (_u: any, i: any) => ((form = i.body), new Response('{"text":"x"}'))) as unknown as typeof fetch;
+  const t = new OpenAiTranscriber("k", { fetchFn: fakeFetch, languages: ["da", "en"] });
+  await t.transcribe(new Uint8Array([1]), "audio/wav", { prompt: "A voice message from Ann to Bo.", keywords: ["Ann", "Bo", "Ann", "<b>Ole\n", " "] });
+  expect(form!.getAll("languages[]")).toEqual(["da", "en"]);
+  expect(form!.get("prompt")).toBe("A voice message from Ann to Bo.");
+  expect(form!.getAll("keywords[]")).toEqual(["Ann", "Bo", "b Ole"]);
+});
+
 test("OpenAiTranscriber throws with status and body, never the key", async () => {
   const fakeFetch = (async () => new Response("bad things", { status: 401 })) as unknown as typeof fetch;
-  const t = new OpenAiTranscriber("sk-secret", fakeFetch);
+  const t = new OpenAiTranscriber("sk-secret", { fetchFn: fakeFetch });
   const err = await t.transcribe(new Uint8Array([1]), "audio/wav").catch((e) => e as Error);
   expect(err).toBeInstanceOf(Error);
   expect((err as Error).message).toContain("401");
@@ -109,7 +121,7 @@ test("a hung OpenAI request times out, the job fails and the next job runs", asy
     })) as unknown as typeof fetch;
   const saved: string[] = [];
   const q = new TranscriptionQueue({
-    transcriber: new OpenAiTranscriber("k", hang, 20),
+    transcriber: new OpenAiTranscriber("k", { fetchFn: hang, timeoutMs: 20 }),
     load: async (id) => (id === "next" ? { bytes: new Uint8Array([2]), mime: "audio/wav" } : { bytes: new Uint8Array([1]), mime: "audio/wav" }),
     save: (id, status) => saved.push(`${id}:${status}`),
     log: silent,
@@ -122,7 +134,7 @@ test("a hung OpenAI request times out, the job fails and the next job runs", asy
 
 test("OpenAiTranscriber truncates long error bodies", async () => {
   const f = (async () => new Response("x".repeat(1000), { status: 500 })) as unknown as typeof fetch;
-  const err = await new OpenAiTranscriber("k", f).transcribe(new Uint8Array([1]), "audio/wav").catch((e) => e as Error);
+  const err = await new OpenAiTranscriber("k", { fetchFn: f }).transcribe(new Uint8Array([1]), "audio/wav").catch((e) => e as Error);
   expect((err as Error).message.length).toBeLessThan(300);
 });
 

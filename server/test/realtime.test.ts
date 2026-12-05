@@ -93,6 +93,20 @@ describe("OpenAiRealtimeTranscriber", () => {
     expect(sock.closed).toBe(true);
   });
 
+  test("languages, delay and the recording's hints go into the session", () => {
+    let sock!: FakeSocket;
+    const t = new OpenAiRealtimeTranscriber("k", { languages: ["da", "en"], delay: "high", connect: () => (sock = new FakeSocket()) });
+    t.open(() => {}, { prompt: "A voice message from Ann to Bo.", keywords: ["Ann", "Bo", "Ann"] });
+    sock.emit({ type: "session.created" });
+    expect(sock.sent[0].session.audio.input.transcription).toEqual({
+      model: "gpt-live-transcribe",
+      languages: ["da", "en"],
+      delay: "high",
+      prompt: "A voice message from Ann to Bo.",
+      keywords: ["Ann", "Bo"],
+    });
+  });
+
   test("ending before the session is ready commits once it is", async () => {
     const { s, sock } = realtime();
     s.push(pcm(1, 2));
@@ -188,10 +202,10 @@ const frame = (seq: number) => encodeFrame({ seq, captureOffsetMs: seq * 20, pay
 const tick = (ms = 40) => Bun.sleep(ms);
 
 describe("relay streaming transcripts", () => {
-  test("a message's text streams to both people, duplicate frames are skipped, and the final text is saved", async () => {
-    const { t: streaming, pushed } = fakeStreaming("final words");
-    const batch: string[] = [];
-    const t = boot({ streamingTranscriber: streaming, transcriber: { transcribe: async () => (batch.push("x"), "batch") } });
+  test("a message's text streams to both people (duplicate frames skipped); a final pass over the audio is saved", async () => {
+    const { t: streaming, pushed } = fakeStreaming("streamed words");
+    const contexts: any[] = [];
+    const t = boot({ streamingTranscriber: streaming, transcriber: { transcribe: async (_b, _m, ctx) => (contexts.push(ctx), "final words") } });
     const evA = await open(`${t.ws}/events?secret=${SECRET}&token=${t.tA}`);
     const evB = await open(`${t.ws}/events?secret=${SECRET}&token=${t.tB}`);
     const tx = await open(`${t.ws}/tx?${t.qA}`);
@@ -207,7 +221,19 @@ describe("relay streaming transcripts", () => {
       expect(tr.map((e) => [e.status, e.text])).toEqual([["partial", "w0"], ["partial", "w0 w1"], ["partial", "w0 w1 w2"], ["done", "final words"]]);
     }
     expect(relay!.messages.get("m1")).toMatchObject({ transcriptStatus: "done", transcript: "final words" });
-    expect(batch).toEqual([]);
+    expect(contexts).toEqual([{ prompt: "A voice message from Ann to their friend Bo.", keywords: ["Ann", "Bo", "Bo", "Ann"] }]);
+  });
+
+  test("when the final pass fails, the streamed text is saved", async () => {
+    const { t: streaming } = fakeStreaming("streamed words");
+    const t = boot({ streamingTranscriber: streaming, transcriber: { transcribe: async () => { throw new Error("down"); } } });
+    const tx = await open(`${t.ws}/tx?${t.qA}`);
+    send(tx, start("m4", t.A, t.B));
+    await tick();
+    tx.ws.send(frame(0));
+    send(tx, { type: "end" });
+    await tick(80);
+    expect(relay!.messages.get("m4")).toMatchObject({ transcriptStatus: "done", transcript: "streamed words" });
   });
 
   test("when the stream fails, the saved audio is transcribed instead", async () => {

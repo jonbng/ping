@@ -104,7 +104,7 @@ A missing signal (permission denied, sensor unavailable, stale summary) never ra
 - *Weak negative:* after a Sound ID or Buzz, the user listens later instead, or listens with headphones.
 - *Explicit:* answers to the in-the-moment questions (§6.6) count as strong labels.
 
-**Sleep window.** It starts from the onboarding answer, with one window for weeknights and one for weekends. Part 2 learns it from the person's real pattern: the last time the screen turns off before a long still stretch on the charger at home. The learned window only ever *widens* the onboarding window during the first two weeks.
+**Sleep window.** One window for weeknights and one for weekends. It isn't asked (revised 2026-12-05): it starts from the defaults (23:30–07:30 on weeknights, 01:00–10:00 on weekends) and is learned from the phone's real nights. An inexact alarm samples the phone every half hour from 20:00 to 13:00, with no permission: is the screen on, and when is the next alarm clock. A night's sleep is the longest screen-off stretch of at least 4 h that starts after the screen was on; a lone screen-on sample between 01:00 and 05:00 is a glance and doesn't split it. It ends at the screen coming back on, or at that morning's alarm if that's later. With at least 3 weeknights (2 weekend nights) seen, the window is the median bedtime minus 30 min to the median waking plus 30 min, kept within 18:00–11:00 and 4–14 h long. During the first two weeks the learned window only ever *widens* the default one. A window set by hand is never overwritten. Part 2 can add the charger and stillness to this.
 
 ### 6.4 Held messages and pick up to listen
 
@@ -124,12 +124,12 @@ When Talkie plays out loud (message or sound ID), it never raises the system vol
 ### 6.6 Onboarding, questions in the moment, overrides
 
 **Onboarding** goes in the friends-and-field permissions step, in the same continuous space:
-1. One line on what this is for ("Talkie decides when it's OK to play out loud"), then ask for location "all the time" (fine + background), nearby devices, and activity recognition. Calendar is asked in part 2. Each comes with a one-line reason. If the user denies a permission, continue without it.
-2. "Are you home right now?" Yes → save the current BSSID(s) and a home geofence (about 100 m around the current location). No → in part 1, the first time the phone is on the same Wi-Fi inside the sleep window on two nights, ask "Is this home?". Part 2 replaces this with place clustering. The You state also gets a "set this as home" button at any time.
+Three steps (revised 2026-12-05: bedtime is learned, §6.3, and background location isn't asked for now).
+1. "Are you home right now?", with one line on what this is for ("Talkie plays out loud at home and stays quieter when it isn't sure"). Either answer then asks for location while in use and nearby devices; calendar is asked in part 2. If the user denies a permission, continue without it. Yes → save the current BSSID(s) and a home geofence (about 100 m around the current location). No → in part 1, the first time the phone is on the same Wi-Fi inside the sleep window on two nights, ask "Is this home?". Part 2 replaces this with place clustering. The You state also gets a "set this as home" button at any time.
+   Finding home finishes in the background (a pill says "home saved"), so the steps go on right away.
    Friends who already finished onboarding get these steps once, the first time they open the app after the update.
-3. "When do you usually sleep?" Weeknight and weekend times. Defaults: 23:30–07:30 on weeknights, 01:00–10:00 on weekends.
-4. Careful ↔ Bold, defaulting to Careful.
-5. Play a sample sound ID so the user knows what a knock sounds like.
+2. Careful ↔ Bold, defaulting to Careful.
+3. Play a sample sound ID so the user knows what a knock sounds like.
 
 **Questions in the moment** (one tap each, shown as a notification, at most one a day):
 - A new Bluetooth audio device connects: "Is '{name}' headphones, a car or a speaker?" This is asked right away, outside the one-a-day limit, because it unlocks the most common Loud path. It's also in settings.
@@ -154,7 +154,7 @@ At wake, `beginRx` reads the `Situation`, then reads the instant signals: DND, c
 
 ## 7. Constraints and checks
 
-- **Background location:** SSID and BSSID access and geofencing need fine location plus background location ("Allow all the time", granted on a separate settings screen on Android 11+). Onboarding has to handle that two-step flow.
+- **Background location:** SSID and BSSID access and geofencing need fine location plus background location ("Allow all the time", granted on a separate settings screen on Android 11+). Onboarding has to handle that two-step flow. *For now (2026-12-05) background location isn't asked: home is matched by Wi-Fi BSSID and the geofence only while Talkie can read location, so a cold wake may read home as unknown and play more quietly.*
 - **Sensors in a background wake:** the accelerometer, proximity and light sensors work in the mediaPlayback foreground service. Check this on the Pixel in part 1.
 - **The mic from a background wake (part 3):** Android 14+ restricts while-in-use permissions for foreground services started from the background. Background-noise sensing depends on checking this. If it isn't allowed, drop it.
 - **Bluetooth device class:** read via `BLUETOOTH_CONNECT` (Android 12+). The class is often wrong (many earbuds report as generic audio), which is why the user confirms it once.
@@ -162,7 +162,7 @@ At wake, `beginRx` reads the `Situation`, then reads the instant signals: DND, c
 
 ## 8. Parts
 
-1. **Safe by default.** The four levels and the gate in `beginRx`; blockers (§6.1, without calendar); evidence rules 1–3 and 5 (§6.2); Bluetooth device classification with the one-time question; onboarding (home, sleep, Careful ↔ Bold, sample); held messages with the notification and the `/held` relay ack (without pick up to listen); Talkie's own volume and fade-in; the decision log and the "why" view; the manual override.
+1. **Safe by default.** The four levels and the gate in `beginRx`; blockers (§6.1, without calendar); evidence rules 1–3 and 5 (§6.2); Bluetooth device classification with the one-time question; onboarding (home, Careful ↔ Bold, sample) and the learned sleep window; held messages with the notification and the `/held` relay ack (without pick up to listen); Talkie's own volume and fade-in; the decision log and the "why" view; the manual override.
 2. **Learning.** Place clustering and the place questions; time-bucket counts; behavior labels including the "oh no" signal; learned sleep window; calendar blocker; pick up to listen with earpiece routing.
 3. **Sensing the room.** Background noise level and speech detection at wake (if Android allows it), crowd size from a Bluetooth scan, network-name hints (for example `eduroam` = a school, captive portal = public), and volume adapted to the noise.
 

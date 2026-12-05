@@ -6,7 +6,6 @@ import {
   latestUnheard,
   nextOverride,
   overrideLabel,
-  stepTime,
   whyLine,
 } from "./safety";
 
@@ -28,10 +27,7 @@ test("why lines read level · caps · rule, and skip outcome records", () => {
   expect(whyLine({ msgId: "m", nowMs: at, level: "LOUD", rule: "home", caps: [] })).toBe("01:50 LOUD · home");
 });
 
-test("sleep times step by 30 min and wrap around midnight", () => {
-  expect(stepTime(23 * 60 + 30, 1)).toBe(0);
-  expect(stepTime(0, -1)).toBe(23 * 60 + 30);
-  expect(stepTime(7 * 60 + 15, 1)).toBe(7 * 60 + 30); // snaps to the half hour
+test("times read hh:mm", () => {
   expect(fmtTime(23 * 60 + 30)).toBe("23:30");
   expect(fmtTime(60)).toBe("01:00");
 });
