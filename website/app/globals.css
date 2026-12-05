@@ -34,11 +34,11 @@ a {
 }
 
 .mark {
-  width: clamp(72px, 12vw, 96px);
+  width: clamp(128px, 22vw, 176px);
   height: auto;
   display: block;
-  margin: 0 auto 28px;
-  filter: drop-shadow(0 2px 28px rgba(255, 107, 74, 0.35));
+  margin: 0 auto 32px;
+  filter: drop-shadow(0 4px 40px rgba(255, 107, 74, 0.35));
 }
 
 h1 {
