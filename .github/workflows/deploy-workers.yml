@@ -1,0 +1,48 @@
+# Deploys the Workers relay (server/workers) — manual dispatch only until the full suite lands
+# (workers-relay plan Task 8); flip on the push trigger at the Task 9 preview.
+# Secrets: CLOUDFLARE_API_TOKEN (Workers scripts edit; D1 + R2 edit), CLOUDFLARE_ACCOUNT_ID.
+name: Deploy relay (workers)
+
+on:
+  workflow_dispatch:
+  # push:
+  #   branches: [main]
+  #   paths:
+  #     - "server/workers/**"
+  #     - ".github/workflows/deploy-workers.yml"
+
+concurrency:
+  group: deploy-workers
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: server
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.5
+
+      - name: Install
+        run: bun install --frozen-lockfile
+
+      - name: Unit tests (portable core, the same suite the VPS relay runs)
+        run: bun test ./test
+
+      - name: Workers tests (real workerd via miniflare)
+        run: bun run test:workers
+
+      - name: Deploy
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: cd workers && npx --no-install wrangler deploy

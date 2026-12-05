@@ -7,5 +7,6 @@
     "types": ["bun"],
     "skipLibCheck": true,
     "noEmit": true
-  }
+  },
+  "exclude": ["workers"]
 }

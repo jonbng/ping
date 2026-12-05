@@ -5,3 +5,5 @@ secrets/
 google-services.json
 .superpowers/
 server/.data/
+server/workers/.wrangler/
+server/workers/.dev.vars

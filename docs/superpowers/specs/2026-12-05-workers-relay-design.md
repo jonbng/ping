@@ -212,9 +212,23 @@ Every `setTimeout` in today's relay becomes **an in-memory timer while the DO is
 
 ## 16. Manual setup you need to do
 
-1. **Cloudflare account + Workers Paid** ($5/mo).
+1. **Cloudflare account + Workers Paid** ($5/mo). (Durable Objects now have a real free tier — 100k requests/day, 13k GB-s/day — enough to dogfood the preview before paying.)
 2. **Zone:** move `jonathanb.dk` DNS to Cloudflare (custom domains need the zone in the account), or run on a `workers.dev` hostname first and move the zone at cutover.
-3. **D1:** `wrangler d1 create ping` + apply the schema as a migration.
-4. **R2:** create the `ping` bucket (`audio/`, `telemetry/` prefixes are just key layouts; add the 1-year lifecycle rule on `telemetry/`).
-5. **Secrets:** `wrangler secret put` for `PING_SECRET`, `OPENAI_API_KEY`, `DEEPINFRA_API_KEY`, `FCM_SERVICE_ACCOUNT` (paste the service-account JSON; the parser in `fcm.ts` already gives readable errors for the google-services.json mix-up).
-6. **CI:** create a scoped Cloudflare API token (Workers scripts: edit; D1 + R2: edit) → GitHub secret `CLOUDFLARE_API_TOKEN`; delete `DEPLOY_SSH_KEY`/`DEPLOY_KNOWN_HOSTS` at retirement.
+3. **D1:** `wrangler d1 create ping-relay` + apply the schema as a migration.
+4. **R2:** create the `ping-relay` bucket (`audio/`, `telemetry/` prefixes are just key layouts; add the 1-year lifecycle rule on `telemetry/`).
+5. **Secrets:** `wrangler secret put` for `PING_SECRET`, `OPENAI_API_KEY`, `ELEVENLABS_API_KEY`, `DEEPINFRA_API_KEY`, `FCM_SERVICE_ACCOUNT` (paste the service-account JSON; the parser in `fcm.ts` already gives readable errors for the google-services.json mix-up).
+6. **CI:** create a scoped Cloudflare API token (Workers scripts: edit; D1 + R2: edit) → GitHub secrets `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID`; delete `DEPLOY_SSH_KEY`/`DEPLOY_KNOWN_HOSTS` at retirement.
+
+## 17. Adjacent Cloudflare features (asked and answered, verified 2026-12-05)
+
+| Feature | What it is | Verdict for Talkie |
+|---|---|---|
+| Realtime SFU + TURN | WebRTC SFU, $0.05/GB egress (1 TB/mo free); anycast TURN, free when used with the SFU | **Held.** This is approach B from the live-talk spec §4 — the upgrade if the §9 bars miss. It doesn't buffer, so cold wake still needs this relay either way, and WebRTC on Android is real native work. If that day comes, its **WebSocket adapter** (PCM in/out of the SFU) is the likely hybrid: phones keep the buffered relay, the live path rides the SFU. |
+| RealtimeKit | Managed conferencing, prebuilt UI, $0.0005/min audio-only | Rejected. A meeting product; a call app is a live-talk anti-goal. |
+| Workers AI (Whisper-class ASR) | Edge speech-to-text | Optional future fallback for the *batch* pass only. Streaming (ElevenLabs) and finals (OpenAI) are the design; don't add a third transcriber without a reason. |
+| Analytics Engine | Write-per-event, SQL-queried metrics | Builder's call (§15): candidate queryable sink for latency marks alongside the R2 jsonl archive. |
+| Queues | Durable async job queues | Not yet. Per-pair `TranscriptionQueue` inside PairDO is simpler; revisit at group-call scale. |
+| Cron Triggers | Scheduled Workers | Alternative to the GH Action for the monthly D1 export; either is fine. |
+| Argo Smart Routing | Backbone routing for HTTP origins | **Do not enable.** Incompatible with WebSockets. |
+| Containers | Run the Bun relay as-is on Cloudflare | Rejected: keeps the code, forfeits the point (single region, no DOs, no edge). |
+| Smart Placement | Moves origin-bound Workers nearer their backends | N/A. Our placement is user geography; the edge does it automatically. |

@@ -76,7 +76,10 @@ This cannot land in pieces: the moment the stores return Promises, every call si
 **Interfaces:**
 - Produces: `Env` with `USER_DO`/`PAIR_DO`/`TELEMETRY_DO` namespaces, `DB` (D1), `AUDIO` + `TELEMETRY` (R2), `PING_SECRET` + `OPENAI_API_KEY` + `ELEVENLABS_API_KEY` + `DEEPINFRA_API_KEY` + `FCM_SERVICE_ACCOUNT` (secrets), `PUBLIC_RELAY_URL`/`TRANSCRIBE_LANGUAGES` (vars). D1 schema is byte-identical to `db.ts` plus `registry`.
 
-- [ ] Write the smoke test → FAIL → scaffold → `bun run test:workers` PASS → Commit `feat(workers): scaffold, D1 schema, CI deploy (manual)`
+Notes from the build: the CF vitest package was renamed mid-2026 — `@cloudflare/vitest-pool-workers` is deprecated for **`@cloudflare/vitest-plugin`** (`cloudflareTest` plugin + `SELF`/`env` from `cloudflare:test`, which also exposes `runDurableObjectAlarm` and `evictDurableObject` — exactly what Review Focus 3's restart tests need). DO classes are stubbed from day one so bindings and the `new_sqlite_classes` migration are stable; `bun test ./test` is explicit so Bun's runner never picks up the workerd-only suite.
+
+- [x] Write the smoke test → FAIL (no worker, no deps) → scaffold → `bun run test:workers` PASS (3 tests, real workerd, 0.7 s)
+- [ ] Commit `feat(workers): scaffold, D1 schema, CI deploy (manual)`
 
 ### Task 4: D1/R2 stores
 

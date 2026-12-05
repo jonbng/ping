@@ -1,0 +1,42 @@
+# The Workers relay (workers-relay design §5, plan Task 3). The Bun shell (server/src/index.ts) keeps
+# running the same portable core until the VPS retires; this app imports only the runtime-neutral
+# modules from ../../src — no node:/bun: imports, no nodejs_compat flag.
+name = "ping-relay"
+main = "src/index.ts"
+compatibility_date = "2026-11-20"
+
+[vars]
+PUBLIC_RELAY_URL = "wss://ping-relay.jonathanb.dk"
+TRANSCRIBE_LANGUAGES = "da,en"
+
+# Local dev and tests run against miniflare's local sqlite; the id is replaced by
+# `wrangler d1 create ping-relay` at the Task 9 preview deploy.
+[[d1_databases]]
+binding = "DB"
+database_name = "ping-relay"
+database_id = "00000000-0000-0000-0000-000000000000"
+migrations_dir = "migrations"
+
+# One bucket; audio/ and telemetry/ are key layouts (design §7). Two bindings keep the stores' code
+# honest about which half they touch.
+[[r2_buckets]]
+binding = "AUDIO"
+bucket_name = "ping-relay"
+
+[[r2_buckets]]
+binding = "TELEMETRY"
+bucket_name = "ping-relay"
+
+[durable_objects]
+bindings = [
+  { name = "USER_DO", class_name = "RelayUser" },
+  { name = "PAIR_DO", class_name = "RelayPair" },
+  { name = "TELEMETRY_DO", class_name = "Telemetry" },
+]
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["RelayUser", "RelayPair", "Telemetry"]
+
+[observability]
+enabled = true
