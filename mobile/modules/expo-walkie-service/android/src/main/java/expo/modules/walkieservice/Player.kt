@@ -1,0 +1,84 @@
+package expo.modules.walkieservice
+
+import android.media.AudioAttributes
+import android.media.AudioFormat
+import android.media.AudioTrack
+
+/**
+ * Plays frames from a JitterBuffer through AudioTrack (16 kHz mono PCM16).
+ * USAGE_MEDIA + CONTENT_TYPE_SPEECH: loudspeaker routing, not muted by the ringer switch (spec §7).
+ */
+class Player(
+  private val buffer: JitterBuffer,
+  private val onStarted: () -> Unit,
+  private val onFirstAudio: (seq: Long) -> Unit,
+  private val onDrained: () -> Unit,
+) {
+  @Volatile private var running = false
+  private var thread: Thread? = null
+
+  fun start() {
+    if (running) return
+    running = true
+    thread = Thread({ run() }, "walkie-player").apply { priority = Thread.MAX_PRIORITY; start() }
+  }
+
+  fun stop() {
+    running = false
+    thread?.join(300)
+    thread = null
+  }
+
+  private fun run() {
+    val minBuf = AudioTrack.getMinBufferSize(Capture.SAMPLE_RATE, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT)
+    val track = AudioTrack.Builder()
+      .setAudioAttributes(
+        AudioAttributes.Builder()
+          .setUsage(AudioAttributes.USAGE_MEDIA)
+          .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+          .build(),
+      )
+      .setAudioFormat(
+        AudioFormat.Builder()
+          .setSampleRate(Capture.SAMPLE_RATE)
+          .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+          .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+          .build(),
+      )
+      .setTransferMode(AudioTrack.MODE_STREAM)
+      .setBufferSizeInBytes(maxOf(minBuf, Capture.FRAME_BYTES * 4))
+      .setPerformanceMode(AudioTrack.PERFORMANCE_MODE_LOW_LATENCY)
+      .build()
+    var written = 0L // bytes
+    try {
+      // Pre-roll: wait until ~150 ms is buffered (or the message ended) so we don't stutter at the start.
+      while (running && !buffer.isPrimed()) Thread.sleep(5)
+      if (!running) return
+      track.play()
+      onStarted()
+      var first = true
+      while (running) {
+        val f = buffer.pop()
+        if (f == null) {
+          if (buffer.isDrained()) break
+          Thread.sleep(5) // underrun: let the track play silence until data arrives
+          continue
+        }
+        if (first) { first = false; onFirstAudio(f.seq) }
+        track.write(f.payload, 0, f.payload.size)
+        written += f.payload.size
+      }
+      // Let the tail play out before releasing.
+      val totalFrames = written / 2
+      val deadline = System.currentTimeMillis() + 2_000
+      while (running && track.playbackHeadPosition < totalFrames && System.currentTimeMillis() < deadline) Thread.sleep(10)
+    } catch (e: Exception) {
+      WalkieLog.i("player", "error: ${e.message}")
+    } finally {
+      try { track.stop() } catch (_: Exception) {}
+      track.release()
+      if (running) onDrained()
+      running = false
+    }
+  }
+}

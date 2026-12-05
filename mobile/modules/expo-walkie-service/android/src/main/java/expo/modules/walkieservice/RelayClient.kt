@@ -1,0 +1,204 @@
+package expo.modules.walkieservice
+
+import android.os.SystemClock
+import okhttp3.Call
+import okhttp3.Callback
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
+import okhttp3.WebSocket
+import okhttp3.WebSocketListener
+import okio.ByteString
+import okio.ByteString.Companion.toByteString
+import org.json.JSONObject
+import java.io.Closeable
+import java.io.IOException
+import java.net.URLEncoder
+import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledFuture
+import java.util.concurrent.TimeUnit
+
+interface TxListener {
+  fun onOpen() {}
+  fun onError(code: String, message: String) {}
+}
+
+interface RxListener {
+  fun onOpen() {}
+  fun onFrame(frame: AudioFrame)
+  fun onEnd(truncated: Boolean)
+  fun onError(code: String, message: String)
+}
+
+/** Sender side of one message. Frames sent before the socket opens are queued by OkHttp. */
+class TxSocket internal constructor(private val ws: WebSocket, private val rtt: RttProbe) {
+  val rttMs: Long get() = rtt.rttMs
+  fun sendFrame(f: AudioFrame) {
+    ws.send(FrameCodec.encode(f).toByteString())
+  }
+  fun end() {
+    ws.send("""{"type":"end"}""")
+    ws.close(1000, "end") // OkHttp flushes queued messages before the close frame
+  }
+  fun abort() = ws.cancel()
+}
+
+internal class RttProbe {
+  @Volatile var rttMs: Long = 0
+  private var sentAt = 0L
+  fun ping(ws: WebSocket) {
+    sentAt = SystemClock.elapsedRealtime()
+    ws.send("""{"type":"ping","t":${System.currentTimeMillis()}}""")
+  }
+  fun onPong() {
+    rttMs = SystemClock.elapsedRealtime() - sentAt
+  }
+}
+
+/** OkHttp client for the relay protocol (spec §5.1). */
+class RelayClient(private val cfg: WalkieConfig, private val http: OkHttpClient = shared) {
+
+  private fun wsUrl(path: String): String {
+    val q = "deviceId=${enc(cfg.deviceId)}&secret=${enc(cfg.secret)}"
+    return "${cfg.relayUrl.trimEnd('/')}$path?$q"
+  }
+
+  private fun httpBase() = cfg.relayUrl.trimEnd('/').replaceFirst(Regex("^ws"), "http")
+
+  /** Opens /tx and immediately queues "start" so the relay can wake the receiver ASAP. */
+  fun openTx(start: JSONObject, listener: TxListener): TxSocket {
+    val rtt = RttProbe()
+    val ws = http.newWebSocket(Request.Builder().url(wsUrl("/tx")).build(), object : WebSocketListener() {
+      override fun onOpen(webSocket: WebSocket, response: Response) {
+        rtt.ping(webSocket)
+        listener.onOpen()
+      }
+      override fun onMessage(webSocket: WebSocket, text: String) {
+        val o = JSONObject(text)
+        when (o.optString("type")) {
+          "pong" -> rtt.onPong()
+          "error" -> listener.onError(o.optString("code"), o.optString("message"))
+        }
+      }
+      override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+        listener.onError("E_TX_SOCKET", t.message ?: t.toString())
+      }
+    })
+    ws.send(start.toString())
+    return TxSocket(ws, rtt)
+  }
+
+  /** Opens /rx/:msgId: the relay replays from frame 0, then streams live, then sends end. */
+  fun openRx(msgId: String, listener: RxListener): RxHandle {
+    val rtt = RttProbe()
+    var done = false
+    val ws = http.newWebSocket(Request.Builder().url(wsUrl("/rx/${enc(msgId)}")).build(), object : WebSocketListener() {
+      override fun onOpen(webSocket: WebSocket, response: Response) {
+        listener.onOpen()
+        rtt.ping(webSocket)
+      }
+      override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
+        try {
+          listener.onFrame(FrameCodec.decode(bytes.toByteArray()))
+        } catch (e: IllegalArgumentException) {
+          WalkieLog.i("rx", "bad frame: ${e.message}")
+        }
+      }
+      override fun onMessage(webSocket: WebSocket, text: String) {
+        val o = JSONObject(text)
+        when (o.optString("type")) {
+          "pong" -> rtt.onPong()
+          "end" -> { done = true; listener.onEnd(o.optBoolean("truncated", false)) }
+          "error" -> { done = true; listener.onError(o.optString("code"), o.optString("message")) }
+        }
+      }
+      override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+        if (!done) { done = true; listener.onError("E_RX_SOCKET", t.message ?: t.toString()) }
+      }
+      override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+        if (!done) { done = true; listener.onEnd(true) }
+      }
+    })
+    return RxHandle(ws, rtt)
+  }
+
+  class RxHandle internal constructor(private val ws: WebSocket, private val rtt: RttProbe) : Closeable {
+    val rttMs: Long get() = rtt.rttMs
+    override fun close() = ws.cancel()
+  }
+
+  /** Warm mode: a long-lived /ctl socket the relay uses instead of FCM. Reconnects with backoff 1–30 s. */
+  fun openControl(onMessage: (JSONObject) -> Unit): Closeable {
+    val ctl = ControlSocket(onMessage)
+    ctl.connect()
+    return ctl
+  }
+
+  private inner class ControlSocket(private val onMessage: (JSONObject) -> Unit) : Closeable {
+    @Volatile private var closed = false
+    @Volatile private var ws: WebSocket? = null
+    private var backoffMs = 1_000L
+    private var retry: ScheduledFuture<*>? = null
+
+    fun connect() {
+      if (closed) return
+      ws = http.newWebSocket(Request.Builder().url(wsUrl("/ctl")).build(), object : WebSocketListener() {
+        override fun onOpen(webSocket: WebSocket, response: Response) {
+          backoffMs = 1_000L
+          WalkieLog.i("ctl", "connected")
+        }
+        override fun onMessage(webSocket: WebSocket, text: String) = onMessage(JSONObject(text))
+        override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) = reconnect("failure: ${t.message}")
+        override fun onClosed(webSocket: WebSocket, code: Int, reason: String) = reconnect("closed $code")
+      })
+    }
+
+    private fun reconnect(why: String) {
+      if (closed) return
+      WalkieLog.i("ctl", "$why; retry in ${backoffMs} ms")
+      retry = scheduler.schedule({ connect() }, backoffMs, TimeUnit.MILLISECONDS)
+      backoffMs = (backoffMs * 2).coerceAtMost(30_000L)
+    }
+
+    override fun close() {
+      closed = true
+      retry?.cancel(false)
+      ws?.close(1000, "warm off")
+    }
+  }
+
+  /** Fire-and-forget JSON POST (/register, /played, /metrics). */
+  fun post(path: String, body: JSONObject, onDone: ((ok: Boolean) -> Unit)? = null) {
+    val req = Request.Builder()
+      .url(httpBase() + path)
+      .header("x-talkie-secret", cfg.secret)
+      .post(body.toString().toRequestBody("application/json".toMediaType()))
+      .build()
+    http.newCall(req).enqueue(object : Callback {
+      override fun onFailure(call: Call, e: IOException) {
+        WalkieLog.i("http", "POST $path failed: ${e.message}")
+        onDone?.invoke(false)
+      }
+      override fun onResponse(call: Call, response: Response) {
+        response.use {
+          if (!it.isSuccessful) WalkieLog.i("http", "POST $path → ${it.code}")
+          onDone?.invoke(it.isSuccessful)
+        }
+      }
+    })
+  }
+
+  companion object {
+    val shared: OkHttpClient by lazy {
+      OkHttpClient.Builder()
+        .connectTimeout(10, TimeUnit.SECONDS)
+        .readTimeout(0, TimeUnit.MILLISECONDS) // websockets: no read timeout
+        .pingInterval(20, TimeUnit.SECONDS)
+        .build()
+    }
+    private val scheduler = Executors.newSingleThreadScheduledExecutor()
+    private fun enc(s: String) = URLEncoder.encode(s, "UTF-8")
+  }
+}
