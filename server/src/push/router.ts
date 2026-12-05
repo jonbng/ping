@@ -53,5 +53,6 @@ export class PushRouter {
       { priority: "NORMAL", ttl: "86400s" },
     );
     if (r.status === 404 || r.error?.includes("UNREGISTERED")) this.opts.registry.remove(receiverId);
+    else if (!r.ok) throw new Error(`FCM ${r.status} ${(r.error ?? "").slice(0, 200)}`);
   }
 }
