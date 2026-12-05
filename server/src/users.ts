@@ -1,10 +1,10 @@
 // Users, bearer tokens and friendships, backed by SQLite (synchronous).
 import type { Database } from "bun:sqlite";
 import { codeKey, generateCode } from "./codes";
-import type { Profile } from "./avatar";
+import { checkSound, defaultSound, soundJson, type Profile, type Sound } from "./avatar";
 
-export type User = Profile & { id: string; code: string; createdAt: number };
-export type PublicUser = Profile & { id: string };
+export type User = Required<Profile> & { id: string; code: string; createdAt: number };
+export type PublicUser = Required<Profile> & { id: string };
 export type FriendSummary = PublicUser & { lastMessageAt: number | null; unheard: number };
 
 export class AlreadyFriendsError extends Error {
@@ -15,10 +15,10 @@ export class AlreadyFriendsError extends Error {
 }
 
 type UserRow = {
-  id: string; name: string; color: string; eyes: string; shape: string; code: string; created_at: number;
+  id: string; name: string; color: string; eyes: string; shape: string; sound: string | null; code: string; created_at: number;
 };
 
-const COLUMNS = "id, name, color, eyes, shape, code, created_at";
+const COLUMNS = "id, name, color, eyes, shape, sound, code, created_at";
 const CODE_ATTEMPTS = 8;
 
 function hashToken(token: string): string {
@@ -29,8 +29,16 @@ function newToken(): string {
   return Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString("base64url");
 }
 
+/** A stored sound; NULL or anything unusable reads as the blob's default. */
+function readSound(r: { color: string; eyes: string; shape: string; sound: string | null }): Sound {
+  const s = r.sound === null ? undefined : checkSound(r.sound);
+  return s?.ok ? s.value : defaultSound(r.color, r.eyes, r.shape);
+}
+
 function toUser(r: UserRow): User {
-  return { id: r.id, name: r.name, color: r.color, eyes: r.eyes, shape: r.shape, code: r.code, createdAt: r.created_at };
+  return {
+    id: r.id, name: r.name, color: r.color, eyes: r.eyes, shape: r.shape, sound: readSound(r), code: r.code, createdAt: r.created_at,
+  };
 }
 
 export class UserStore {
@@ -46,19 +54,20 @@ export class UserStore {
     const id = crypto.randomUUID();
     const token = newToken();
     const createdAt = this.now();
+    const sound = p.sound ?? defaultSound(p.color, p.eyes, p.shape);
     for (let i = 0; i < CODE_ATTEMPTS; i++) {
       const code = this.genCode();
       try {
         this.db
           .query(
-            "INSERT INTO users (id, name, color, eyes, shape, code, code_key, token_hash, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO users (id, name, color, eyes, shape, sound, code, code_key, token_hash, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
           )
-          .run(id, p.name, p.color, p.eyes, p.shape, code, codeKey(code), hashToken(token), createdAt);
+          .run(id, p.name, p.color, p.eyes, p.shape, soundJson(sound), code, codeKey(code), hashToken(token), createdAt);
       } catch (e) {
         if (String(e).includes("UNIQUE") && String(e).includes("code")) continue;
         throw e;
       }
-      return { user: { id, name: p.name, color: p.color, eyes: p.eyes, shape: p.shape, code, createdAt }, token };
+      return { user: { id, name: p.name, color: p.color, eyes: p.eyes, shape: p.shape, sound, code, createdAt }, token };
     }
     throw new Error("could not generate a unique friend code");
   }
@@ -88,10 +97,11 @@ export class UserStore {
       color: patch.color ?? cur.color,
       eyes: patch.eyes ?? cur.eyes,
       shape: patch.shape ?? cur.shape,
+      sound: patch.sound ?? cur.sound,
     };
     this.db
-      .query("UPDATE users SET name = ?, color = ?, eyes = ?, shape = ? WHERE id = ?")
-      .run(next.name, next.color, next.eyes, next.shape, id);
+      .query("UPDATE users SET name = ?, color = ?, eyes = ?, shape = ?, sound = ? WHERE id = ?")
+      .run(next.name, next.color, next.eyes, next.shape, soundJson(next.sound), id);
     return { ...cur, ...next };
   }
 
@@ -113,7 +123,7 @@ export class UserStore {
   friendsOf(id: string): FriendSummary[] {
     const rows = this.db
       .query(
-        `SELECT u.id, u.name, u.color, u.eyes, u.shape,
+        `SELECT u.id, u.name, u.color, u.eyes, u.shape, u.sound,
            (SELECT MAX(m.started_at) FROM messages m
               WHERE (m.from_id = u.id AND m.to_id = f.a) OR (m.from_id = f.a AND m.to_id = u.id)) AS last_at,
            (SELECT COUNT(*) FROM messages m
@@ -122,13 +132,15 @@ export class UserStore {
          WHERE f.a = ?
          ORDER BY last_at IS NULL, last_at DESC, f.created_at DESC, f.rowid DESC`,
       )
-      .all(id) as { id: string; name: string; color: string; eyes: string; shape: string; last_at: number | null; unheard: number }[];
+      .all(id) as {
+        id: string; name: string; color: string; eyes: string; shape: string; sound: string | null; last_at: number | null; unheard: number;
+      }[];
     return rows.map((r) => ({
-      id: r.id, name: r.name, color: r.color, eyes: r.eyes, shape: r.shape, lastMessageAt: r.last_at, unheard: r.unheard,
+      id: r.id, name: r.name, color: r.color, eyes: r.eyes, shape: r.shape, sound: readSound(r), lastMessageAt: r.last_at, unheard: r.unheard,
     }));
   }
 
   toPublic(u: User): PublicUser {
-    return { id: u.id, name: u.name, color: u.color, eyes: u.eyes, shape: u.shape };
+    return { id: u.id, name: u.name, color: u.color, eyes: u.eyes, shape: u.shape, sound: u.sound };
   }
 }

@@ -1,5 +1,6 @@
 // SQLite schema for the relay. openDb owns every table; other modules only query them.
 import { Database } from "bun:sqlite";
+import { defaultSound, soundJson } from "./avatar";
 
 export function openDb(path: string): Database {
   const db = new Database(path, { create: true });
@@ -64,5 +65,18 @@ export function openDb(path: string): Database {
     );
     CREATE INDEX IF NOT EXISTS live_utterances_stretch ON live_utterances(stretch_id, started_at);
   `);
+  fillMissingSounds(db);
   return db;
+}
+
+/** Sound IDs: everyone who has no sound yet gets the default derived from their blob. */
+function fillMissingSounds(db: Database): void {
+  const rows = db.query("SELECT id, color, eyes, shape FROM users WHERE sound IS NULL").all() as {
+    id: string; color: string; eyes: string; shape: string;
+  }[];
+  if (rows.length === 0) return;
+  const set = db.query("UPDATE users SET sound = ? WHERE id = ? AND sound IS NULL");
+  db.transaction(() => {
+    for (const r of rows) set.run(soundJson(defaultSound(r.color, r.eyes, r.shape)), r.id);
+  })();
 }

@@ -19,6 +19,8 @@ function boot() {
 }
 
 const profile = { name: "Ada", color: "#ff6b4a", eyes: "dots", shape: "round" };
+/** What the relay sends back for `profile`: the sound derived from Ada's blob. */
+const shown = { ...profile, sound: { v: 1, voice: "marimba", motif: "knock", pitch: "mid" } };
 const H = { "x-talkie-secret": SECRET, "content-type": "application/json" };
 const auth = (token: string) => ({ ...H, authorization: `Bearer ${token}` });
 
@@ -40,10 +42,10 @@ function events(url: string) {
 test("POST /users → token works for GET /me; missing/invalid token → 401 unauthorized", async () => {
   const { http } = boot();
   const u = await mk(http);
-  expect(u.user).toEqual({ id: u.id, ...profile });
+  expect(u.user).toEqual({ id: u.id, ...shown });
   const me = await fetch(`${http}/me`, { headers: auth(u.token) });
   expect(me.status).toBe(200);
-  expect(await me.json()).toEqual({ id: u.id, code: u.code, ...profile });
+  expect(await me.json()).toEqual({ id: u.id, code: u.code, ...shown });
   for (const headers of [H, auth("nope")]) {
     const r = await fetch(`${http}/me`, { headers });
     expect(r.status).toBe(401);
@@ -107,9 +109,9 @@ test("PATCH /me emits profile to friends", async () => {
   await ev.opened;
   const r = await fetch(`${http}/me`, { method: "PATCH", headers: auth(a.token), body: JSON.stringify({ name: "Grace" }) });
   expect(r.status).toBe(200);
-  expect(await r.json()).toEqual({ id: a.id, code: a.code, ...profile, name: "Grace" });
+  expect(await r.json()).toEqual({ id: a.id, code: a.code, ...shown, name: "Grace" });
   await Bun.sleep(50);
-  expect(ev.got).toEqual([{ type: "profile", user: { id: a.id, ...profile, name: "Grace" } }]);
+  expect(ev.got).toEqual([{ type: "profile", user: { id: a.id, ...shown, name: "Grace" } }]);
   const bad = await fetch(`${http}/me`, { method: "PATCH", headers: auth(a.token), body: JSON.stringify({ eyes: "x" }) });
   expect(bad.status).toBe(400);
   ev.ws.close();
