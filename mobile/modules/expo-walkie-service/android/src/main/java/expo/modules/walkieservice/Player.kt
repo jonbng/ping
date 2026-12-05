@@ -36,6 +36,8 @@ class Player(
     private set
   private var thread: Thread? = null
   @Volatile private var fading = false
+  @Volatile private var aborted = false
+  @Volatile private var current: AudioTrack? = null
 
   fun start() {
     if (running) return
@@ -49,11 +51,21 @@ class Player(
     thread = null
   }
 
+  /** Like [stop], but cuts the sound at once: what's already in the track is flushed, not played out. */
+  fun abort() {
+    aborted = true
+    running = false
+    // Silence now, from this thread; the player thread then flushes and releases the track.
+    try { current?.pause() } catch (_: Exception) {}
+    stop()
+  }
+
   private fun run() {
     var track: AudioTrack? = null
     var written = 0L // bytes
     try {
       track = buildTrack() // can throw (e.g. audio server busy): must not crash the process on a cold wake
+      current = track
       play(track) { written += it }
       // Let the tail play out before releasing.
       val totalFrames = written / 2
@@ -66,7 +78,9 @@ class Player(
       WalkieLog.i("player", "error: ${e.message}")
       onError(e.message ?: e.toString())
     } finally {
+      current = null
       track?.let {
+        if (aborted) try { it.pause(); it.flush() } catch (_: Exception) {}
         try { it.stop() } catch (_: Exception) {}
         it.release()
       }

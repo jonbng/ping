@@ -34,7 +34,10 @@ declare class ExpoWalkieServiceModule extends NativeModule<WalkieEvents> {
   setSafetyOnboarded(done: boolean): Promise<void>;
   /** Saves the current place as home. false without fine location or a good enough fix (nothing saved). */
   markHomeHere(): Promise<boolean>;
-  /** null clears it (Auto). minutes (1..1440, default 60) applies to "loud" and "quiet". */
+  /**
+   * null clears it (Auto). minutes (a whole number 1..1440, default 60) applies to "loud" and "quiet"; anything
+   * else rejects with E_BAD_ARG. "quietUntilHome" rejects with E_NO_HOME when no home is saved.
+   */
   setOverride(kind: OverrideKind | null, minutes?: number): Promise<void>;
   /** Plays the Sound ID knock once (onboarding sample). */
   playSampleKnock(): Promise<void>;

@@ -204,4 +204,14 @@ class InputsReaderTest {
     assertFalse(guessBtHeadphones(av, BluetoothClass.Device.AUDIO_VIDEO_UNCATEGORIZED))
     assertFalse(guessBtHeadphones(BluetoothClass.Device.Major.PHONE, BluetoothClass.Device.AUDIO_VIDEO_HEADPHONES))
   }
+
+  @Test fun atHomeSourceMatchesAtHome() {
+    val home = Home(1.0, 2.0, 100f, setOf("aa:bb"))
+    assertEquals("none", atHomeSource("aa:bb", null, true, 0))
+    assertEquals("bssid", atHomeSource("AA:BB", home, false, 0))
+    assertEquals("geofence", atHomeSource("cc:dd", home, true, 1_000))
+    assertEquals("geofence", atHomeSource(null, home, false, 1_000))
+    assertEquals("none", atHomeSource(null, home, true, 7 * 3_600_000L)) // stale
+    assertEquals("none", atHomeSource(null, home, null, 0))
+  }
 }
