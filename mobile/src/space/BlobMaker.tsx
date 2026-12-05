@@ -1,11 +1,11 @@
-// State 2 (spec §5.2), also "edit my blob": your name, then color / eyes / shape pickers and
-// "that's me". The blob itself is the `me` blob in Space, redrawn from the draft on every pick.
-import { Canvas, Group, Path, Skia } from "@shopify/react-native-skia";
+// State 2 (spec §5.2), also "edit my blob": your name, then color / hair / hair color / eyes / shape
+// pickers and "that's me". The blob itself is the `me` blob in Space, redrawn from the draft on every pick.
+import { Canvas, Circle, Group, Path, Skia } from "@shopify/react-native-skia";
 import { memo, useMemo } from "react";
 import { StyleSheet, Text, TextInput, View } from "react-native";
-import { Eye } from "../blob/Blob";
-import { COLORS, EYES, SHAPES, type Avatar, type EyeId, type ShapeId } from "../blob/catalog";
-import { eyeParts, shapePath } from "../blob/geometry";
+import { Eye, Hair } from "../blob/Blob";
+import { COLORS, EYES, HAIRCUTS, HAIR_COLORS, SHAPES, type Avatar, type EyeId, type HaircutId, type ShapeId } from "../blob/catalog";
+import { eyeParts, hairParts, shapePath } from "../blob/geometry";
 import { cleanName, NAME_MAX } from "./forms";
 import { Button, Tap } from "./controls";
 import { Reveal } from "./Reveal";
@@ -15,6 +15,8 @@ const CHIP = 38;
 const ART = 28;
 const SWATCH = 24;
 const SHAPE_IDS = Object.keys(SHAPES) as ShapeId[];
+/** The haircut chips' head, the same grey as the pre-onboarding placeholder blob. */
+const HEAD_FILL = "#c9c8c3";
 
 type Props = {
   visible: boolean;
@@ -57,6 +59,31 @@ const ShapeArt = memo(function ShapeArt({ shape }: { shape: ShapeId }) {
     <Canvas style={styles.art}>
       <Group transform={[{ scale: ART / 100 }]}>
         <Path path={path} color={INK} />
+      </Group>
+    </Canvas>
+  );
+});
+
+/** The chips' clip mask: the grey head's outline, so caps hug it like they hug the blob. */
+const HEAD_PATH = Skia.Path.MakeFromSVGString("M10 52a40 40 0 1 0 80 0a40 40 0 1 0-80 0Z")!;
+
+const HairArt = memo(function HairArt({ hair }: { hair: HaircutId }) {
+  const parts = useMemo(() => hairParts(hair, INK), [hair]);
+  return (
+    <Canvas style={styles.art}>
+      <Group transform={[{ scale: ART / 100 }]}>
+        {parts.back.map((part, i) => (
+          <Hair key={`b${i}`} part={part} />
+        ))}
+        <Circle cx={50} cy={52} r={40} color={HEAD_FILL} />
+        <Group clip={HEAD_PATH}>
+          {parts.cap.map((part, i) => (
+            <Hair key={`c${i}`} part={part} />
+          ))}
+        </Group>
+        {parts.front.map((part, i) => (
+          <Hair key={`f${i}`} part={part} />
+        ))}
       </Group>
     </Canvas>
   );
@@ -111,6 +138,33 @@ export function BlobMaker({ visible, top, name, avatar, busy, onName, onPick, on
               accessibilityRole="button"
               accessibilityLabel={`color ${c}`}
               accessibilityState={{ selected: avatar.color === c }}
+            >
+              <View style={[styles.sw, { backgroundColor: c }]} />
+            </Tap>
+          ))}
+        </View>
+
+        <Text style={[type.label, styles.lbl]}>hair</Text>
+        <View style={styles.row}>
+          {HAIRCUTS.map((h) => (
+            <Chip key={h} on={avatar.hair === h} label={`${h} haircut`} onPress={() => onPick({ hair: h })}>
+              <HairArt hair={h} />
+            </Chip>
+          ))}
+        </View>
+
+        <Text style={[type.label, styles.lbl]}>hair color</Text>
+        <View style={styles.row}>
+          {HAIR_COLORS.map((c) => (
+            <Tap
+              key={c}
+              onPress={() => onPick({ hairColor: c })}
+              pressScale={0.85}
+              hitSlop={4}
+              style={[styles.ring, avatar.hairColor === c && styles.ringOn]}
+              accessibilityRole="button"
+              accessibilityLabel={`hair color ${c}`}
+              accessibilityState={{ selected: avatar.hairColor === c }}
             >
               <View style={[styles.sw, { backgroundColor: c }]} />
             </Tap>

@@ -90,9 +90,9 @@ export const useStore = create<StoreState>((set, get) => ({
         return;
       }
       case "profile": {
-        const { id, name, color, eyes, shape, sound } = e.user;
+        const { id, name, color, eyes, shape, hair, hairColor, sound } = e.user;
         set({
-          friends: s.friends.map((f) => (f.id === id ? { ...f, name, color, eyes, shape, sound } : f)),
+          friends: s.friends.map((f) => (f.id === id ? { ...f, name, color, eyes, shape, hair, hairColor, sound } : f)),
         });
         return;
       }

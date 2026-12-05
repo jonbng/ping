@@ -14,7 +14,7 @@ import { useEffect, useMemo } from "react";
 import { Easing, useDerivedValue, useSharedValue, withTiming, type SharedValue } from "react-native-reanimated";
 import { SHAPES, type Avatar } from "./catalog";
 import { useBlobClock } from "./clock";
-import { eyeParts, inkFor, lighten, shapePath, type EyePart } from "./geometry";
+import { eyeParts, hairParts, inkFor, lighten, shapePath, type EyePart, type HairPart } from "./geometry";
 import { blinkScaleY, bodyScale, glanceAmount, WOBBLE_MIN } from "./motion";
 
 type Props = {
@@ -94,6 +94,26 @@ export function Eye({ part }: { part: EyePart }) {
   }
 }
 
+export function Hair({ part }: { part: HairPart }) {
+  switch (part.kind) {
+    case "fill":
+      return <Path path={part.d} color={part.color} />;
+    case "stroke":
+      return (
+        <Path
+          path={part.d}
+          style="stroke"
+          strokeWidth={part.width}
+          strokeCap="round"
+          strokeJoin="round"
+          color={part.color}
+        />
+      );
+    case "circle":
+      return <Circle cx={part.cx} cy={part.cy} r={part.r} color={part.color} />;
+  }
+}
+
 const AWAKE_EASE = { duration: 600, easing: Easing.bezier(0.22, 1, 0.36, 1) };
 /** Drowsy eyes: this much of their height, a little lower. */
 const DROWSY_LID = 0.42;
@@ -119,6 +139,7 @@ export function Blob({ avatar, size, level, phase = 0, squeeze, awake = true, gl
   const eyes = useMemo(() => eyeParts(avatar.eyes, ink), [avatar.eyes, ink]);
   const eyesY = useMemo(() => eyesCenterY(eyes), [eyes]);
   const gradient = useMemo(() => [lighten(avatar.color, 0.1), avatar.color], [avatar.color]);
+  const hair = useMemo(() => hairParts(avatar.hair, avatar.hairColor), [avatar.hair, avatar.hairColor]);
 
   // Shared UI-thread clock in seconds; paused when no focused screen shows a blob or the app is backgrounded.
   const clock = useBlobClock();
@@ -146,6 +167,9 @@ export function Blob({ avatar, size, level, phase = 0, squeeze, awake = true, gl
     <Canvas style={{ width: size, height: size }}>
       <Group transform={[{ scale: size / 100 }]}>
         <Group origin={center} transform={bodyTransform}>
+          {hair.back.map((part, i) => (
+            <Hair key={i} part={part} />
+          ))}
           <Path path={path}>
             <LinearGradient
               start={vec(0, bounds.y)}
@@ -153,11 +177,20 @@ export function Blob({ avatar, size, level, phase = 0, squeeze, awake = true, gl
               colors={gradient}
             />
           </Path>
+          {/* Caps hug the blob's outline: fill bands clipped to the body path. */}
+          <Group clip={idlePath}>
+            {hair.cap.map((part, i) => (
+              <Hair key={i} part={part} />
+            ))}
+          </Group>
           <Group origin={vec(50, eyesY)} transform={eyesTransform}>
             {eyes.map((part, i) => (
               <Eye key={i} part={part} />
             ))}
           </Group>
+          {hair.front.map((part, i) => (
+            <Hair key={i} part={part} />
+          ))}
         </Group>
       </Group>
     </Canvas>

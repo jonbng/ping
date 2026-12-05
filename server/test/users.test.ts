@@ -1,5 +1,8 @@
 // SQLite users, tokens and friendships.
 import { expect, test } from "bun:test";
+import { Database } from "bun:sqlite";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { openDb } from "../src/db";
 import { AlreadyFriendsError } from "../src/users";
 import { BunUserStore } from "../src/users.bun";
@@ -77,6 +80,7 @@ test("update changes only the given fields", async () => {
   // The sound was fixed at creation from the blob; a later blob edit doesn't change it.
   expect(users.toPublic(next)).toEqual({
     id: user.id, name: "Mia", color: "#4aa8ff", eyes: "tilted", shape: "bean",
+    hair: "bald", hairColor: "#5c3a26",
     sound: { v: 1, voice: "pluck", motif: "up", pitch: "mid" },
   });
 });
@@ -147,7 +151,7 @@ test("a NULL or unusable stored sound reads as the blob's default", async () => 
 });
 
 test("openDb fills missing sounds from the blob and leaves set ones alone", async () => {
-  const path = `${process.env.TMPDIR ?? "/tmp"}/ping-sound-migrate-${crypto.randomUUID()}.sqlite`;
+  const path = join(tmpdir(), `ping-sound-migrate-${crypto.randomUUID()}.sqlite`);
   const users = new BunUserStore(openDb(path));
   const a = (await users.create(mia)).user;
   const b = (await users.create({ ...theo, sound: bell })).user;
@@ -156,5 +160,51 @@ test("openDb fills missing sounds from the blob and leaves set ones alone", asyn
   const raw = (id: string) => (db.query("select sound from users where id = ?").get(id) as { sound: string | null }).sound;
   expect(raw(a.id)).toBe('{"v":1,"voice":"pluck","motif":"up","pitch":"mid"}');
   expect(raw(b.id)).toBe('{"v":1,"voice":"bell","motif":"triple","pitch":"high"}');
+  for (const f of ["", "-wal", "-shm"]) try { require("fs").unlinkSync(path + f); } catch {}
+});
+
+// Haircuts: the cut and its color are stored like the other avatar fields.
+
+test("create defaults hair to the pre-haircut look; a given hair is kept", async () => {
+  const users = new BunUserStore(openDb(":memory:"));
+  const bare = (await users.create(mia)).user;
+  expect(bare.hair).toBe("bald");
+  expect(bare.hairColor).toBe("#5c3a26");
+  const styled = (await users.create({ ...theo, hair: "mohawk", hairColor: "#8f6bff" })).user;
+  expect(styled.hair).toBe("mohawk");
+  expect(styled.hairColor).toBe("#8f6bff");
+});
+
+test("update changes only the given hair field; friendsOf and toPublic carry them", async () => {
+  const users = new BunUserStore(openDb(":memory:"));
+  const a = (await users.create(mia)).user;
+  const b = (await users.create(theo)).user;
+  await users.addFriendship(a.id, b.id);
+  const next = await users.update(a.id, { hair: "spiky" });
+  expect(next.hair).toBe("spiky");
+  expect(next.hairColor).toBe("#5c3a26"); // untouched
+  expect((await users.byId(a.id))?.hairColor).toBe("#5c3a26");
+  expect((await users.friendsOf(b.id))[0].hair).toBe("spiky");
+  expect((await users.friendsOf(b.id))[0].hairColor).toBe("#5c3a26");
+  expect(users.toPublic(next).hair).toBe("spiky");
+});
+
+test("openDb adds the hair columns to a database made before hair", () => {
+  const path = join(tmpdir(), `ping-hair-migrate-${crypto.randomUUID()}.sqlite`);
+  const old = new Database(path);
+  old.exec(`CREATE TABLE users (
+    id TEXT PRIMARY KEY, name TEXT NOT NULL, color TEXT NOT NULL, eyes TEXT NOT NULL, shape TEXT NOT NULL,
+    sound TEXT, code TEXT UNIQUE NOT NULL, code_key TEXT UNIQUE NOT NULL, token_hash TEXT NOT NULL, created_at INTEGER NOT NULL
+  )`);
+  old
+    .query(
+      "INSERT INTO users (id, name, color, eyes, shape, sound, code, code_key, token_hash, created_at) VALUES ('u1', 'Mia', '#ff6b4a', 'dots', 'round', NULL, 'FOG-MOSS-11', 'fogmoss11', 'x', 1)",
+    )
+    .run();
+  old.close();
+  const db = openDb(path); // a restart runs the migration
+  const row = db.query("select hair, hair_color from users where id = 'u1'").get() as { hair: string; hair_color: string };
+  expect(row.hair).toBe("bald");
+  expect(row.hair_color).toBe("#5c3a26");
   for (const f of ["", "-wal", "-shm"]) try { require("fs").unlinkSync(path + f); } catch {}
 });

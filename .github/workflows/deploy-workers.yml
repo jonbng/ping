@@ -1,15 +1,15 @@
-# Deploys the Workers relay (server/workers) — manual dispatch only until the full suite lands
-# (workers-relay plan Task 8); flip on the push trigger at the Task 9 preview.
+# Deploys the Workers relay (server/workers) on every push to main that touches server/.
+# The worker bundles the portable core under server/src, so the filter is server/**.
 # Secrets: CLOUDFLARE_API_TOKEN (Workers scripts edit; D1 + R2 edit), CLOUDFLARE_ACCOUNT_ID.
 name: Deploy relay (workers)
 
 on:
+  push:
+    branches: [main]
+    paths:
+      - "server/**"
+      - ".github/workflows/deploy-workers.yml"
   workflow_dispatch:
-  # push:
-  #   branches: [main]
-  #   paths:
-  #     - "server/workers/**"
-  #     - ".github/workflows/deploy-workers.yml"
 
 concurrency:
   group: deploy-workers
@@ -35,7 +35,7 @@ jobs:
       - name: Install
         run: bun install --frozen-lockfile
 
-      - name: Unit tests (portable core, the same suite the VPS relay runs)
+      - name: Unit tests (portable core, the same suite the local Bun relay runs)
         run: bun test ./test
 
       - name: Workers tests (real workerd via miniflare)

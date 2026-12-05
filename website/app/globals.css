@@ -1,0 +1,143 @@
+:root {
+  --bg: #171310;
+  --ink: #f6f5f2;
+  --muted: #a89f93;
+  --coral: #ff6b4a;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  min-height: 100dvh;
+  display: grid;
+  background: var(--bg);
+  color: var(--ink);
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto,
+    Helvetica, Arial, sans-serif;
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+  padding: 24px;
+}
+
+main {
+  /* margin:auto centers like place-items:center, but degrades to a normal
+     scroll when the content is taller than the viewport (the privacy page). */
+  margin: auto;
+  text-align: center;
+}
+
+a {
+  color: var(--coral);
+}
+
+.mark {
+  width: clamp(100px, 16vw, 128px);
+  height: auto;
+  display: block;
+  margin: 0 auto 28px;
+  filter: drop-shadow(0 3px 32px rgba(255, 107, 74, 0.35));
+}
+
+h1 {
+  margin: 0 0 12px;
+  font-size: clamp(2.6rem, 9vw, 4rem);
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  line-height: 1.05;
+  text-wrap: balance;
+}
+
+p {
+  margin: 0 auto;
+  max-width: 34ch;
+  font-size: clamp(1.05rem, 2.6vw, 1.25rem);
+  line-height: 1.55;
+  color: var(--muted);
+  text-wrap: pretty;
+}
+
+footer {
+  margin-top: 36px;
+  font-size: 0.95rem;
+}
+
+.downloads {
+  display: flex;
+  justify-content: center;
+  gap: 12px;
+  margin-top: 32px;
+}
+
+.downloads a {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 44px;
+  padding: 0 18px;
+  border-radius: 999px;
+  color: var(--ink);
+  background: #241f1b;
+  text-decoration: none;
+  font-size: 0.98rem;
+  transition-property: transform, background-color;
+  transition-duration: 160ms;
+  transition-timing-function: ease-out;
+}
+
+.downloads a:hover {
+  background: #2c2622;
+}
+
+.downloads a:active {
+  transform: scale(0.96);
+}
+
+.downloads a:focus-visible {
+  outline: 2px solid var(--coral);
+  outline-offset: 3px;
+}
+
+/* ─── the privacy page: a readable left-aligned column ─────────────────── */
+
+.policy {
+  text-align: left;
+  max-width: 62ch;
+}
+
+.policy .back {
+  display: inline-block;
+  margin-bottom: 32px;
+  font-size: 0.95rem;
+}
+
+.policy h1 {
+  margin: 0 0 12px;
+  font-size: clamp(2rem, 6vw, 2.75rem);
+  letter-spacing: -0.02em;
+  line-height: 1.1;
+  text-wrap: balance;
+}
+
+.policy h2 {
+  margin: 2em 0 0.4em;
+  font-size: 0.95rem;
+  font-weight: 650;
+  color: var(--coral);
+}
+
+.policy p,
+.policy li {
+  margin: 0.35em 0;
+  font-size: 1rem;
+  line-height: 1.65;
+  color: var(--muted);
+}
+
+.policy ul {
+  margin: 0.35em 0;
+  padding-left: 1.1em;
+  list-style: disc;
+}

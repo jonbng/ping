@@ -47,6 +47,19 @@ test("users: create → token; the DB keeps only a hash; loose code match", asyn
   expect(await users.byCode("nope-nope-11")).toBeUndefined();
 });
 
+test("users: hair defaults to the pre-haircut look, and update changes only what is given", async () => {
+  const users = new D1UserStore(env.DB);
+  const bare = (await users.create(profile("Mia"))).user;
+  expect(bare.hair).toBe("bald");
+  expect(bare.hairColor).toBe("#5c3a26");
+  const styled = (await users.create({ ...profile("Theo"), hair: "mohawk", hairColor: "#8f6bff" })).user;
+  expect(styled.hair).toBe("mohawk");
+  const next = await users.update(bare.id, { hair: "spiky" });
+  expect(next.hair).toBe("spiky");
+  expect(next.hairColor).toBe("#5c3a26"); // untouched
+  expect(users.toPublic(next)).toMatchObject({ hair: "spiky", hairColor: "#5c3a26" });
+});
+
 test("users: friendship is two-way; duplicate and self rejected; friendsOf orders and counts unheard", async () => {
   const users = new D1UserStore(env.DB);
   const a = (await users.create(profile("A"))).user;

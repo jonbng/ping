@@ -18,6 +18,15 @@ export interface Env {
   DEEPINFRA_API_KEY?: string;
   /** The Firebase service-account JSON (the same file the VPS read from disk). */
   FCM_SERVICE_ACCOUNT?: string;
+  /** Timer tunables (ms), defaulting in code — ops knobs and test speed-ups, not config. */
+  END_ACK_FALLBACK_MS?: string;
+  CONNECT_TIMEOUT_MS?: string;
+  MISSED_GRACE_MS?: string;
+  PRESENCE_TIMEOUT_MS?: string;
+  TX_IDLE_MS?: string;
+  RX_WAIT_FOR_START_MS?: string;
+  LIVE_GRACE_MS?: string;
+  DEEPINFRA_SUMMARY_MODEL?: string;
   DB: D1Database;
   AUDIO: R2Bucket;
   TELEMETRY: R2Bucket;
@@ -27,8 +36,8 @@ export interface Env {
 }
 
 export default {
-  async fetch(req: Request, env: Env): Promise<Response> {
-    return route(req, env);
+  async fetch(req: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
+    return route(req, env, ctx);
   },
 } satisfies ExportedHandler<Env>;
 

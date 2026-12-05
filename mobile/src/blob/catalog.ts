@@ -36,4 +36,39 @@ export const SHAPES: Record<ShapeId, Harmonic[]> = {
   lump: [[2, 0.06, 0.9], [3, 0.06, 2.1], [5, 0.022, 0.3]],
 };
 
-export type Avatar = { color: string; eyes: EyeId; shape: ShapeId };
+// Hair. The cut is the shape, the color its own picker — separate from the blob's body color.
+export const HAIRCUTS = [
+  "bald",
+  "buzz",
+  "fringe",
+  "bowl",
+  "side",
+  "ponytail",
+  "tuft",
+  "cowlick",
+  "mohawk",
+  "spiky",
+  "afro",
+  "puffs",
+  "bun",
+  "long",
+] as const;
+
+export type HaircutId = (typeof HAIRCUTS)[number];
+
+export const HAIR_COLORS = [
+  "#2b2422",
+  "#5c3a26",
+  "#8f6a45",
+  "#c96a2d",
+  "#d9a441",
+  "#f2e7c9",
+  "#c7c9cf",
+  "#ff85b3",
+  "#8f6bff",
+  "#3f8ae0",
+  "#35c2a0",
+  "#e0554f",
+] as const;
+
+export type Avatar = { color: string; eyes: EyeId; shape: ShapeId; hair?: HaircutId; hairColor?: string };

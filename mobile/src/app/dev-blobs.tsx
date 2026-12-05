@@ -4,7 +4,7 @@ import { useState } from "react";
 import { Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { cancelAnimation, useSharedValue, withRepeat, withTiming } from "react-native-reanimated";
 import { Blob } from "../blob/Blob";
-import { EYES, SHAPES, type ShapeId } from "../blob/catalog";
+import { EYES, HAIRCUTS, HAIR_COLORS, SHAPES, type ShapeId } from "../blob/catalog";
 
 const SHAPE_IDS = Object.keys(SHAPES) as ShapeId[];
 const DEV_COLORS = ["#ff6b4a", "#2b2c31"]; // dark ink and light ink
@@ -46,6 +46,36 @@ function DevBlobs() {
         <Toggle label="level" on={talking} onPress={toggleTalking} />
         <Toggle label="squeeze" on={squeezed} onPress={toggleSqueeze} />
       </View>
+      <View>
+        <Text style={styles.label}>haircuts (round body, dark hair)</Text>
+        <View style={styles.row}>
+          {HAIRCUTS.map((hair) => (
+            <Blob
+              key={hair}
+              avatar={{ color: "#ff6b4a", eyes: "dots", shape: "round", hair, hairColor: "#2b2422" }}
+              size={84}
+              level={level}
+              squeeze={squeeze}
+              phase={-(i++) * 1.7}
+            />
+          ))}
+        </View>
+      </View>
+      <View>
+        <Text style={styles.label}>hair colors (fringe, separate from the body color)</Text>
+        <View style={styles.row}>
+          {HAIR_COLORS.map((hairColor) => (
+            <Blob
+              key={hairColor}
+              avatar={{ color: "#3ccf9e", eyes: "dots", shape: "round", hair: "fringe", hairColor }}
+              size={84}
+              level={level}
+              squeeze={squeeze}
+              phase={-(i++) * 1.7}
+            />
+          ))}
+        </View>
+      </View>
       {SHAPE_IDS.map((shape) =>
         DEV_COLORS.map((color) => (
           <View key={shape + color}>
@@ -54,7 +84,7 @@ function DevBlobs() {
               {EYES.map((eyes) => (
                 <Blob
                   key={eyes}
-                  avatar={{ color, eyes, shape }}
+                  avatar={{ color, eyes, shape, hair: "bowl", hairColor: "#8f6a45" }}
                   size={84}
                   level={level}
                   squeeze={squeeze}

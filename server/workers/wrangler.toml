@@ -1,20 +1,26 @@
-# The Workers relay (workers-relay design §5, plan Task 3). The Bun shell (server/src/index.ts) keeps
-# running the same portable core until the VPS retires; this app imports only the runtime-neutral
+# The Workers relay (workers-relay design §5). Production is this Worker. `bun src/index.ts`
+# still runs the same portable core locally. This app imports only the runtime-neutral
 # modules from ../../src — no node:/bun: imports, no nodejs_compat flag.
 name = "ping-relay"
 main = "src/index.ts"
 compatibility_date = "2026-11-20"
 
+# Public entry point (the app's RELAY_URL and the FCM wake payload's relayUrl both say this).
+# The only public host: workers.dev is off (wrangler disables it once a route exists).
+routes = [
+  { pattern = "api.joinping.dk", custom_domain = true },
+]
+
 [vars]
-PUBLIC_RELAY_URL = "wss://ping-relay.jonathanb.dk"
+PUBLIC_RELAY_URL = "wss://api.joinping.dk"
 TRANSCRIBE_LANGUAGES = "da,en"
 
-# Local dev and tests run against miniflare's local sqlite; the id is replaced by
-# `wrangler d1 create ping-relay` at the Task 9 preview deploy.
+# Local dev and tests run against miniflare's local sqlite; the remote id is the one
+# `wrangler d1 create ping-relay` provisioned (WEUR region, 2026-12-05).
 [[d1_databases]]
 binding = "DB"
 database_name = "ping-relay"
-database_id = "00000000-0000-0000-0000-000000000000"
+database_id = "8449d0e1-a62d-4f09-a615-5f9e21d9532c"
 migrations_dir = "migrations"
 
 # One bucket; audio/ and telemetry/ are key layouts (design §7). Two bindings keep the stores' code

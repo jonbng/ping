@@ -84,14 +84,17 @@ test("/register validates and stores the push token in D1", async () => {
   expect(row!.token).toBe("fcm-token");
 });
 
-test("WS upgrades forward to the user's own DO (501 stubs for now); auth and deviceId are checked first", async () => {
+test("WS upgrades forward to the user's own DO; auth and deviceId are checked first", async () => {
   const { a, b } = await pair();
-  // Reaches the RelayUser stub → 501, proving the upgrade left the router for the right DO.
+  // /tx, /ctl and /events upgrade for real now (Task 6): a live socket comes back.
   for (const path of ["/tx", "/ctl", "/events"]) {
     const r = await SELF.fetch(`https://relay.test${path}?token=${a.token}&deviceId=${a.id}&secret=test-secret`, {
       headers: { Upgrade: "websocket" },
     });
-    expect(r.status).toBe(501);
+    expect(r.status).toBe(101);
+    const w = r.webSocket!;
+    w.accept();
+    w.close();
   }
   // No token, or a deviceId that isn't the token's user: stopped at the gate, JSON 401.
   for (const url of [
@@ -109,7 +112,9 @@ test("/rx pair resolution: ?from= skips the D1 read; without it the row decides;
   const fast = await SELF.fetch(`https://relay.test/rx/r1?token=${b.token}&deviceId=${b.id}&from=${a.id}&secret=test-secret`, {
     headers: { Upgrade: "websocket" },
   });
-  expect(fast.status).toBe(501); // reached the PairDO stub
+  expect(fast.status).toBe(101); // reached the PairDO, which owns the rx socket
+  fast.webSocket!.accept();
+  fast.webSocket!.close();
   // Old builds: one D1 read finds the pair — but only once the row exists.
   expect([404, { error: "not_found" }]).toEqual([
     (await SELF.fetch(`https://relay.test/rx/r1?token=${b.token}&deviceId=${b.id}&secret=test-secret`, { headers: { Upgrade: "websocket" } })).status,
@@ -119,7 +124,9 @@ test("/rx pair resolution: ?from= skips the D1 read; without it the row decides;
   const resolved = await SELF.fetch(`https://relay.test/rx/r1?token=${b.token}&deviceId=${b.id}&secret=test-secret`, {
     headers: { Upgrade: "websocket" },
   });
-  expect(resolved.status).toBe(501); // pair resolved from the row, forwarded to the PairDO
+  expect(resolved.status).toBe(101); // pair resolved from the row, forwarded to the PairDO
+  resolved.webSocket!.accept();
+  resolved.webSocket!.close();
 });
 
 test("GET /live is store-backed; metrics answer honestly until TelemetryDO lands", async () => {

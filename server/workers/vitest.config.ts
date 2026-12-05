@@ -19,6 +19,14 @@ export default defineConfig({
         bindings: {
           PING_SECRET: "test-secret",
           MIGRATIONS: await readD1Migrations(path.join(here, "migrations")),
+          // Timer tunables shrunk to test speed (the UserDO reads these; defaults live in code).
+          END_ACK_FALLBACK_MS: "60",
+          CONNECT_TIMEOUT_MS: "200",
+          MISSED_GRACE_MS: "150",
+          PRESENCE_TIMEOUT_MS: "600",
+          TX_IDLE_MS: "120",
+          RX_WAIT_FOR_START_MS: "1000",
+          LIVE_GRACE_MS: "30",
         },
       },
     }),
