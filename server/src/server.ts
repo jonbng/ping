@@ -14,6 +14,7 @@ export interface Waker {
 
 export interface RelayOptions {
   port: number;
+  hostname?: string;
   secret: string;
   router: Waker;
   registry?: Registry;
@@ -96,6 +97,7 @@ export function startRelay(opts: RelayOptions): Relay {
 
   const server = Bun.serve<WsData, never>({
     port: opts.port,
+    hostname: opts.hostname,
     async fetch(req, srv) {
       const url = new URL(req.url);
       if (url.pathname === "/health") return new Response("ok");

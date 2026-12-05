@@ -15,9 +15,10 @@ import type { Permission } from "react-native";
 import * as Walkie from "../../modules/expo-walkie-service/src";
 
 const IDS = ["A", "B", "C", "D"] as const;
-// Emulator/USB: `adb reverse tcp:8787 tcp:8787` + localhost (the emulator NAT at 10.0.2.2 adds 0.5–1 s per new
-// connection, which skews latency). Pixel over the internet: the ngrok wss:// URL.
-const DEFAULT_RELAY = "ws://localhost:8787";
+// Fixed relay (Caddy on the VPS → 127.0.0.1:8790). The secret comes from mobile/.env.local (git-ignored),
+// inlined at bundle time: EXPO_PUBLIC_TALKIE_SECRET=<contents of secrets/relay-secret>.
+const RELAY_URL = "wss://talkie.jonathanb.dk";
+const SECRET = process.env.EXPO_PUBLIC_TALKIE_SECRET ?? "";
 
 type LogLine = { t: string; text: string; kind: "info" | "error" | "in" | "out" };
 
@@ -32,8 +33,6 @@ async function requestPermissions(): Promise<string[]> {
 }
 
 export default function Spike() {
-  const [relayUrl, setRelayUrl] = useState(DEFAULT_RELAY);
-  const [secret, setSecret] = useState("dev");
   const [deviceId, setDeviceId] = useState<string>("A");
   const [displayName, setDisplayName] = useState("Alice");
   const [peer, setPeer] = useState<string>("B");
@@ -53,12 +52,11 @@ export default function Spike() {
   useEffect(() => {
     Walkie.getConfig().then((c) => {
       if (!c) return;
-      setRelayUrl(c.relayUrl);
-      setSecret(c.secret);
       setDeviceId(c.deviceId);
       setDisplayName(c.displayName);
       setWarm(c.warmMode);
       add(`loaded saved config: ${c.deviceId} @ ${c.relayUrl}`);
+      if (c.relayUrl !== RELAY_URL || c.secret !== SECRET) add("saved relay/secret differ — tap Register to update", "error");
     });
     Walkie.getBatteryOptimizationStatus().then(setBattery);
     const subs = [
@@ -85,7 +83,7 @@ export default function Spike() {
     const missing = await requestPermissions();
     if (missing.length) add(`permissions not granted: ${missing.join(", ")}`, "error");
     try {
-      await Walkie.configure({ relayUrl: relayUrl.trim(), deviceId, secret, displayName });
+      await Walkie.configure({ relayUrl: RELAY_URL, deviceId, secret: SECRET, displayName });
       setRegistered("yes");
       add(`registered as ${deviceId}`);
     } catch (e: any) {
@@ -124,18 +122,10 @@ export default function Spike() {
 
   return (
     <ScrollView contentContainerStyle={styles.root} keyboardShouldPersistTaps="handled">
-      <Text style={styles.label}>Relay URL</Text>
-      <TextInput style={styles.input} value={relayUrl} onChangeText={setRelayUrl} autoCapitalize="none" autoCorrect={false} />
-      <View style={styles.row}>
-        <View style={{ flex: 1 }}>
-          <Text style={styles.label}>Secret</Text>
-          <TextInput style={styles.input} value={secret} onChangeText={setSecret} autoCapitalize="none" />
-        </View>
-        <View style={{ flex: 1 }}>
-          <Text style={styles.label}>Name</Text>
-          <TextInput style={styles.input} value={displayName} onChangeText={setDisplayName} />
-        </View>
-      </View>
+      <Text style={styles.label}>Relay: {RELAY_URL}</Text>
+      {!SECRET && <Text style={styles.error}>EXPO_PUBLIC_TALKIE_SECRET is not set (mobile/.env.local)</Text>}
+      <Text style={styles.label}>Name</Text>
+      <TextInput style={styles.input} value={displayName} onChangeText={setDisplayName} />
 
       <Picker label="I am" value={deviceId} onChange={setDeviceId} />
       <Pressable style={styles.button} onPress={register}>

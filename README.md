@@ -21,23 +21,32 @@ Goal: a message plays on a locked Pixel whose app was swiped away, from the firs
    `secrets/` is git-ignored.
 2. **JDK 21 for Gradle**: `export JAVA_HOME=/home/linuxbrew/.linuxbrew/opt/openjdk@21/libexec` (your default `java` is 25).
 3. **Pixel 8 Pro**: Developer options → USB debugging on, plug in, accept the prompt (`adb devices` shows it).
-4. **ngrok** (so the phone can reach the relay from anywhere): `ngrok config add-authtoken <token>` once.
+4. **Relay secret**: `secrets/relay-secret` holds the shared secret. The app reads it at bundle time from `mobile/.env.local` (git-ignored):
+   `printf 'EXPO_PUBLIC_TALKIE_SECRET=%s\n' "$(cat secrets/relay-secret)" > mobile/.env.local`
 
-### Run the relay
+### The relay (VPS)
+
+The app always talks to `wss://talkie.jonathanb.dk`: Caddy on `oracle.jonathanb.dk` proxies it to the relay on `127.0.0.1:8790`. The relay runs as the systemd **user** service `talkie-relay`, from `~/talkie-relay`, with its config in `~/talkie-relay.env` (`PORT`, `HOST`, `TALKIE_SECRET`, `PUBLIC_RELAY_URL`). For FCM, put the service account at `~/secrets/fcm-service-account.json` on the VPS.
 
 ```bash
 cd server && bun install && bun test
 ```
 
-```bash
-cd server && TALKIE_SECRET=dev PUBLIC_RELAY_URL=wss://<your-ngrok-host> bun src/index.ts
-```
+Deploy (from the repo root):
 
 ```bash
-ngrok http 8787
+rsync -a --delete --exclude node_modules --exclude .data server/ oracle.jonathanb.dk:talkie-relay/ && ssh oracle.jonathanb.dk systemctl --user restart talkie-relay
 ```
 
-The relay logs one `[latency]` line per message once both sides have reported. Every result is appended to `server/.data/metrics.jsonl`.
+Logs:
+
+```bash
+ssh oracle.jonathanb.dk journalctl --user -u talkie-relay -f
+```
+
+The relay logs one `[latency]` line per message once both sides have reported. Every result is appended to `~/talkie-relay/.data/metrics.jsonl` on the VPS.
+
+For a local relay instead, run `cd server && TALKIE_SECRET=dev bun src/index.ts` and change `RELAY_URL` and `EXPO_PUBLIC_TALKIE_SECRET` to match.
 
 ### Build and install the app
 
@@ -63,13 +72,17 @@ cd mobile/android && ./gradlew :expo-walkie-service:testDebugUnitTest
 
 ### The test screen
 
-1. Enter the relay URL: `wss://<ngrok-host>` on the Pixel over the internet, or `ws://localhost:8787` after `adb reverse tcp:8787 tcp:8787` (emulator, or Pixel on USB). Avoid `10.0.2.2` on the emulator: its NAT adds 0.5–1 s to every new connection.
+1. The relay URL and secret are fixed (`RELAY_URL` in `mobile/src/app/index.tsx`, secret from `mobile/.env.local`). If the secret is missing, the screen shows a red warning.
 2. Pick **I am** (Pixel = B, emulator = A), tap **Register**, and allow the mic and notification permissions.
 3. **Hold to talk**: the button turns yellow ("Wait…"), then green with a buzz ("Talk!") once the mic is live. Talk after the buzz.
 4. **Warm mode** keeps a socket open (persistent notification) instead of relying on FCM.
 5. **Exempt** opens the battery-optimization prompt.
 
-A fake sender, `bun run inject --to B` (from `server/`), plays `scripts/count.wav` ("one, two, three…") in real time. Pass `--relay wss://<ngrok-host>` to target a remote relay.
+A fake sender plays `scripts/count.wav` ("one, two, three…") in real time (from `server/`):
+
+```bash
+bun run inject --to B --relay wss://talkie.jonathanb.dk --secret "$(cat ../secrets/relay-secret)"
+```
 
 ### Trial protocol (spec §7)
 
