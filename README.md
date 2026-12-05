@@ -114,6 +114,39 @@ Where the results are:
 
 How to read a latency line: `total` is press → first audio written on the receiver. The segments are press→relay, relay→push, push→woken, woken→rx (socket open), rx→audio, and audio→firstOut. `senderMicWait` is press → mic live, which is when the talk cue fires. `seq0 played` means playback started at the very first frame.
 
+### Release build for friends
+
+1. Create the keystore once (you choose the passwords; never commit them):
+
+   ```bash
+   keytool -genkeypair -v -keystore secrets/release.keystore -alias talkie -keyalg RSA -keysize 2048 -validity 10000
+   ```
+
+2. Write `secrets/release.properties` (`storeFile` is relative to `secrets/`):
+
+   ```properties
+   storeFile=release.keystore
+   storePassword=<your store password>
+   keyAlias=talkie
+   keyPassword=<your key password>
+   ```
+
+3. Back up `secrets/release.keystore` and `secrets/release.properties` outside the repo (`secrets/` is git-ignored). Lose the keystore and nobody can update the app.
+4. Build. The config plugin `mobile/plugins/withReleaseSigning.js` makes Gradle read `release.properties` at build time. Without that file the release is debug-signed and Gradle prints a warning.
+
+   ```bash
+   export JAVA_HOME=/home/linuxbrew/.linuxbrew/opt/openjdk@21/libexec
+   cd mobile && npx expo prebuild --platform android --clean && cd android && ./gradlew :app:assembleRelease
+   ```
+
+   The APK is `mobile/android/app/build/outputs/apk/release/app-release.apk`. Check the signature with `apksigner verify --print-certs`.
+5. **Update by installing over the old app, never uninstall first.** Reinstalling wipes the app's data and the identity with it: it becomes a new person.
+
+### Relay env
+
+- Set `OPENAI_API_KEY` in `~/talkie-relay.env` on the VPS. Without it, messages show "no transcript".
+- Merging to `main` deploys the relay and breaks old PoC builds (intended).
+
 ### Known limits
 
 - Force stop blocks FCM delivery until the app is opened again.
