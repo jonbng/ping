@@ -1,0 +1,113 @@
+import { beforeEach, describe, expect, test } from "bun:test";
+import { DeliveryQueue } from "../src/deliveryQueue";
+
+// Manual timer stub: advance(ms) fires due timers in order.
+function fakeTimers() {
+  let now = 0;
+  let id = 0;
+  const timers = new Map<number, { at: number; fn: () => void }>();
+  return {
+    setTimer: (fn: () => void, ms: number) => {
+      timers.set(++id, { at: now + ms, fn });
+      return id;
+    },
+    clearTimer: (h: unknown) => void timers.delete(h as number),
+    advance(ms: number) {
+      const target = now + ms;
+      for (;;) {
+        const due = [...timers.entries()].filter(([, t]) => t.at <= target).sort((a, b) => a[1].at - b[1].at)[0];
+        if (!due) break;
+        timers.delete(due[0]);
+        now = due[1].at;
+        due[1].fn();
+      }
+      now = target;
+    },
+  };
+}
+
+describe("DeliveryQueue", () => {
+  let delivered: string[];
+  let t: ReturnType<typeof fakeTimers>;
+  let q: DeliveryQueue;
+
+  beforeEach(() => {
+    delivered = [];
+    t = fakeTimers();
+    q = new DeliveryQueue({
+      deliver: (r, m) => delivered.push(`${r}:${m}`),
+      setTimer: t.setTimer,
+      clearTimer: t.clearTimer,
+    });
+  });
+
+  test("second message waits for the first to be played", () => {
+    q.enqueue("B", "m1");
+    q.enqueue("B", "m2");
+    expect(delivered).toEqual(["B:m1"]);
+    q.onRxConnected("B", "m1");
+    q.onMessageEnded("m1");
+    q.onPlayed("B", "m1");
+    expect(delivered).toEqual(["B:m1", "B:m2"]);
+    expect(q.current("B")).toBe("m2");
+  });
+
+  test("without a played ack, next is delivered 5 s after the end", () => {
+    q.enqueue("B", "m1");
+    q.enqueue("B", "m2");
+    q.onRxConnected("B", "m1");
+    q.onMessageEnded("m1");
+    t.advance(4_999);
+    expect(delivered).toEqual(["B:m1"]);
+    t.advance(1);
+    expect(delivered).toEqual(["B:m1", "B:m2"]);
+  });
+
+  test("messages to a transmitting receiver wait until it stops", () => {
+    q.setTransmitting("B", true);
+    q.enqueue("B", "m1");
+    expect(delivered).toEqual([]);
+    expect(q.pending("B")).toEqual(["m1"]);
+    q.setTransmitting("B", false);
+    expect(delivered).toEqual(["B:m1"]);
+  });
+
+  test("receiver that never connects is skipped after 30 s", () => {
+    q.enqueue("B", "m1");
+    q.enqueue("B", "m2");
+    t.advance(29_999);
+    expect(delivered).toEqual(["B:m1"]);
+    t.advance(1);
+    expect(delivered).toEqual(["B:m1", "B:m2"]);
+  });
+
+  test("connecting cancels the connect timeout", () => {
+    q.enqueue("B", "m1");
+    q.enqueue("B", "m2");
+    q.onRxConnected("B", "m1");
+    t.advance(60_000); // still streaming, no end yet
+    expect(delivered).toEqual(["B:m1"]);
+  });
+
+  test("end that arrives before the receiver connects still advances after connect timeout or ack", () => {
+    q.enqueue("B", "m1");
+    q.onMessageEnded("m1"); // short message, ended before rx connected
+    q.enqueue("B", "m2");
+    q.onRxConnected("B", "m1");
+    q.onPlayed("B", "m1");
+    expect(delivered).toEqual(["B:m1", "B:m2"]);
+  });
+
+  test("stale played ack for a non-current message is ignored", () => {
+    q.enqueue("B", "m1");
+    q.enqueue("B", "m2");
+    q.onPlayed("B", "zzz");
+    expect(delivered).toEqual(["B:m1"]);
+  });
+
+  test("queues are independent per receiver", () => {
+    q.enqueue("B", "m1");
+    q.enqueue("C", "m2");
+    expect(delivered).toEqual(["B:m1", "C:m2"]);
+  });
+});
