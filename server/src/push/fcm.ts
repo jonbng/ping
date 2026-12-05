@@ -17,6 +17,25 @@ export interface ServiceAccount {
   project_id: string;
 }
 
+/**
+ * Parses and sanity-checks a Firebase service-account key (Project settings → Service accounts →
+ * Generate new private key). Throws a readable error for the common mix-up with google-services.json.
+ */
+export function parseServiceAccount(json: string): ServiceAccount {
+  const o = JSON.parse(json) as Record<string, unknown>;
+  if ("project_info" in o && "client" in o)
+    throw new Error(
+      "this is google-services.json (the Android app config), not a service-account key. " +
+        "Download one from Firebase → Project settings → Service accounts → Generate new private key.",
+    );
+  const { project_id, client_email, private_key } = o;
+  if (typeof project_id !== "string" || typeof client_email !== "string")
+    throw new Error("not a service-account key: missing project_id/client_email");
+  if (typeof private_key !== "string" || !private_key.includes("-----BEGIN PRIVATE KEY-----"))
+    throw new Error("not a service-account key: private_key is missing or not a PEM PKCS#8 key");
+  return { project_id, client_email, private_key };
+}
+
 const TOKEN_URL = "https://oauth2.googleapis.com/token";
 const SCOPE = "https://www.googleapis.com/auth/firebase.messaging";
 

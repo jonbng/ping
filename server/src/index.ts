@@ -2,7 +2,7 @@
 // FCM_SERVICE_ACCOUNT (path; default ../secrets/fcm-service-account.json; FCM disabled if missing).
 import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { FcmSender, type ServiceAccount } from "./push/fcm";
+import { FcmSender, parseServiceAccount } from "./push/fcm";
 import { PushRouter } from "./push/router";
 import { Registry } from "./registry";
 import { startRelay } from "./server";
@@ -19,8 +19,12 @@ const saPath = resolve(import.meta.dir, "..", process.env.FCM_SERVICE_ACCOUNT ??
 
 let fcm: FcmSender | undefined;
 if (existsSync(saPath)) {
-  fcm = new FcmSender({ serviceAccount: JSON.parse(readFileSync(saPath, "utf8")) as ServiceAccount });
-  console.log(`[fcm] enabled (${saPath})`);
+  try {
+    fcm = new FcmSender({ serviceAccount: parseServiceAccount(readFileSync(saPath, "utf8")) });
+    console.log(`[fcm] enabled (${saPath})`);
+  } catch (e) {
+    console.error(`[fcm] DISABLED: ${saPath}: ${(e as Error).message}`);
+  }
 } else {
   console.warn(`[fcm] DISABLED: no service account at ${saPath}. Only warm-mode (control socket) wakes will work.`);
 }
