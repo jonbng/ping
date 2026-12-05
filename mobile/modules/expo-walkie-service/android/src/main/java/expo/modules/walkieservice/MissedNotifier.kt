@@ -8,13 +8,26 @@ import android.content.Intent
 import android.net.Uri
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
+import org.json.JSONObject
 
 fun missedText(senderName: String, count: Int): String =
   if (count <= 1) "Missed message from $senderName" else "$count missed messages from $senderName"
 
+/**
+ * How a missed message announces itself (sound IDs spec §5.4): never louder than the sender's sound ID. Loud
+ * becomes the sound ID; Buzz and Silent stay as they are.
+ */
+fun missedLevel(d: Decision): Level = if (d.level == Level.LOUD) Level.SOUND_ID else d.level
+
+/** The decision record for a missed push: like a wake's, marked with kind "missed". */
+fun missedDecisionJson(senderId: String, nowMs: Long, i: Inputs?, d: Decision, readMs: Long): JSONObject =
+  decisionJson("missed:$senderId:$nowMs", i, d, readMs).put("kind", "missed").put("from", senderId)
+
 /** Posts one notification per sender (updated in place) for voice messages that couldn't play live. */
 object MissedNotifier {
-  private const val CHANNEL_ID = "missed"
+  /** Silent: the sender's sound ID or buzz plays first (sound IDs spec §5.4). A channel's sound can't change. */
+  const val CHANNEL_ID = "missed-v2"
+  private const val OLD_CHANNEL_ID = "missed"
 
   fun post(ctx: Context, senderId: String, senderName: String, count: Int) {
     val nm = NotificationManagerCompat.from(ctx)
@@ -24,7 +37,12 @@ object MissedNotifier {
     }
     val sys = ctx.getSystemService(NotificationManager::class.java)
     if (sys.getNotificationChannel(CHANNEL_ID) == null) {
-      sys.createNotificationChannel(NotificationChannel(CHANNEL_ID, "Missed messages", NotificationManager.IMPORTANCE_DEFAULT))
+      val ch = NotificationChannel(CHANNEL_ID, "Missed messages", NotificationManager.IMPORTANCE_DEFAULT).apply {
+        setSound(null, null)
+        enableVibration(false)
+      }
+      sys.createNotificationChannel(ch)
+      try { sys.deleteNotificationChannel(OLD_CHANNEL_ID) } catch (_: Exception) {}
     }
     val open = Intent(Intent.ACTION_VIEW, Uri.parse("talkie://friend/$senderId"))
       .setPackage(ctx.packageName)
