@@ -2,7 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { decodeFrame, encodeFrame } from "../src/protocol";
+import { decodeFrame, decodeStreamFrame, encodeFrame } from "../src/protocol";
 import { startRelay, type Relay } from "../src/server";
 
 const SECRET = "s3cret";
@@ -76,6 +76,33 @@ async function here(ws: string, q: string): Promise<Conn> {
   send(c, { type: "here", on: true });
   await tick();
   return c;
+}
+
+/** A /ctl that also records binary: live stream frames, decoded to {stream, seq}. */
+type CtlConn = { ws: WebSocket; texts: any[]; streams: { stream: number; seq: number }[] };
+
+function openCtl(url: string): Promise<CtlConn> {
+  return new Promise((resolve, reject) => {
+    const ws = new WebSocket(url);
+    ws.binaryType = "arraybuffer";
+    sockets.push(ws);
+    const c: CtlConn = { ws, texts: [], streams: [] };
+    ws.onmessage = (e) => {
+      if (typeof e.data === "string") c.texts.push(JSON.parse(e.data));
+      else {
+        const { stream, frame: inner } = decodeStreamFrame(new Uint8Array(e.data as ArrayBuffer));
+        c.streams.push({ stream, seq: decodeFrame(inner).seq });
+      }
+    };
+    ws.onopen = () => resolve(c);
+    ws.onerror = () => reject(new Error("ws error"));
+  });
+}
+
+/** here with streams:true — this app takes live audio over this same socket. */
+async function hereStreams(c: CtlConn) {
+  c.ws.send(JSON.stringify({ type: "here", on: true, streams: true }));
+  await tick();
 }
 
 async function friends(http: string, token: string) {
@@ -231,5 +258,151 @@ describe("live talk relay", () => {
     send(tx, { type: "end" });
     await tick(50);
     expect(relay!.messages.get("m5")).toBeDefined();
+  });
+});
+
+describe("live audio over /ctl (streams)", () => {
+  test("a receiver that takes streams gets the frames on its control socket, no /rx needed", async () => {
+    const t = boot();
+    await here(t.ws, t.qA);
+    const ctlB = await openCtl(`${t.ws}/ctl?${t.qB}`);
+    await hereStreams(ctlB);
+    const tx = await open(`${t.ws}/tx?${t.qA}`);
+    send(tx, start("s1", t.A, t.B));
+    await tick();
+    const inc = ctlB.texts.find((m) => m.type === "incoming");
+    expect(inc).toMatchObject({ msgId: "s1", from: t.A, live: true });
+    expect(typeof inc.stream).toBe("number");
+    expect(ctlB.streams).toEqual([]); // nothing before the sender's mic
+    tx.ws.send(frame(0));
+    tx.ws.send(frame(1));
+    await tick();
+    expect(ctlB.streams).toEqual([
+      { stream: inc.stream, seq: 0 },
+      { stream: inc.stream, seq: 1 },
+    ]);
+    send(tx, { type: "end" });
+    await tick(50);
+    expect(ctlB.texts.at(-1)).toMatchObject({ type: "streamEnd", stream: inc.stream, msgId: "s1", truncated: false });
+    // Still a kept message in history, like any live one.
+    expect(relay!.messages.get("s1")?.durationMs).toBe(40);
+  });
+
+  test("one send socket rolls through a call's utterances, each its own stream", async () => {
+    const t = boot();
+    const ctlA = await here(t.ws, t.qA);
+    const ctlB = await openCtl(`${t.ws}/ctl?${t.qB}`);
+    await hereStreams(ctlB);
+    send(ctlA, { type: "latch", with: t.B, on: true });
+    await tick();
+    const stretchId = relay!.live.stretchBetween(t.A, t.B)!;
+    const tx = await open(`${t.ws}/tx?${t.qA}`);
+    send(tx, start("u1", t.A, t.B, "live"));
+    tx.ws.send(frame(0));
+    tx.ws.send(frame(1));
+    send(tx, { type: "end" });
+    await tick();
+    // The same socket, no reconnect: the next utterance of the same call.
+    send(tx, start("u2", t.A, t.B, "live"));
+    tx.ws.send(frame(0));
+    send(tx, { type: "end" });
+    await tick(50);
+    const s1 = ctlB.texts.find((m) => m.msgId === "u1")!.stream;
+    const s2 = ctlB.texts.find((m) => m.msgId === "u2")!.stream;
+    expect(s1).not.toBe(s2);
+    expect(ctlB.streams).toEqual([
+      { stream: s1, seq: 0 },
+      { stream: s1, seq: 1 },
+      { stream: s2, seq: 0 },
+    ]);
+    expect(ctlB.texts.filter((m) => m.type === "streamEnd").map((m) => m.msgId)).toEqual(["u1", "u2"]);
+    await relay!.liveIdle();
+    expect(relay!.liveLog.get(stretchId)!.utterances.map((u) => u.id)).toEqual(["u1", "u2"]);
+  });
+
+  test("a receiver that never said streams gets incoming without one, and replays over /rx as before", async () => {
+    const t = boot();
+    await here(t.ws, t.qA);
+    const ctlB = await openCtl(`${t.ws}/ctl?${t.qB}`);
+    await hereStreams(ctlB);
+    ctlB.ws.send(JSON.stringify({ type: "here", on: true })); // take it back: old behavior
+    await tick();
+    const tx = await open(`${t.ws}/tx?${t.qA}`);
+    send(tx, start("n1", t.A, t.B));
+    await tick();
+    expect(ctlB.texts.at(-1)).toMatchObject({ type: "incoming", msgId: "n1", live: true });
+    expect(ctlB.texts.at(-1).stream).toBeUndefined();
+    tx.ws.send(frame(0));
+    await tick();
+    expect(ctlB.streams).toEqual([]);
+    const rx = await open(`${t.ws}/rx/n1?${t.qB}`);
+    send(tx, { type: "end" });
+    expect(await rx.closed).toBe(1000);
+    expect(rx.frames).toEqual([0]);
+  });
+
+  test("the receiver's /ctl dying mid-stream falls back to cold, replaying from frame 0", async () => {
+    const t = boot();
+    await here(t.ws, t.qA);
+    const ctlB = await openCtl(`${t.ws}/ctl?${t.qB}`);
+    await hereStreams(ctlB);
+    const tx = await open(`${t.ws}/tx?${t.qA}`);
+    send(tx, start("f1", t.A, t.B));
+    await tick();
+    tx.ws.send(frame(0));
+    await tick();
+    expect(ctlB.streams.length).toBe(1); // already streamed live
+    ctlB.ws.close();
+    await tick();
+    expect(t.wakes).toEqual([`${t.B}:f1`]); // cold: a wake, not the live path
+    const rx = await open(`${t.ws}/rx/f1?${t.qB}`);
+    tx.ws.send(frame(1));
+    send(tx, { type: "end" });
+    expect(await rx.closed).toBe(1000);
+    expect(rx.frames).toEqual([0, 1]); // from frame 0, including what was heard live
+    await tick(50);
+    expect(relay!.messages.get("f1")?.durationMs).toBe(40);
+  });
+
+  test("stream numbers are per receiver: a third friend starts again at 1", async () => {
+    const t = boot();
+    const cy = relay!.users.create({ name: "Cy", color: "#fff", eyes: "dots", shape: "round" });
+    relay!.users.addFriendship(t.A, cy.user.id);
+    const qC = `deviceId=${cy.user.id}&token=${cy.token}&secret=${SECRET}`;
+    await here(t.ws, t.qA);
+    const ctlB = await openCtl(`${t.ws}/ctl?${t.qB}`);
+    await hereStreams(ctlB);
+    const ctlC = await openCtl(`${t.ws}/ctl?${qC}`);
+    await hereStreams(ctlC);
+    const tx1 = await open(`${t.ws}/tx?${t.qA}`);
+    send(tx1, start("p1", t.A, t.B));
+    const tx2 = await open(`${t.ws}/tx?${t.qA}`);
+    send(tx2, start("p2", t.A, cy.user.id));
+    await tick();
+    expect(ctlB.texts.find((m) => m.msgId === "p1")!.stream).toBe(1);
+    expect(ctlC.texts.find((m) => m.msgId === "p2")!.stream).toBe(1); // C's own numbering
+  });
+
+  test("the steady sample frame is timestamped, so a receiver report logs the mid-sentence delay", async () => {
+    const t = boot();
+    await here(t.ws, t.qA);
+    const ctlB = await openCtl(`${t.ws}/ctl?${t.qB}`);
+    await hereStreams(ctlB);
+    const tx = await open(`${t.ws}/tx?${t.qA}`);
+    send(tx, start("t1", t.A, t.B));
+    await tick();
+    for (let i = 0; i < 120; i++) tx.ws.send(frame(i));
+    send(tx, { type: "end" });
+    await tick(100);
+    // What the phone would post: frame 100 (2 s in) played 2500 ms after it was woken.
+    await fetch(`${t.http}/metrics?secret=${SECRET}`, {
+      method: "POST",
+      body: JSON.stringify({ msgId: "t1", role: "receiver", rttMs: 20, marks: { woken: 0, steadyOut: 2500, steadySeq: 100 } }),
+    });
+    const recent = (await (await fetch(`${t.http}/metrics/recent?secret=${SECRET}&token=${t.tB}`)).json()) as any[];
+    const e = recent.find((x) => x.msgId === "t1");
+    expect(e).toBeDefined();
+    expect(e.breakdown.steadyPlay).toBeGreaterThan(0);
+    expect(e.breakdown.steadyTotal).toBeUndefined(); // no sender marks came with it
   });
 });

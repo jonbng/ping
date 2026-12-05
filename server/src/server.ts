@@ -12,13 +12,14 @@ import { UserStore, type User } from "./users";
 import { DeliveryQueue } from "./deliveryQueue";
 import { ForbiddenError, MessageStore, type StoredMessage } from "./messageStore";
 import { MetricsBook } from "./metrics";
-import { decodeFrame, FRAME_HEADER_BYTES, parseControl, type ServerControl } from "./protocol";
+import { decodeFrame, encodeStreamFrame, FRAME_HEADER_BYTES, parseControl, type ServerControl } from "./protocol";
 import type { ControlChannel, WakeResult } from "./push/router";
 import { Registry } from "./registry";
 import { TranscriptionQueue, type SpeechContext, type Transcriber } from "./transcribe";
 import { framesToPcm } from "./audio";
 import { LiveLog, LiveState, SUMMARY_MIN_MS, transcriptText } from "./live";
-import { Presence } from "./presence";
+import { Presence, type ControlSink } from "./presence";
+import { StreamNumbers } from "./streams";
 import type { LiveTranscript, StreamingTranscriber } from "./realtime";
 import type { Summarizer } from "./summarize";
 
@@ -93,9 +94,15 @@ type WsData =
       /** Being transcribed as it's said (fed frame by frame, in seq order). */
       stream?: LiveTranscript;
       lastSeq?: number;
+      /** The receiver (one call may roll several messages over this socket). */
+      to?: string;
+      /** Live audio goes to the receiver over its /ctl under this stream number, when it can take it. */
+      streamNo?: number;
+      /** Frames forwarded so far this message (samples the steady-delay mark mid-stream). */
+      framesIn?: number;
     }
   | { kind: "rx"; deviceId: string; msgId: string; unsubscribe?: () => void; closed?: boolean }
-  | { kind: "ctl"; deviceId: string; detach?: () => void; sink?: { send(m: unknown): void } }
+  | { kind: "ctl"; deviceId: string; detach?: () => void; sink?: ControlSink }
   | { kind: "events"; userId?: string; unsubscribe?: () => void };
 
 const jerr = (status: number, error: string) => Response.json({ error }, { status });
@@ -367,6 +374,9 @@ export function startRelay(opts: RelayOptions): Relay {
   });
 
   const txIdleMs = opts.txIdleMs ?? 5_000;
+  const streams = new StreamNumbers();
+  /** The frame whose arrival the relay timestamps for the steady mid-sentence delay (2 s in). */
+  const STEADY_SAMPLE_FRAME = 100;
 
   /** Streams the text-so-far to both people: a message's bubble, or an utterance line in the open stretch. */
   const openStream = (msgId: string, from: string, to: string, stretchId: string | undefined): LiveTranscript =>
@@ -385,6 +395,11 @@ export function startRelay(opts: RelayOptions): Relay {
     data.ended = true;
     const msgId = data.msgId;
     liveInFlight.delete(msgId);
+    // The live stream over the receiver's /ctl is over (all its frames were sent). Sent before the async
+    // end work, right after the last forwarded frame, so the receiver can finish playback promptly.
+    const streamNo = data.streamNo;
+    data.streamNo = undefined;
+    if (streamNo !== undefined && data.live) presence.send(data.to!, { type: "streamEnd", stream: streamNo, msgId, truncated });
     store.end(msgId, truncated);
     queue.onMessageEnded(msgId);
     if (!data.stretchId) queue.setTransmitting(data.deviceId, false);
@@ -448,6 +463,8 @@ export function startRelay(opts: RelayOptions): Relay {
     if (!m || !d.live) return;
     liveInFlight.delete(m.msgId);
     d.live = false;
+    // Its frames stopped going over the receiver's /ctl; the cold path replays them from frame 0 over /rx.
+    d.streamNo = undefined;
     if (d.stretchId) {
       d.stretchId = undefined; // it becomes a normal message, with its audio kept
       messages.started({ msgId: m.msgId, from: m.from, to: m.to, codec: m.codec, startedAt: m.startedAt });
@@ -649,7 +666,14 @@ export function startRelay(opts: RelayOptions): Relay {
           if (!d.userId) return ws.close(4401);
           d.unsubscribe = hub.subscribe(d.userId, (e) => ws.send(JSON.stringify(e)));
         } else if (d.kind === "ctl") {
-          const sink = { send: (m: unknown) => ws.send(JSON.stringify(m)) };
+          const sink: ControlSink = {
+            send: (m) => ws.send(JSON.stringify(m)),
+            // Live audio streams over this socket (live talk spec §6.2): binary frames prefixed with a
+            // stream number, after the receiver opted in with {type:"here", streams:true}.
+            sendBytes: (b) => {
+              ws.send(b);
+            },
+          };
           d.sink = sink;
           const detachRouter = opts.router.attachControl(d.deviceId, { send: (m) => sendJson(ws, m) });
           const detachPresence = presence.attach(d.deviceId, sink);
@@ -710,6 +734,15 @@ export function startRelay(opts: RelayOptions): Relay {
                 d.stream.push(f.payload);
               }
             }
+            // Streaming over the receiver's /ctl: forward as it arrives, so the receiver plays it live
+            // without opening a socket (the store still buffers everything for fallback and history).
+            if (d.live && d.streamNo !== undefined) {
+              if (!presence.sendBytes(d.to!, encodeStreamFrame(d.streamNo, bytes))) fallBackToCold(d);
+              else {
+                d.framesIn = (d.framesIn ?? 0) + 1;
+                if (d.framesIn === STEADY_SAMPLE_FRAME) metrics.server(d.msgId, { steadyFrameAt: Date.now() });
+              }
+            }
           }
           armTxIdle(d);
           return;
@@ -724,7 +757,7 @@ export function startRelay(opts: RelayOptions): Relay {
         if (d.kind === "ctl" && d.sink) {
           const sink = d.sink;
           presence.ping(d.deviceId, sink);
-          if (c.type === "here") return presence.set(d.deviceId, sink, c.on);
+          if (c.type === "here") return presence.set(d.deviceId, sink, c.on, c.streams === true);
           if (c.type === "latch") {
             if (!c.on) return live.latch(d.deviceId, c.with, false);
             const why = !users.areFriends(d.deviceId, c.with)
@@ -741,7 +774,17 @@ export function startRelay(opts: RelayOptions): Relay {
         if (c.type === "ping") return sendJson(ws, { type: "pong", t: c.t, serverTime: Date.now() });
         if (d.kind !== "tx") return;
         if (c.type === "start") {
-          if (d.msgId) return sendJson(ws, { type: "error", code: "bad_request", message: "already started" });
+          if (d.msgId && !d.ended) return sendJson(ws, { type: "error", code: "bad_request", message: "already started" });
+          // The previous message on this socket ended: roll straight into the next utterance of the same
+          // call, no reconnect (live talk plan: one send socket per call). A fresh socket has no state.
+          d.msgId = undefined;
+          d.ended = false;
+          d.live = false;
+          d.stretchId = undefined;
+          d.stream = undefined;
+          d.lastSeq = undefined;
+          d.streamNo = undefined;
+          d.framesIn = 0;
           const refuse = (message: string) => {
             sendJson(ws, { type: "error", code: "bad_request", message });
             ws.close(4403);
@@ -761,6 +804,7 @@ export function startRelay(opts: RelayOptions): Relay {
             return sendJson(ws, { type: "error", code: "bad_request", message: String(e) });
           }
           d.msgId = c.msgId;
+          d.to = c.to;
           armTxIdle(d);
           metrics.server(c.msgId, { relayStart: Date.now() });
           // Both here: live, straight over the receiver's /ctl (live talk spec §6.2). Latched talk is an
@@ -778,6 +822,10 @@ export function startRelay(opts: RelayOptions): Relay {
           }
           if (d.live) {
             liveInFlight.set(c.msgId, d);
+            // The receiver takes live audio over this same socket (here {streams:true}): no /rx connection
+            // per utterance, so the first word isn't delayed by a TLS handshake plus a replay from frame 0.
+            // Without it, the receiver replays over /rx, as before.
+            d.streamNo = presence.canStream(c.to) ? streams.next(c.to) : undefined;
             const sent = presence.send(c.to, {
               type: "incoming",
               msgId: c.msgId,
@@ -785,6 +833,7 @@ export function startRelay(opts: RelayOptions): Relay {
               senderName: users.byId(c.from)?.name ?? c.senderName ?? c.from,
               serverSentAt: Date.now(),
               live: true,
+              ...(d.streamNo !== undefined ? { stream: d.streamNo } : {}),
             });
             metrics.server(c.msgId, { pushSent: Date.now(), pushVia: "live" });
             if (!sent) fallBackToCold(d);

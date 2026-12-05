@@ -8,6 +8,8 @@ export interface ServerMarks {
   pushSent: number;
   pushVia: string;
   rxAccepted?: number;
+  /** When the steady-delay sample frame (2 s in) arrived at the relay, for the mid-sentence measurement. */
+  steadyFrameAt?: number;
 }
 
 export interface DeviceReport {
@@ -27,6 +29,10 @@ export interface Breakdown {
   seq0Played: boolean;
   rttTx: number;
   rttRx: number;
+  /** Steady mouth-to-ear mid-sentence (the sample frame, ~2 s in): network capture→relay, relay→speaker. */
+  steadyNet?: number;
+  steadyPlay?: number;
+  steadyTotal?: number;
 }
 
 export function computeBreakdown(s: ServerMarks, sender: DeviceReport, receiver: DeviceReport): Breakdown {
@@ -36,6 +42,22 @@ export function computeBreakdown(s: ServerMarks, sender: DeviceReport, receiver:
   // Device sees its rx socket open ~rtt/2 after the relay accepted it.
   const t3 = (s.rxAccepted ?? s.pushSent) + receiver.rttMs / 2 - ((rm.rxConnected ?? 0) - (rm.woken ?? 0));
   const t6 = t3 + ((rm.firstAudioOut ?? 0) - (rm.woken ?? 0));
+  // The steady sample: the receiver watched one frame (~2 s in, its seq recorded with it). It played at
+  // t3 + steadyOut (its marks are woken-relative); the sender's marks give the frame's capture time; the
+  // relay's steadyFrameAt is its arrival. What a listener experiences once the start is over.
+  const steady =
+    s.steadyFrameAt !== undefined && rm.steadyOut !== undefined && rm.steadySeq !== undefined
+      ? (() => {
+          const play = t3 + rm.steadyOut - s.steadyFrameAt;
+          // Utterances carry the press's mic marks, so the sender→relay leg is known; without them (no
+          // sender report), only the relay→speaker leg is honest.
+          const net =
+            sm.press !== undefined && sm.mic !== undefined && sm.startSent !== undefined
+              ? s.steadyFrameAt - (t0 + (sm.mic - sm.press) + rm.steadySeq * 20)
+              : undefined;
+          return { play, net, total: net !== undefined ? net + play : undefined };
+        })()
+      : undefined;
   return {
     pressToRelay: s.relayStart - t0,
     relayToPush: s.pushSent - s.relayStart,
@@ -48,6 +70,9 @@ export function computeBreakdown(s: ServerMarks, sender: DeviceReport, receiver:
     seq0Played: rm.firstWordSeq0Played === 1,
     rttTx: sender.rttMs,
     rttRx: receiver.rttMs,
+    steadyNet: steady?.net,
+    steadyPlay: steady?.play,
+    steadyTotal: steady?.total,
   };
 }
 
@@ -61,6 +86,12 @@ export function formatLine(msgId: string, b: Breakdown, via: string): string {
     ` · push→woken ${r(b.pushToWoken)} · woken→rx ${r(b.wokenToRx)} · rx→audio ${r(b.rxToAudioActive)}` +
     ` · audio→firstOut ${r(b.audioActiveToFirstOut)} | senderMicWait ${r(b.senderMicWait)} | seq0 ${b.seq0Played ? "played" : "MISSED"}` +
     ` | rtt tx=${rtt(b.rttTx)} rx=${rtt(b.rttRx)}` +
+    // The steady state mid-sentence: what a listener actually experiences once the start is over.
+    (b.steadyTotal !== undefined
+      ? ` | steady ${r(b.steadyTotal)}ms (net ${r(b.steadyNet!)} · play ${r(b.steadyPlay!)})`
+      : b.steadyPlay !== undefined
+        ? ` | steady play ${r(b.steadyPlay)}ms (net unknown: no sender marks)`
+        : "") +
     // A zero RTT means the probe failed, so the device marks are anchored with no network delay at all.
     (b.rttTx <= 0 || b.rttRx <= 0 ? " RTT-MISSING (anchoring unreliable)" : "")
   );
@@ -71,7 +102,8 @@ export interface MetricsEntry {
   at: string;
   createdAt: number;
   server: ServerMarks;
-  sender: DeviceReport;
+  /** Absent when a live utterance flushed on the receiver's report alone (its breakdown is flagged). */
+  sender?: DeviceReport;
   receiver: DeviceReport;
   breakdown: Breakdown;
 }
@@ -126,9 +158,14 @@ export class MetricsBook {
 
   private maybeFlush(msgId: string) {
     const e = this.entries.get(msgId)!;
-    if (e.done || !e.server?.pushSent || !e.sender || !e.receiver) return;
+    // Live deliveries (pushVia "live") may be latched utterances, whose sender side posts no report of its
+    // own (one report covers the press); the receiver's report alone is worth a line.
+    if (e.done || !e.server?.pushSent || !e.receiver) return;
+    if (!e.sender && e.server.pushVia !== "live") return;
     e.done = true;
-    const b = computeBreakdown(e.server, e.sender, e.receiver);
+    // A live utterance without its own sender report: anchor what's known (the receiver's marks and the
+    // relay's), leave the sender legs as 0 — the line is flagged RTT-MISSING for exactly that reason.
+    const b = computeBreakdown(e.server, e.sender ?? { rttMs: 0, marks: {} }, e.receiver);
     this.log(formatLine(msgId, b, e.server.pushVia));
     const entry: MetricsEntry = {
       msgId,

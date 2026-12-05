@@ -43,6 +43,37 @@ describe("computeBreakdown", () => {
   });
 });
 
+describe("computeBreakdown steady sample (mid-sentence)", () => {
+  // A live utterance over /ctl: no rxAccepted (t3 anchors at pushSent), steady frame 100 (~2 s in).
+  const server = { relayStart: 10_000, pushSent: 10_050, pushVia: "live", steadyFrameAt: 12_200 };
+  const sender = { rttMs: 40, marks: { press: 0, startSent: 5, mic: 180 } };
+  const receiver = { rttMs: 60, marks: { woken: 0, steadyOut: 2_500, steadySeq: 100 } };
+
+  test("steady = capture→relay (net) + relay→speaker (play)", () => {
+    const b = computeBreakdown(server, sender, receiver);
+    // T0 = 9975, T3 = 10_050 + 30 = 10_080; played = 12_580; captured = 9975 + 180 + 2000 = 12_155.
+    expect(b.steadyPlay).toBe(380);
+    expect(b.steadyNet).toBe(45);
+    expect(b.steadyTotal).toBe(425);
+    expect(formatLine("u1", b, "live")).toContain("steady 425ms (net 45 · play 380)");
+  });
+
+  test("without sender marks only the relay→speaker leg is honest", () => {
+    const b = computeBreakdown(server, { rttMs: 40, marks: {} }, receiver);
+    expect(b.steadyPlay).toBe(380);
+    expect(b.steadyNet).toBeUndefined();
+    expect(b.steadyTotal).toBeUndefined();
+    expect(formatLine("u1", b, "live")).toContain("steady play 380ms");
+    expect(formatLine("u1", b, "live")).not.toContain("steady 380ms");
+  });
+
+  test("no sample (a short utterance, or the frame never played) leaves steady out entirely", () => {
+    const b = computeBreakdown(server, sender, { rttMs: 60, marks: { woken: 0 } });
+    expect(b.steadyPlay).toBeUndefined();
+    expect(formatLine("u1", b, "live")).not.toContain("steady");
+  });
+});
+
 describe("MetricsBook", () => {
   test("sweep drops entries older than maxAgeMs, including never-completed ones", () => {
     let now = 0;
@@ -69,5 +100,14 @@ describe("MetricsBook", () => {
     expect(book.recent(10).map((e) => e.msgId)).toEqual(["a", "b", "c"]);
     expect(book.recent(2).map((e) => e.msgId)).toEqual(["b", "c"]);
     for (const e of book.recent(10)) expect(typeof e.breakdown.total).toBe("number");
+  });
+
+  test("a live delivery logs without a sender report (latched utterances post none of their own)", () => {
+    const book = new MetricsBook(undefined, () => {});
+    book.server("u1", { relayStart: 1, pushSent: 2, pushVia: "live" });
+    book.report("u1", "receiver", { rttMs: 60, marks: { woken: 0, firstAudioOut: 300 } });
+    book.server("cold", { relayStart: 1, pushSent: 2, pushVia: "fcm" });
+    book.report("cold", "receiver", { rttMs: 60, marks: { woken: 0, firstAudioOut: 300 } });
+    expect(book.recent(10).map((e) => e.msgId)).toEqual(["u1"]);
   });
 });

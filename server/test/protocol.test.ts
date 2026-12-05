@@ -1,5 +1,13 @@
 import { describe, expect, test } from "bun:test";
-import { decodeFrame, encodeFrame, FRAME_HEADER_BYTES, parseControl } from "../src/protocol";
+import {
+  decodeFrame,
+  decodeStreamFrame,
+  encodeFrame,
+  encodeStreamFrame,
+  FRAME_HEADER_BYTES,
+  parseControl,
+  STREAM_PREFIX_BYTES,
+} from "../src/protocol";
 
 describe("frame codec", () => {
   test("round-trips seq, offset and payload", () => {
@@ -19,6 +27,27 @@ describe("frame codec", () => {
 
   test("decode rejects frames shorter than the header", () => {
     expect(() => decodeFrame(new Uint8Array(7))).toThrow();
+  });
+});
+
+describe("stream frame codec (/ctl)", () => {
+  test("round-trips a stream number and the frame behind it", () => {
+    const frame = encodeFrame({ seq: 42, captureOffsetMs: 840, payload: new Uint8Array([1, 2, 3]) });
+    const enc = encodeStreamFrame(7, frame);
+    expect(enc.length).toBe(STREAM_PREFIX_BYTES + frame.length);
+    const { stream, frame: inner } = decodeStreamFrame(enc);
+    expect(stream).toBe(7);
+    expect(decodeFrame(inner)).toEqual({ seq: 42, captureOffsetMs: 840, payload: new Uint8Array([1, 2, 3]) });
+  });
+
+  test("prefix is big-endian u32, and the frame is a view, no copy", () => {
+    const enc = encodeStreamFrame(0xffffffff, encodeFrame({ seq: 0, captureOffsetMs: 0, payload: new Uint8Array([9]) }));
+    expect(Buffer.from(enc).toString("hex")).toBe("ffffffff000000000000000009");
+    expect(decodeStreamFrame(enc).stream).toBe(0xffffffff);
+  });
+
+  test("decode rejects anything shorter than the prefix", () => {
+    expect(() => decodeStreamFrame(new Uint8Array(3))).toThrow();
   });
 });
 

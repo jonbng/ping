@@ -31,6 +31,27 @@ export function decodeFrame(buf: Uint8Array): AudioFrame {
   };
 }
 
+/**
+ * Live audio over the receiver's /ctl socket (live talk spec §6.2, builder's call: /ctl, not a /live socket;
+ * the workers-relay design §6.2 keeps this exact shape as PairDO → UserDO.ctlBytes): each binary frame is
+ * prefixed with a u32 BE stream number so one socket can carry several streams — the conversation plus
+ * anything played beside it. The `incoming` control names the stream; `streamEnd` closes it.
+ */
+export const STREAM_PREFIX_BYTES = 4;
+
+export function encodeStreamFrame(stream: number, frame: Uint8Array): Uint8Array<ArrayBuffer> {
+  const out = new Uint8Array(STREAM_PREFIX_BYTES + frame.length);
+  new DataView(out.buffer).setUint32(0, stream >>> 0, false);
+  out.set(frame, STREAM_PREFIX_BYTES);
+  return out;
+}
+
+export function decodeStreamFrame(buf: Uint8Array): { stream: number; frame: Uint8Array } {
+  if (buf.length < STREAM_PREFIX_BYTES) throw new Error(`stream frame too short: ${buf.length} bytes`);
+  const view = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
+  return { stream: view.getUint32(0, false), frame: buf.subarray(STREAM_PREFIX_BYTES) };
+}
+
 export type StartControl = {
   type: "start";
   msgId: string;

@@ -18,6 +18,10 @@ const BREAKDOWN_FIELDS: (keyof Breakdown)[] = [
   "rxToAudioActive",
   "audioActiveToFirstOut",
   "senderMicWait",
+  // The steady mid-sentence sample is only present when the utterance ran past ~2 s.
+  "steadyTotal",
+  "steadyNet",
+  "steadyPlay",
 ];
 // Durations/counts the receiver stores directly as marks (Marks.set).
 const RECEIVER_VALUES = ["dnsMs", "tcpMs", "tlsUpgradeMs", "underruns", "catchUpMs"];
@@ -33,16 +37,18 @@ function row(name: string, values: number[]): SummaryRow | undefined {
   return { name, n: s.length, median: pct(s, 50), p90: pct(s, 90), max: s.at(-1)! };
 }
 
-const present = (v: number | undefined): v is number => typeof v === "number" && Number.isFinite(v);
+const present = (v: number | boolean | undefined): v is number => typeof v === "number" && Number.isFinite(v);
 
 export function summarize(entries: MetricsEntry[]): SummaryRow[] {
   const rows: (SummaryRow | undefined)[] = [
-    ...BREAKDOWN_FIELDS.map((f) => row(f, entries.map((e) => e.breakdown[f] as number))),
+    ...BREAKDOWN_FIELDS.map((f) => row(f, entries.map((e) => e.breakdown[f]).filter(present))),
     ...RECEIVER_VALUES.map((k) => row(k, entries.map((e) => e.receiver.marks[k]).filter(present))),
     ...SENDER_SINCE_PRESS.map((k) =>
       row(
         `press→${k}`,
-        entries.filter((e) => present(e.sender.marks[k])).map((e) => e.sender.marks[k]! - (e.sender.marks.press ?? 0)),
+        entries
+          .filter((e) => e.sender && present(e.sender.marks[k]))
+          .map((e) => e.sender!.marks[k]! - (e.sender!.marks.press ?? 0)),
       ),
     ),
   ];
