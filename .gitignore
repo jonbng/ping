@@ -3,3 +3,5 @@ secrets/
 .env*
 *.p8
 google-services.json
+.superpowers/
+server/.data/
