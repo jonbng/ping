@@ -32,9 +32,48 @@ interface RxListener {
   fun onError(code: String, message: String)
 }
 
-/** Sender side of one message. Frames sent before the socket opens are queued by OkHttp. */
-class TxSocket internal constructor(private val ws: WebSocket, private val rtt: RttProbe) {
+/**
+ * Sender side of one message. It can be connected ahead of time (a spare) and given its message later with
+ * [begin]. Frames sent before the socket opens are queued by OkHttp.
+ */
+class TxSocket internal constructor(private val rtt: RttProbe) : Closeable {
+  internal lateinit var ws: WebSocket
+  private var listener: TxListener? = null
+  private var opened = false
+  @Volatile private var dead = false
+
   val rttMs: Long get() = rtt.rttMs
+  /** False once the socket failed or closed: a spare in that state must not be used. */
+  val usable: Boolean get() = !dead
+
+  /** Sends "start" now; [listener] gets onOpen right away if the socket is already open, else when it opens. */
+  fun begin(start: JSONObject, listener: TxListener) {
+    val alreadyOpen = synchronized(this) {
+      this.listener = listener
+      opened
+    }
+    ws.send(start.toString())
+    if (alreadyOpen) listener.onOpen()
+  }
+
+  internal fun onOpen() {
+    rtt.ping(ws)
+    val l = synchronized(this) {
+      opened = true
+      listener
+    }
+    l?.onOpen()
+  }
+
+  internal fun onError(code: String, message: String) {
+    if (code == "E_TX_SOCKET") dead = true
+    synchronized(this) { listener }?.onError(code, message)
+  }
+
+  internal fun onClosed() { dead = true }
+
+  override fun close() = abort()
+
   fun sendFrame(f: AudioFrame) {
     ws.send(FrameCodec.encode(f).toByteString())
   }
@@ -42,7 +81,10 @@ class TxSocket internal constructor(private val ws: WebSocket, private val rtt: 
     ws.send("""{"type":"end"}""")
     ws.close(1000, "end") // OkHttp flushes queued messages before the close frame
   }
-  fun abort() = ws.cancel()
+  fun abort() {
+    dead = true
+    ws.cancel()
+  }
 }
 
 internal class RttProbe {
@@ -67,28 +109,28 @@ class RelayClient(private val cfg: WalkieConfig, private val http: OkHttpClient 
 
   private fun httpBase() = cfg.relayUrl.trimEnd('/').replaceFirst(Regex("^ws"), "http")
 
-  /** Opens /tx and immediately queues "start" so the relay can wake the receiver ASAP. */
-  fun openTx(start: JSONObject, listener: TxListener): TxSocket {
+  /** Opens /tx without sending anything yet; call [TxSocket.begin] with the "start" frame. */
+  fun connectTx(): TxSocket {
     val rtt = RttProbe()
-    val ws = http.newWebSocket(Request.Builder().url(wsUrl("/tx")).build(), object : WebSocketListener() {
-      override fun onOpen(webSocket: WebSocket, response: Response) {
-        rtt.ping(webSocket)
-        listener.onOpen()
-      }
+    val socket = TxSocket(rtt)
+    socket.ws = http.newWebSocket(Request.Builder().url(wsUrl("/tx")).build(), object : WebSocketListener() {
+      override fun onOpen(webSocket: WebSocket, response: Response) = socket.onOpen()
       override fun onMessage(webSocket: WebSocket, text: String) {
         val o = JSONObject(text)
         when (o.optString("type")) {
           "pong" -> rtt.onPong()
-          "error" -> listener.onError(o.optString("code"), o.optString("message"))
+          "error" -> socket.onError(o.optString("code"), o.optString("message"))
         }
       }
-      override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-        listener.onError("E_TX_SOCKET", t.message ?: t.toString())
-      }
+      override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) =
+        socket.onError("E_TX_SOCKET", t.message ?: t.toString())
+      override fun onClosed(webSocket: WebSocket, code: Int, reason: String) = socket.onClosed()
     })
-    ws.send(start.toString())
-    return TxSocket(ws, rtt)
+    return socket
   }
+
+  /** Opens /tx and immediately queues "start" so the relay can wake the receiver ASAP. */
+  fun openTx(start: JSONObject, listener: TxListener): TxSocket = connectTx().also { it.begin(start, listener) }
 
   /** Opens /rx/:msgId: the relay replays from frame 0, then streams live, then sends end. */
   fun openRx(msgId: String, listener: RxListener, phases: PhaseTimes? = null): RxHandle {
