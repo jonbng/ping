@@ -1,5 +1,13 @@
 import { NativeModule, requireNativeModule } from "expo";
-import type { BatteryOptimizationStatus, MicSource, WalkieConfig, WalkieEvents } from "./types";
+import type {
+  BatteryOptimizationStatus,
+  MicSource,
+  OverrideKind,
+  SafetyState,
+  SleepWindows,
+  WalkieConfig,
+  WalkieEvents,
+} from "./types";
 
 export * from "./types";
 
@@ -19,6 +27,24 @@ declare class ExpoWalkieServiceModule extends NativeModule<WalkieEvents> {
   setMicSource(source: MicSource): Promise<void>;
   getBatteryOptimizationStatus(): Promise<BatteryOptimizationStatus>;
   openBatteryOptimizationSettings(): Promise<void>;
+  /** Rejects with E_BAD_ARG for minutes outside 0..1439, non-whole minutes or start == end. */
+  setSleep(sleep: SleepWindows): Promise<void>;
+  getSafety(): Promise<SafetyState>;
+  setBold(bold: boolean): Promise<void>;
+  setSafetyOnboarded(done: boolean): Promise<void>;
+  /** Saves the current place as home. false without fine location or a good enough fix (nothing saved). */
+  markHomeHere(): Promise<boolean>;
+  /**
+   * null clears it (Auto). minutes (a whole number 1..1440, default 60) applies to "loud" and "quiet"; anything
+   * else rejects with E_BAD_ARG. "quietUntilHome" rejects with E_NO_HOME when no home is saved.
+   */
+  setOverride(kind: OverrideKind | null, minutes?: number): Promise<void>;
+  /** Plays the Sound ID knock once (onboarding sample). */
+  playSampleKnock(): Promise<void>;
+  /** The last n decision records (JSON strings), newest first. */
+  getRecentDecisions(n: number): Promise<string[]>;
+  /** The user opened this friend: clears the held notification and its count. */
+  clearHeld(friendId: string): Promise<void>;
 }
 
 const Walkie = requireNativeModule<ExpoWalkieServiceModule>("ExpoWalkieService");
@@ -34,6 +60,15 @@ export const setWarmMode = (on: boolean) => Walkie.setWarmMode(on);
 export const setMicSource = (source: MicSource) => Walkie.setMicSource(source);
 export const getBatteryOptimizationStatus = () => Walkie.getBatteryOptimizationStatus();
 export const openBatteryOptimizationSettings = () => Walkie.openBatteryOptimizationSettings();
+export const setSleep = (sleep: SleepWindows) => Walkie.setSleep(sleep);
+export const getSafety = () => Walkie.getSafety();
+export const setBold = (bold: boolean) => Walkie.setBold(bold);
+export const setSafetyOnboarded = (done: boolean) => Walkie.setSafetyOnboarded(done);
+export const markHomeHere = () => Walkie.markHomeHere();
+export const setOverride = (kind: OverrideKind | null, minutes?: number) => Walkie.setOverride(kind, minutes);
+export const playSampleKnock = () => Walkie.playSampleKnock();
+export const getRecentDecisions = (n: number) => Walkie.getRecentDecisions(n);
+export const clearHeld = (friendId: string) => Walkie.clearHeld(friendId);
 export function addListener<K extends keyof WalkieEvents>(name: K, fn: WalkieEvents[K]) {
   return Walkie.addListener(name, fn);
 }

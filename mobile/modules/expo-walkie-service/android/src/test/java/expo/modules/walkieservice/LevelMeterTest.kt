@@ -13,10 +13,10 @@ class LevelMeterTest {
     return b.array()
   }
 
-  @Test fun silenceIsZero() { assertEquals(0f, Level.rms(ByteArray(640)), 0f) }
+  @Test fun silenceIsZero() { assertEquals(0f, Pcm.rms(ByteArray(640)), 0f) }
 
   @Test fun constantAmplitudeRms() {
-    assertEquals(0.25f, Level.rms(frame(8192)), 1e-4f)
+    assertEquals(0.25f, Pcm.rms(frame(8192)), 1e-4f)
   }
 
   @Test fun throttlesTo50ms() {

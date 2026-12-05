@@ -1,11 +1,11 @@
 // Per-receiver FIFO delivery (spec §5.1 "Overlapping messages: queue").
 // The receiver gets one message at a time. The next wake push goes out only when the current message
-// is played (ack), 5 s after its end without an ack, or 30 s after delivery with no /rx connect.
+// is played or held (ack), 5 s after its end without an ack, or 30 s after delivery with no /rx connect.
 // Nothing is delivered to a receiver while it is transmitting itself.
 
 type Timer = unknown;
 
-export type FinishReason = "played" | "undeliverable" | "connect_timeout" | "no_ack";
+export type FinishReason = "played" | "held" | "undeliverable" | "connect_timeout" | "no_ack";
 
 export interface DeliveryQueueOptions {
   deliver: (receiverId: string, msgId: string) => void;
@@ -72,6 +72,14 @@ export class DeliveryQueue {
     const cur = this.currents.get(receiverId);
     if (cur?.msgId !== msgId) return;
     this.finish(receiverId, "played");
+  }
+
+  /** The phone decided not to play it out loud (playback safety): it's done with it, like a played ack. */
+  /** Returns whether it was the receiver's current message (anything else is ignored). */
+  onHeld(receiverId: string, msgId: string): boolean {
+    if (this.currents.get(receiverId)?.msgId !== msgId) return false;
+    this.finish(receiverId, "held");
+    return true;
   }
 
   /** The wake could not be sent at all (no registration, FCM error): don't make the queue wait 30 s. */
