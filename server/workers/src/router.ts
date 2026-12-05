@@ -58,7 +58,7 @@ const body = async (req: Request): Promise<Record<string, unknown>> => {
   }
 };
 
-export async function route(req: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
+export async function route(req: Request, env: Env, ctx?: ExecutionContext): Promise<Response> {
   const url = new URL(req.url);
   if (url.pathname === "/health") return new Response("ok");
   const given = te.encode(req.headers.get("x-ping-secret") ?? url.searchParams.get("secret") ?? "");
@@ -68,8 +68,9 @@ export async function route(req: Request, env: Env, ctx: ExecutionContext): Prom
   const me = await bearerUser(users, req, url);
   const unauthorized = () => jerr(401, "unauthorized");
   const userStub = (id: string) => env.USER_DO.get(env.USER_DO.idFromName(id));
-  /** Fire-and-forget RPC that must outlive the response: workerd cancels pending work otherwise. */
-  const fire = (p: Promise<unknown>) => ctx.waitUntil(p.catch(() => {}));
+  /** Fire-and-forget RPC that must outlive the response: workerd cancels pending work otherwise.
+   *  The entry always passes ctx; direct calls (tests) fall back to best-effort. */
+  const fire = ctx ? (p: Promise<unknown>) => ctx.waitUntil(p.catch(() => {})) : (p: Promise<unknown>) => void p.catch(() => {});
 
   /** Events reach the user's Durable Object by RPC (the Bun shell's twin is the in-process EventHub). */
   const rpcHub = {
