@@ -15,9 +15,9 @@ beforeAll(async () => {
 const payload = { msgId: "m1", from: "A", senderName: "Alice", relayUrl: "wss://relay", serverSentAt: 123 };
 
 function fakeFetch() {
-  const calls: { url: string; body: string }[] = [];
+  const calls: { url: string; body: string; method: string }[] = [];
   const fn = (async (url: string | URL, init?: RequestInit) => {
-    calls.push({ url: String(url), body: String(init?.body ?? "") });
+    calls.push({ url: String(url), body: String(init?.body ?? ""), method: init?.method ?? "GET" });
     if (String(url).includes("oauth2")) return Response.json({ access_token: "tok", expires_in: 3600 });
     return Response.json({ name: "projects/p/messages/1" });
   }) as unknown as typeof fetch;
@@ -48,6 +48,42 @@ describe("FcmSender", () => {
     // "from" (and keys starting with "google"/"gcm") are reserved by FCM: it rejects the message with 400.
     expect(Object.keys(body.message.data).filter((k) => k === "from" || /^(google|gcm)/.test(k))).toEqual([]);
     expect(body.message.data.senderId).toBe("A");
+  });
+
+  test("warm refreshes a token that expires within 10 minutes", async () => {
+    const f = fakeFetch();
+    let now = 0;
+    const s = new FcmSender({
+      serviceAccount: { client_email: "x@y", private_key: privateKey, project_id: "p" },
+      fetch: f.fn,
+      now: () => now,
+    });
+    await s.send("t", payload); // first token, expires at 3600 s
+    now = 55 * 60_000; // 5 min left: the send path (60 s margin) would still use it
+    await s.warm();
+    const oauth = () => f.calls.filter((c) => c.url.includes("oauth2")).length;
+    expect(oauth()).toBe(2);
+    await s.send("t", payload);
+    expect(oauth()).toBe(2);
+  });
+
+  test("warm pings the FCM origin", async () => {
+    const f = fakeFetch();
+    const s = new FcmSender({ serviceAccount: { client_email: "x@y", private_key: privateKey, project_id: "p" }, fetch: f.fn });
+    await s.warm();
+    expect(f.calls.some((c) => c.url === "https://fcm.googleapis.com/" && c.method === "HEAD")).toBe(true);
+  });
+
+  test("warm survives a failing fetch", async () => {
+    const fn = (async () => {
+      throw new Error("network down");
+    }) as unknown as typeof fetch;
+    const s = new FcmSender({
+      serviceAccount: { client_email: "x@y", private_key: privateKey, project_id: "p" },
+      fetch: fn,
+      log: () => {},
+    });
+    await expect(s.warm()).resolves.toBeUndefined();
   });
 
   test("reports a non-2xx FCM response as not ok", async () => {
