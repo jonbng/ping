@@ -30,7 +30,7 @@ The full product concept (doors, sound IDs, orbs, frequencies, transcripts, TTS 
 
 ## 3. Constraints
 
-- **Dev machine is Linux, no Mac.** iOS builds go through EAS cloud builds (`eas build --profile development --platform ios`) and install on registered devices via an ad hoc link. iOS device logs come from `idevicesyslog` (libimobiledevice). Android builds locally (Android SDK, adb and an NDK are already installed). The installed JDK is 25, but Gradle/AGP need JDK 17 for local Android builds.
+- **Dev machine is Linux, no Mac.** iOS builds go through EAS cloud builds (`eas build --profile development --platform ios`) and install on registered devices via an ad hoc link. iOS device logs come from `idevicesyslog` (libimobiledevice). Android builds locally (Android SDK, adb and an NDK are already installed). The default JDK is 25; local Android builds use the installed JDK 21 via `JAVA_HOME`.
 - **iOS:** the PushToTalk framework requires iOS 16+ and real devices (it doesn't work in the Simulator). It needs a paid Apple Developer account.
 - **Android:** min SDK 26 (Expo default), target the latest API level. Foreground-service-type rules are those of Android 14+ (see §6.3).
 - **Expo:** latest SDK at scaffold time, Expo Router, TypeScript, `expo-dev-client`. Local native modules go in `/modules` and use the Expo Modules API, each with its own config plugin.
@@ -166,7 +166,7 @@ The receiver POSTs its marks to `/metrics` after playback (iOS wraps this in `be
 - Wi-Fi for the main runs, plus 5 trials with the Pixel on cellular.
 - A relay-side **inject script** (`server/scripts/inject.ts`, plays a WAV as a fake sender) may stand in for the sender in receiver-side trials. Sender-side behavior (cue, `Tmic`) is tested by a person.
 - Pass is judged on **PCM**. Opus is a stretch step inside M1: after switching, re-run 5 trials per state to confirm no regression. It is not a gate.
-- "Delivered" means audible with the ringer on silent/vibrate (walkie-talkie semantics: the door, not the ringer switch, controls auto-play). DND/Focus is out of scope until doors exist in M3, so test with DND off. Android plays with `USAGE_VOICE_COMMUNICATION`.
+- "Delivered" means audible with the ringer on silent/vibrate (walkie-talkie semantics: the door, not the ringer switch, controls auto-play). DND/Focus is out of scope until doors exist in M3, so test with DND off. Android plays with `USAGE_MEDIA` + `CONTENT_TYPE_SPEECH` (loudspeaker routing; the ringer switch does not mute media).
 
 The latency numbers get reported, and you judge acceptability at the review gate.
 
@@ -195,6 +195,6 @@ The latency numbers get reported, and you judge acceptability at the review gate
 1. **Firebase project** with an Android app registered as `com.jonathanbangert.talkie`. Download `google-services.json`, and create a service-account JSON key for the FCM HTTP v1 API (Project settings → Service accounts). Put both in the repo's git-ignored `secrets/` folder.
 2. **Pixel 8 Pro:** turn on Developer options and USB debugging, and plug it in (adb is already installed here).
 3. **Relay reachable from the phone.** ngrok is already installed: run `ngrok config add-authtoken …` once if you haven't. The phone on the same Wi-Fi as this machine also works for the first runs.
-4. **On this machine:** JDK 17 for Gradle (your default `java` is 25), plus an emulator AVD with a Google Play image (I can create it with the SDK tools already installed).
+4. **On this machine:** JDK 21 is already installed (used via `JAVA_HOME`), plus an emulator AVD with a Google Play image (I can create it with the SDK tools already installed).
 
 **Later (M1b, iOS):** an APNs auth key (.p8) with Key ID and Team ID; a real bundle ID with the Push to Talk + Push Notifications capabilities (no special Apple approval needed); `eas login` and `eas device:create` for 2 iPhones with Developer Mode on; `libimobiledevice` for logs. **Later (M3):** a Supabase project. LiveKit is not needed.
