@@ -99,6 +99,7 @@ class WalkieService : Service() {
     val buffer = JitterBuffer()
     var truncated = false
     var handle: RelayClient.RxHandle? = null
+    val phases = PhaseTimes()
     val client = RelayClient(cfg)
     val player = Player(
       buffer,
@@ -145,12 +146,14 @@ class WalkieService : Service() {
         s.truncated = true
         s.buffer.markEnded()
       }
-    })
+    }, s.phases)
     s.player.start()
   }
 
   private fun finishRx(s: RxSession) {
     if (rx !== s) return
+    s.phases.durations().forEach { (k, v) -> s.marks.set(k, v) }
+    s.marks.set("underruns", s.buffer.underruns.toLong())
     val marks = s.marks.toMap()
     WalkieLog.i("rx", "done ${s.msgId} truncated=${s.truncated} skipped=${s.buffer.skippedFrames} marks=$marks")
     s.client.post("/played", JSONObject().put("deviceId", s.cfg.deviceId).put("msgId", s.msgId))
@@ -202,6 +205,8 @@ class WalkieService : Service() {
         WalkieBus.emit("onError", mapOf("code" to "E_MIC_UNAVAILABLE", "message" to msg))
         mainHandler.post { if (tx === s) stopTx() } // end the message instead of sending an empty one
       },
+      onCreated = { marks.mark("micCreated") },
+      onStarted = { marks.mark("micStarted") },
     )
     tx = s
     acquireWakeLock()

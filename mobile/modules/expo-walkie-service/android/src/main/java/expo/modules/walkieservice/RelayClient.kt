@@ -91,10 +91,11 @@ class RelayClient(private val cfg: WalkieConfig, private val http: OkHttpClient 
   }
 
   /** Opens /rx/:msgId: the relay replays from frame 0, then streams live, then sends end. */
-  fun openRx(msgId: String, listener: RxListener): RxHandle {
+  fun openRx(msgId: String, listener: RxListener, phases: PhaseTimes? = null): RxHandle {
     val rtt = RttProbe()
     var done = false
-    val ws = http.newWebSocket(Request.Builder().url(wsUrl("/rx/${enc(msgId)}")).build(), object : WebSocketListener() {
+    val client = if (phases != null) http.newBuilder().eventListener(phases).build() else http
+    val ws = client.newWebSocket(Request.Builder().url(wsUrl("/rx/${enc(msgId)}")).build(), object : WebSocketListener() {
       override fun onOpen(webSocket: WebSocket, response: Response) {
         listener.onOpen()
         rtt.ping(webSocket)

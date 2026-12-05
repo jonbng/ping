@@ -62,4 +62,22 @@ class JitterBufferTest {
     jb.markEnded()
     assertTrue(jb.isDrained())
   }
+
+  @Test fun countsEachDrySpellOnce() {
+    val jb = JitterBuffer()
+    jb.push(f(0)); jb.pop()
+    assertNull(jb.pop()); assertNull(jb.pop()); assertNull(jb.pop())
+    jb.push(f(1)); jb.pop()
+    assertNull(jb.pop())
+    assertEquals(2, jb.underruns)
+  }
+
+  @Test fun noUnderrunBeforeFirstFrameOrAfterEnd() {
+    val jb = JitterBuffer()
+    assertNull(jb.pop()) // nothing played yet: waiting, not an underrun
+    jb.push(f(0)); jb.pop()
+    jb.markEnded()
+    assertNull(jb.pop())
+    assertEquals(0, jb.underruns)
+  }
 }

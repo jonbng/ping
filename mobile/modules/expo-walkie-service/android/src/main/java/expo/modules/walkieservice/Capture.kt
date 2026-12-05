@@ -14,6 +14,8 @@ class Capture(
   private val onFrame: (AudioFrame) -> Unit,
   private val onLive: () -> Unit,
   private val onError: (String) -> Unit = {},
+  private val onCreated: () -> Unit = {},
+  private val onStarted: () -> Unit = {},
 ) {
   @Volatile private var running = false
   private var thread: Thread? = null
@@ -31,10 +33,12 @@ class Capture(
         AudioFormat.ENCODING_PCM_16BIT,
         maxOf(minBuf, FRAME_BYTES * 4),
       )
+      onCreated()
       try {
         check(rec.state == AudioRecord.STATE_INITIALIZED) { "microphone unavailable (AudioRecord not initialized)" }
         rec.startRecording()
         check(rec.recordingState == AudioRecord.RECORDSTATE_RECORDING) { "microphone busy (recording did not start)" }
+        onStarted()
         var seq = 0L
         var live = false
         while (running) {

@@ -19,6 +19,10 @@ class JitterBuffer(preRollMs: Int = 150, frameMs: Int = 20) {
     private set
   var skippedFrames = 0
     private set
+  /** Dry spells: times playback was waiting for a frame after it had started, before the end. */
+  var underruns = 0
+    private set
+  private var dry = false
 
   @Synchronized fun push(f: AudioFrame) {
     if (f.seq < nextSeq || frames.containsKey(f.seq)) return // late or duplicate
@@ -32,17 +36,26 @@ class JitterBuffer(preRollMs: Int = 150, frameMs: Int = 20) {
     val exact = frames.remove(nextSeq)
     val f = when {
       exact != null -> exact
-      frames.isEmpty() -> return null
+      frames.isEmpty() -> return starved()
       ended || frames.size >= GAP_SKIP_FRAMES -> {
         val first = frames.pollFirstEntry()!!.value
         skippedFrames += (first.seq - nextSeq).toInt()
         first
       }
-      else -> return null
+      else -> return starved()
     }
+    dry = false
     nextSeq = f.seq + 1
     if (firstPlayedSeq == null) firstPlayedSeq = f.seq
     return f
+  }
+
+  private fun starved(): AudioFrame? {
+    if (firstPlayedSeq != null && !ended && !dry) {
+      dry = true
+      underruns++
+    }
+    return null
   }
 
   @Synchronized fun markEnded() {
