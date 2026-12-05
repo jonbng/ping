@@ -1,14 +1,26 @@
 package expo.modules.walkieservice
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class VolumeTest {
   private class FakeVolume(var index: Int, override val max: Int = 15) : AudioVolume {
     val sets = mutableListOf<Int>()
-    override fun get() = index
-    override fun set(i: Int) { sets += i; index = i }
+    var failSet = false
+    var failGet = false
+    override fun get(): Int { if (failGet) throw SecurityException("get"); return index }
+    override fun set(i: Int) { if (failSet) throw SecurityException("set"); sets += i; index = i }
+  }
+
+  private class FakeWatch : VolumeWatch {
+    var onChange: (() -> Unit)? = null
+    var starts = 0
+    var stops = 0
+    override fun start(onChange: () -> Unit) { starts++; this.onChange = onChange }
+    override fun stop() { stops++; onChange = null }
+    fun fire() = onChange?.invoke()
   }
 
   @Test fun targetIndexRoundsAndFloorsAtOne() {
@@ -166,6 +178,118 @@ class VolumeTest {
     assertEquals(300L, heardMs(4_800, 16_000))
     // playbackHeadPosition is an unsigned 32-bit counter.
     assertEquals(0xFFFFFFFFL * 1000 / 16_000, heardMs(-1, 16_000))
+  }
+
+  @Test fun failedSetGivesNotOk() {
+    val am = FakeVolume(12).apply { failSet = true }
+    val l = VolumeArbiter().acquire(am, VolumeLevels.SPEAKER)
+    assertFalse(l.ok)
+    l.release()
+    assertEquals(12, am.index)
+    val g = FakeVolume(12).apply { failGet = true }
+    assertFalse(VolumeArbiter().acquire(g, VolumeLevels.SPEAKER).ok)
+  }
+
+  @Test fun okWhenNoLoweringNeededOrAtZero() {
+    assertTrue(VolumeArbiter().acquire(FakeVolume(2), VolumeLevels.SPEAKER).ok)
+    assertTrue(VolumeArbiter().acquire(FakeVolume(0), VolumeLevels.SPEAKER).ok)
+    assertTrue(VolumeArbiter().acquire(FakeVolume(12), VolumeLevels.SPEAKER).ok)
+  }
+
+  @Test fun knockSkipsWhenNotOk() {
+    val am = FakeVolume(12).apply { failSet = true }
+    val s = VolumeArbiter()
+    var played = false
+    assertFalse(playIfVolumeOk({ s.acquire(am, VolumeLevels.KNOCK_SPEAKER) }) { played = true })
+    assertFalse(played)
+    // The lease was released: a fresh session starts cleanly.
+    am.failSet = false
+    assertTrue(playIfVolumeOk({ s.acquire(am, VolumeLevels.KNOCK_SPEAKER) }) { played = true; assertEquals(3, am.index) })
+    assertTrue(played)
+    assertEquals(12, am.index)
+  }
+
+  @Test fun userDownThenBackUpIsDetected() {
+    val am = FakeVolume(12)
+    val w = FakeWatch()
+    val s = VolumeArbiter(w)
+    val l = s.acquire(am, VolumeLevels.SPEAKER)
+    assertEquals(7, am.index)
+    w.fire() // Talkie's own set: must not latch
+    am.index = 6; w.fire()
+    am.index = 7; w.fire()
+    l.release()
+    assertEquals(7, am.index)
+    assertEquals(1, w.starts)
+    assertEquals(1, w.stops)
+  }
+
+  @Test fun ownSetDoesNotLatch() {
+    val am = FakeVolume(12)
+    val w = FakeWatch()
+    val s = VolumeArbiter(w)
+    val l = s.acquire(am, VolumeLevels.SPEAKER)
+    w.fire()
+    l.release()
+    assertEquals(12, am.index)
+  }
+
+  @Test fun watchStartsOncePerSession() {
+    val am = FakeVolume(12)
+    val w = FakeWatch()
+    val s = VolumeArbiter(w)
+    val a = s.acquire(am, VolumeLevels.SPEAKER)
+    val b = s.acquire(am, VolumeLevels.KNOCK_SPEAKER)
+    a.release()
+    assertEquals(0, w.stops)
+    b.release()
+    assertEquals(1, w.starts)
+    assertEquals(1, w.stops)
+  }
+
+  @Test fun persistsWhileLoweredAndClearsOnRestore() {
+    val kv = InMemoryKeyValueStore()
+    val store = VolumeStore(kv)
+    val am = FakeVolume(12)
+    val l = VolumeArbiter(store = store).acquire(am, VolumeLevels.SPEAKER)
+    assertEquals(VolumeStore.Saved(12, 7), store.load())
+    l.release()
+    assertEquals(null, store.load())
+    assertEquals(emptySet<String>(), kv.keys())
+  }
+
+  @Test fun reconcileRestoresOnlyIfUntouched() {
+    val store = VolumeStore(InMemoryKeyValueStore())
+    // Process died while Talkie held 7: restore 12.
+    store.save(12, 7)
+    val untouched = FakeVolume(7)
+    reconcileVolume(store, untouched)
+    assertEquals(12, untouched.index)
+    assertEquals(null, store.load())
+    // The user changed it since: keep theirs, still clear.
+    store.save(12, 7)
+    val changed = FakeVolume(5)
+    reconcileVolume(store, changed)
+    assertEquals(5, changed.index)
+    assertEquals(null, store.load())
+    // Nothing saved: nothing happens.
+    val none = FakeVolume(7)
+    reconcileVolume(store, none)
+    assertEquals(emptyList<Int>(), none.sets)
+  }
+
+  @Test fun eachSessionResetsUserIndex() {
+    val am = FakeVolume(12)
+    val s = VolumeArbiter()
+    val a = s.acquire(am, VolumeLevels.SPEAKER)
+    am.index = 4 // user change latches this session
+    a.release()
+    assertEquals(4, am.index)
+    am.index = 10
+    val b = s.acquire(am, VolumeLevels.SPEAKER)
+    assertEquals(7, am.index) // fresh session: not latched, new user index
+    b.release()
+    assertEquals(10, am.index)
   }
 
   @Test fun fadeGainRampsOver300ms() {
