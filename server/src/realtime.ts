@@ -1,5 +1,5 @@
 // Streaming speech-to-text while someone talks: OpenAI's realtime transcription session with
-// gpt-realtime-whisper. The relay feeds it each frame as it arrives, shows the text-so-far to both people, and
+// gpt-live-transcribe. The relay feeds it each frame as it arrives, shows the text-so-far to both people, and
 // saves the final transcript. Any failure rejects `finish()`, and the caller falls back to the batch
 // Transcriber on the saved audio.
 
@@ -49,7 +49,7 @@ export class OpenAiRealtimeTranscriber implements StreamingTranscriber {
     const connect = this.opts.connect ?? ((url, headers) => new WebSocket(url, { headers } as any) as unknown as SocketLike);
     return new RealtimeSession(
       connect(URL, { Authorization: `Bearer ${this.apiKey}` }),
-      this.opts.model ?? "gpt-realtime-whisper",
+      this.opts.model ?? "gpt-live-transcribe",
       this.opts.finalTimeoutMs ?? 15_000,
       onText,
     );
