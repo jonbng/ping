@@ -94,9 +94,15 @@ class TxSocket internal constructor(private val rtt: RttProbe) : Closeable {
   fun sendFrame(f: AudioFrame) {
     ws.send(FrameCodec.encode(f).toByteString())
   }
-  fun end() {
+
+  /**
+   * Ends this message. [roll] keeps the socket open for the next utterance of the same call (the relay said
+   * it can, see [RelayCaps.txRoll]): no TLS handshake per sentence. The relay ends the message on "end";
+   * the next "start" on this socket rolls straight into it.
+   */
+  fun end(roll: Boolean = false) {
     ws.send("""{"type":"end"}""")
-    ws.close(1000, "end") // OkHttp flushes queued messages before the close frame
+    if (!roll) ws.close(1000, "end") // OkHttp flushes queued messages before the close frame
   }
   fun abort() {
     dead = true
@@ -203,15 +209,20 @@ class RelayClient(private val cfg: WalkieConfig, private val http: OkHttpClient 
 
   /**
    * The long-lived /ctl socket (warm mode and live-talk presence, see [ControlLink]): the relay uses it instead
-   * of FCM. Reconnects with backoff 1–30 s; [onOpen] runs on every (re)connect.
+   * of FCM, and — when the app said {here, streams:true} — live audio arrives on it too, as stream frames.
+   * Reconnects with backoff 1–30 s; [onOpen] runs on every (re)connect.
    */
-  fun openControl(onOpen: () -> Unit = {}, onMessage: (JSONObject) -> Unit): Control {
-    val ctl = ControlSocket(onOpen, onMessage)
+  fun openControl(onOpen: () -> Unit = {}, onMessage: (JSONObject) -> Unit, onBytes: ((ByteArray) -> Unit)? = null): Control {
+    val ctl = ControlSocket(onOpen, onMessage, onBytes)
     ctl.connect()
     return ctl
   }
 
-  private inner class ControlSocket(private val onOpen: () -> Unit, private val onMessage: (JSONObject) -> Unit) : Control {
+  private inner class ControlSocket(
+    private val onOpen: () -> Unit,
+    private val onMessage: (JSONObject) -> Unit,
+    private val onBytes: ((ByteArray) -> Unit)?,
+  ) : Control {
     @Volatile private var open = false
 
     override fun send(text: String): Boolean {
@@ -235,6 +246,9 @@ class RelayClient(private val cfg: WalkieConfig, private val http: OkHttpClient 
         }
         override fun onMessage(webSocket: WebSocket, text: String) {
           try { onMessage(JSONObject(text)) } catch (e: Exception) { WalkieLog.i("ctl", "bad message: ${e.message}") }
+        }
+        override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
+          try { onBytes?.invoke(bytes.toByteArray()) } catch (e: Exception) { WalkieLog.i("ctl", "bad frame: ${e.message}") }
         }
         override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
           open = false

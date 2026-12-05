@@ -43,6 +43,12 @@ class Player(
   private val onRouted: (AudioDeviceInfo?) -> Unit = {},
   /** In-app gain applied while the track plays on the built-in loudspeaker only. Null plays audio as it arrived. */
   private val loudener: Loudener? = null,
+  /** Call audio (live talk): the track stays open across utterances — the buffer drains between them, the
+   *  caller stops the player when the call ends. [onIdle] fires as the buffer transitions to drained. */
+  private val keepAlive: Boolean = false,
+  private val onIdle: () -> Unit = {},
+  /** Each frame as it's popped, before any gain: the call's per-utterance marks sample here. */
+  private val onFrame: (AudioFrame) -> Unit = {},
 ) {
   /** The track's gain once faded in (the in-ear cap, see [VolumeSession.inEar]). Set before [start]. */
   @Volatile var trackGain: Float = 1f
@@ -173,6 +179,7 @@ class Player(
     onStarted()
     try { track.routedDevice.let { noteRoute(it); onRouted(it) } } catch (_: Exception) {}
     var first = true
+    var idleNotified = false
     val catchUp = CatchUp()
     var speed = 1.0f
     var catchUpEnabled = true
@@ -180,11 +187,21 @@ class Player(
     while (running) {
       val f = buffer.pop()
       if (f == null) {
-        if (buffer.isDrained()) break
+        if (buffer.isDrained()) {
+          if (!keepAlive) break
+          if (!idleNotified) {
+            idleNotified = true
+            try { onIdle() } catch (_: Exception) {}
+          }
+          Thread.sleep(20) // call audio: between utterances the track plays silence and waits
+          continue
+        }
         updateFade(track)
         Thread.sleep(5) // underrun: let the track play silence until data arrives
         continue
       }
+      idleNotified = false
+      try { onFrame(f) } catch (_: Exception) {}
       if (first) { first = false; onFirstAudio(f.seq) }
       val out = if (onSpeaker && loudener != null) loudener.process(f.payload) else f.payload
       track.write(out, 0, out.size)

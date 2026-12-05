@@ -161,4 +161,70 @@ class JitterBufferTest {
     assertEquals(0L, jb.pop()!!.seq)
     assertEquals(0, jb.droppedSilent)
   }
+
+  @Test fun beginStreamResetsSeqsSoTheNextUtterancePlaysFromZero() {
+    var now = 0L
+    val jb = JitterBuffer(preRollMs = 20, clock = { now })
+    (0L until 3L).forEach { now = it * 20; jb.push(f(it)) }
+    jb.markEnded()
+    repeat(3) { jb.pop() }
+    assertTrue(jb.isDrained())
+    // The next utterance of the same call: seqs start at 0 again, on the same buffer.
+    jb.beginStream()
+    assertFalse(jb.isPrimed())
+    assertFalse(jb.isEnded())
+    jb.push(f(0)); jb.push(f(1))
+    assertEquals(0L, jb.pop()!!.seq)
+    assertEquals(0L, jb.firstPlayedSeq)
+  }
+
+  @Test fun beginStreamResetsStatsAndSwallowsStaleLateFrames() {
+    val jb = JitterBuffer(preRollMs = 20)
+    jb.push(f(0)); jb.pop()
+    jb.beginStream()
+    jb.push(f(5)) // a straggler from the last utterance: seq 5 is now in the future, not the past
+    jb.push(f(0)); jb.push(f(1)); jb.push(f(2)); jb.push(f(3)); jb.push(f(4))
+    assertEquals(0L, jb.pop()!!.seq)
+    jb.markEnded()
+    repeat(4) { jb.pop() }
+    assertEquals(7L, jb.framesReceived()) // cumulative across streams (the pre-reset f(0) counts too)
+    assertEquals(0, jb.droppedSilent)
+    assertEquals(0, jb.underruns)
+  }
+
+  @Test fun liveTargetGrowsOnUnderruns() {
+    var now = 0L
+    val jb = JitterBuffer(preRollMs = 20, clock = { now }, dropSilenceAboveMs = 160)
+    jb.push(f(0)); assertEquals(0L, jb.pop()!!.seq)
+    now += 100; assertNull(jb.pop()) // a stutter
+    assertEquals(160 + JitterBuffer.ADAPT_GROW_MS, jb.targetMs()!!)
+    // Fed again (the dry spell ends), then another stutter: each one grows the target.
+    jb.push(f(1)); assertEquals(1L, jb.pop()!!.seq)
+    now += 100; assertNull(jb.pop())
+    assertEquals(160 + 2 * JitterBuffer.ADAPT_GROW_MS, jb.targetMs()!!)
+    assertTrue(jb.targetMs()!! <= JitterBuffer.ADAPT_MAX_MS)
+  }
+
+  @Test fun liveTargetShrinksAfterAQuietStretchAndNeverBelowTheFloor() {
+    var now = 10_000L // the constructor opened the stability window at "now"
+    val jb = JitterBuffer(preRollMs = 20, clock = { now }, dropSilenceAboveMs = 200)
+    jb.push(f(0))
+    now += JitterBuffer.ADAPT_STABLE_MS + 1
+    jb.push(f(1))
+    assertEquals(200 - JitterBuffer.ADAPT_SHRINK_MS, jb.targetMs()!!)
+    repeat(10) {
+      now += JitterBuffer.ADAPT_STABLE_MS + 1
+      jb.push(f(2L + it)) // steady feeding, window after window: step back toward the floor
+    }
+    assertEquals(JitterBuffer.ADAPT_MIN_MS, jb.targetMs()!!)
+  }
+
+  @Test fun coldBuffersKeepNoTargetAndNeverAdapt() {
+    var now = 0L
+    val jb = JitterBuffer(preRollMs = 20, clock = { now })
+    jb.push(f(0)); jb.pop()
+    now += 100; assertNull(jb.pop()) // a stutter on a cold buffer: counted, but nothing to adapt
+    assertEquals(1, jb.underruns)
+    assertNull(jb.targetMs())
+  }
 }

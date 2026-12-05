@@ -42,6 +42,12 @@ class WalkieService : Service() {
   private var tx: TxSession? = null
   /** Live streams from friends who are here (live talk spec §6.2): played beside [rx], not queued. */
   private val liveRx = linkedMapOf<String, LiveRxSession>()
+  /** Live call audio per friend (live talk over /ctl): one warm track per call, utterance after utterance. */
+  private val liveCalls = HashMap<String, CallRx>()
+  /** Relay stream number → the call playing it (routing for /ctl frames). */
+  private val liveStreams = HashMap<Long, CallRx>()
+  /** A call's idle teardown, re-armed as each utterance finishes. */
+  private val callTimers = HashMap<String, Runnable>()
   private val rxScheduler = RxScheduler<RxRequest>()
   private var wakeLock: PowerManager.WakeLock? = null
   /** Route re-reads during a LOUD message: binder calls, kept off the main thread, one at a time. */
@@ -77,13 +83,28 @@ class WalkieService : Service() {
         intent.getStringExtra(EXTRA_SENDER_NAME) ?: "Someone",
         intent.getLongExtra(EXTRA_AT, SystemClock.elapsedRealtime()),
       )
-      ACTION_RX_LIVE -> startLiveRx(
-        cfg,
-        intent.getStringExtra(EXTRA_MSG_ID) ?: return stopIfIdleSticky(),
-        intent.getStringExtra(EXTRA_FROM) ?: "?",
-        intent.getStringExtra(EXTRA_SENDER_NAME) ?: "Someone",
-        intent.getLongExtra(EXTRA_AT, SystemClock.elapsedRealtime()),
-      )
+      ACTION_RX_LIVE -> {
+        val stream = intent.getLongExtra(EXTRA_STREAM, -1L)
+        if (stream >= 0) {
+          // Over /ctl (streams): call audio kept warm across utterances, no /rx socket per sentence.
+          startLiveStreamRx(
+            cfg,
+            stream,
+            intent.getStringExtra(EXTRA_MSG_ID) ?: return stopIfIdleSticky(),
+            intent.getStringExtra(EXTRA_FROM) ?: "?",
+            intent.getStringExtra(EXTRA_SENDER_NAME) ?: "Someone",
+            intent.getLongExtra(EXTRA_AT, SystemClock.elapsedRealtime()),
+          )
+        } else {
+          startLiveRx(
+            cfg,
+            intent.getStringExtra(EXTRA_MSG_ID) ?: return stopIfIdleSticky(),
+            intent.getStringExtra(EXTRA_FROM) ?: "?",
+            intent.getStringExtra(EXTRA_SENDER_NAME) ?: "Someone",
+            intent.getLongExtra(EXTRA_AT, SystemClock.elapsedRealtime()),
+          )
+        }
+      }
       ACTION_TX -> startTx(
         cfg,
         intent.getStringExtra(EXTRA_TO) ?: return stopIfIdleSticky(),
@@ -506,12 +527,111 @@ class WalkieService : Service() {
     stopIfIdle()
   }
 
+  // ---------- live calls over /ctl (live talk latency plan: warm call audio, no per-utterance setup) ----------
+
+  /**
+   * A live "incoming" with a stream number, straight from /ctl while the service is running: no intent
+   * round-trip. Runs on the ctl socket's reader thread — synchronous, so the frames that follow land in the
+   * right buffer. False when it couldn't be handled (the caller starts us the usual way and EarlyCtl holds).
+   */
+  fun onCtlIncoming(cfg: WalkieConfig, stream: Long, msgId: String, from: String, senderName: String, at: Long): Boolean {
+    return try {
+      startLiveStreamRx(cfg, stream, msgId, from, senderName, at)
+      true
+    } catch (e: Exception) {
+      WalkieLog.i("live", "direct incoming for $msgId failed: ${e.message}")
+      false
+    }
+  }
+
+  /** One frame of a live /ctl stream (ctl reader thread). False: the stream isn't ours (yet) — hold it. */
+  @Synchronized fun onCtlFrame(stream: Long, frame: AudioFrame): Boolean {
+    val call = liveStreams[stream] ?: return false
+    call.frame(frame)
+    return true
+  }
+
+  /** The stream's frames were all sent (ctl reader thread). False: not ours — mark it held in EarlyCtl. */
+  @Synchronized fun onCtlStreamEnd(stream: Long, msgId: String, truncated: Boolean): Boolean {
+    val call = liveStreams.remove(stream) ?: return false
+    call.streamEnded(stream, truncated)
+    return true
+  }
+
+  /** A live stream arrived over /ctl: the friend's call, kept warm across this and the next utterances. */
+  @Synchronized private fun startLiveStreamRx(cfg: WalkieConfig, stream: Long, msgId: String, from: String, senderName: String, at: Long) {
+    if (liveStreams.containsKey(stream)) return // a direct delivery and its intent fallback, at worst
+    val existing = liveCalls[from]
+    val call: CallRx
+    val created: Boolean
+    if (existing != null) {
+      call = existing
+      created = false
+    } else {
+      call = CallRx(cfg, from, mainHandler, onUtteranceDone = ::callUtteranceDone, onDead = ::callDead, loudener = prefs.loudness.loudener())
+      call.player.start()
+      liveCalls[from] = call
+      created = true
+    }
+    liveStreams[stream] = call
+    call.begin(stream, msgId, at)
+    // Frames that arrived while the service spun up (or raced its registration) adopt now.
+    EarlyCtl.take(stream)?.let { held ->
+      for (f in held.frames) call.frame(f)
+      if (held.ended) call.streamEnded(stream, held.truncated)
+    }
+    acquireWakeLock()
+    WalkieLog.i("live", "stream $stream ($msgId) from $from over ctl")
+    WalkieBus.emit("onIncomingTransmission", mapOf("msgId" to msgId, "from" to from, "senderName" to senderName, "live" to true))
+    mainHandler.post {
+      if (created) LiveAudio.enter(this)
+      cancelCallTimer(from)
+      updateForeground()
+    }
+  }
+
+  /** An utterance of a call played out (main thread): re-arm the call's teardown, say we're still live. */
+  private fun callUtteranceDone(call: CallRx) {
+    if (liveCalls[call.from] !== call) return
+    cancelCallTimer(call.from)
+    // Latched: the call survives long pauses (the stretch is open). A plain live message: close sooner.
+    val ms = if (LiveLatch.state.partner() == call.from) LATCHED_KEEP_MS else CALL_IDLE_MS
+    val r = Runnable { teardownCall(call.from) }
+    callTimers[call.from] = r
+    mainHandler.postDelayed(r, ms)
+    updateForeground()
+  }
+
+  /** The call's track died mid-call (main thread): tear it down; the next utterance starts a fresh one. */
+  private fun callDead(call: CallRx) {
+    if (liveCalls[call.from] === call) teardownCall(call.from)
+  }
+
+  @Synchronized private fun teardownCall(from: String) {
+    cancelCallTimer(from)
+    val call = liveCalls.remove(from) ?: return
+    val it = liveStreams.entries.iterator()
+    while (it.hasNext()) if (it.next().value === call) it.remove()
+    call.stop()
+    LiveAudio.exit()
+    WalkieLog.i("live", "call with $from closed")
+    emitLevelZero(call.msgId ?: "", "receiver")
+    updateForeground()
+    releaseWakeLockIfIdle()
+    stopIfIdle()
+  }
+
+  private fun cancelCallTimer(from: String) {
+    callTimers.remove(from)?.let(mainHandler::removeCallbacks)
+  }
+
   // ---------- TX ----------
 
   /**
    * One press (and, if latched, everything until unlatch). [msgId] is the first message's id: JS follows levels
-   * by it. Latched talk is cut into utterances by [segmenter], each its own /tx ([socket] changes).
-   * Capture-thread state ([socket], [seq], [segmenter]) is touched under the session's lock.
+   * by it. Latched talk is cut into utterances by [segmenter], each its own /tx message — rolled onto the
+   * same socket when the relay supports it (RelayCaps.txRoll). Capture-thread state ([socket], [seq],
+   * [segmenter]) is touched under the session's lock.
    */
   private inner class TxSession(val cfg: WalkieConfig, val to: String, val msgId: String, var socket: TxSocket?, val marks: Marks, val live: Boolean) {
     lateinit var capture: Capture
@@ -519,6 +639,9 @@ class WalkieService : Service() {
     var segmenter: Segmenter? = null
     @Volatile var latched = false
     var liveAudio = false
+    /** The utterance in flight, if any: its id and marks (for the sender's per-utterance latency report). */
+    private var uttId: String? = null
+    private var uttMarks: Marks? = null
 
     @Synchronized fun onFrame(f: AudioFrame) {
       val seg = segmenter
@@ -542,19 +665,48 @@ class WalkieService : Service() {
       socket = null
     }
 
+    /**
+     * The press's own marks carried onto each utterance (their clocks are the same session's), so an
+     * utterance's latency line anchors exactly like the press's did — including the steady sample's
+     * sender→relay leg.
+     */
+    private fun utteranceMarks(id: String): Marks {
+      val m = Marks(id, "sender")
+      val base = marks.toMap()
+      for (k in listOf("press", "mic", "micCreated", "micStarted")) base[k]?.let { m.set(k, it) }
+      return m
+    }
+
     private fun apply(a: Segmenter.Action) {
       when (a) {
         is Segmenter.Action.Start -> {
           val id = java.util.UUID.randomUUID().toString()
           seq = 0
-          socket = RelayClient(cfg).openTx(TxStart.json(cfg, to, id, mode = "live"), TxStart.listener(id, Marks(id, "sender")))
-          WalkieLog.i("tx", "utterance $id → $to")
+          val um = utteranceMarks(id)
+          uttId = id
+          uttMarks = um
+          val start = TxStart.json(cfg, to, id, mode = "live")
+          // One send socket for the whole call: the next utterance rolls on the one already open (the
+          // relay said it can, RelayCaps.txRoll), skipping a TLS handshake per sentence. A dead or absent
+          // socket connects fresh, as before.
+          val have = socket
+          if (have != null && have.begin(start, TxStart.listener(id, um))) {
+            WalkieLog.i("tx", "utterance $id → $to (rolled)")
+          } else {
+            socket = RelayClient(cfg).openTx(start, TxStart.listener(id, um))
+            WalkieLog.i("tx", "utterance $id → $to")
+          }
           for (p in a.preRoll) socket?.sendFrame(AudioFrame(seq, seq * Capture.FRAME_MS, p).also { seq++ })
         }
         is Segmenter.Action.Frame -> socket?.sendFrame(AudioFrame(seq, seq * Capture.FRAME_MS, a.pcm).also { seq++ })
         Segmenter.Action.End -> {
-          socket?.end()
-          socket = null
+          // Ends the utterance; rolled, the socket stays open for the next one of this call.
+          socket?.end(roll = RelayCaps.txRoll)
+          val id = uttId
+          val marks = uttMarks
+          uttId = null
+          uttMarks = null
+          if (id != null && marks != null) postMetrics(RelayClient(cfg), id, "sender", marks.toMap())
         }
       }
     }
@@ -668,7 +820,7 @@ class WalkieService : Service() {
   // ---------- foreground / lifecycle ----------
 
   private fun updateForeground(pendingRx: Boolean = false, pendingTx: Boolean = false) {
-    val listening = rx != null || liveRx.isNotEmpty() || pendingRx || prefs.warmMode
+    val listening = rx != null || liveRx.isNotEmpty() || liveCalls.isNotEmpty() || pendingRx || prefs.warmMode
     val talking = tx != null || pendingTx
     var types = 0
     if (listening || !talking) types = types or ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
@@ -676,7 +828,7 @@ class WalkieService : Service() {
     val text = when {
       tx != null || pendingTx -> "Talking…"
       rx != null -> "${rx!!.senderName} is talking…"
-      liveRx.isNotEmpty() -> "Talking live…"
+      liveRx.isNotEmpty() || liveCalls.isNotEmpty() -> "Talking live…"
       pendingRx -> "Incoming message…"
       else -> "Listening for friends"
     }
@@ -698,7 +850,7 @@ class WalkieService : Service() {
   }
 
   private fun stopIfIdle() {
-    if (rx == null && tx == null && liveRx.isEmpty() && !prefs.warmMode) {
+    if (rx == null && tx == null && liveRx.isEmpty() && liveCalls.isEmpty() && !prefs.warmMode) {
       ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
       stopSelf()
     }
@@ -716,6 +868,8 @@ class WalkieService : Service() {
     }
     tx?.let { stopTx() }
     for (l in liveRx.values.toList()) finishLiveRx(l)
+    for (f in liveCalls.keys.toList()) teardownCall(f)
+    EarlyCtl.clear()
     routeExec.shutdownNow()
     wakeLock?.let { if (it.isHeld) it.release() }
     super.onDestroy()
@@ -742,7 +896,7 @@ class WalkieService : Service() {
   }
 
   private fun releaseWakeLockIfIdle() {
-    if (rx == null && tx == null && liveRx.isEmpty()) wakeLock?.let { if (it.isHeld) it.release() }
+    if (rx == null && tx == null && liveRx.isEmpty() && liveCalls.isEmpty()) wakeLock?.let { if (it.isHeld) it.release() }
   }
 
   private fun haptic() {
@@ -760,9 +914,14 @@ class WalkieService : Service() {
     const val ACTION_LATCH = "expo.modules.walkieservice.LATCH"
     const val ACTION_UNLATCHED = "expo.modules.walkieservice.UNLATCHED"
     const val EXTRA_LIVE = "live"
+    /** The relay stream number when a live "incoming" arrived over /ctl (-1: replay over /rx, as before). */
+    const val EXTRA_STREAM = "stream"
     /** Live talk playout (spec §7.2): start after ~80 ms, drop quiet frames while more than 200 ms is queued. */
     private const val LIVE_PREROLL_MS = 80
     private const val LIVE_TARGET_MS = 200
+    /** A warm call survives pauses: latched (the stretch is open) it stays for a long silence, plain live less. */
+    private const val LATCHED_KEEP_MS = 30_000L
+    private const val CALL_IDLE_MS = 5_000L
     const val EXTRA_MSG_ID = "msgId"
     const val EXTRA_FROM = "from"
     const val EXTRA_SENDER_NAME = "senderName"
@@ -777,8 +936,11 @@ class WalkieService : Service() {
     private val mainHandler by lazy { android.os.Handler(android.os.Looper.getMainLooper()) }
     @Volatile private var instance: WalkieService? = null
 
+    /** The running service, if any: /ctl live controls go straight to it (no intent round-trip). */
+    fun running(): WalkieService? = instance
+
     /** Something is playing or being sent (sound IDs spec §5.3: moments stay quiet). Read from any thread. */
-    fun isBusy(): Boolean = instance?.let { it.rx != null || it.tx != null || it.liveRx.isNotEmpty() } ?: false
+    fun isBusy(): Boolean = instance?.let { it.rx != null || it.tx != null || it.liveRx.isNotEmpty() || it.liveCalls.isNotEmpty() } ?: false
 
     fun ensureChannel(ctx: Context) {
       val nm = ctx.getSystemService(NotificationManager::class.java)

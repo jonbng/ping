@@ -25,4 +25,26 @@ class FrameCodecTest {
   fun rejectsShortFrames() {
     FrameCodec.decode(ByteArray(7))
   }
+
+  @Test fun streamRoundTripsNumberAndFrame() {
+    val payload = ByteArray(640) { (it % 256).toByte() }
+    val enc = FrameCodec.encodeStream(7L, AudioFrame(42, 840, payload))
+    assertEquals(FrameCodec.STREAM_PREFIX + FrameCodec.HEADER + 640, enc.size)
+    val dec = FrameCodec.decodeStream(enc)
+    assertEquals(7L, dec.stream)
+    assertEquals(42L, dec.frame.seq)
+    assertEquals(840L, dec.frame.captureOffsetMs)
+    assertArrayEquals(payload, dec.frame.payload)
+  }
+
+  @Test fun streamPrefixMatchesServerByteLayout() {
+    // Same vector as server/test/protocol.test.ts: "ffffffff000000000000000009"
+    val enc = FrameCodec.encodeStream(0xFFFFFFFFL, AudioFrame(0, 0, byteArrayOf(9)))
+    assertEquals("ffffffff000000000000000009", enc.joinToString("") { "%02x".format(it) })
+  }
+
+  @Test(expected = IllegalArgumentException::class)
+  fun rejectsShortStreamFrames() {
+    FrameCodec.decodeStream(ByteArray(FrameCodec.STREAM_PREFIX + FrameCodec.HEADER - 1))
+  }
 }

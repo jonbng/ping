@@ -186,7 +186,7 @@ object ControlLink {
     if (socket == null || socketCfg != c) {
       close()
       socketCfg = c
-      socket = RelayClient(c).openControl(onOpen = { sendHere() }, onMessage = { handle(c, it) })
+      socket = RelayClient(c).openControl(onOpen = { sendHere() }, onMessage = { handle(c, it) }, onBytes = { handleBytes(it) })
       pinger = scheduler.scheduleWithFixedDelay({ ping() }, PING_MS, PING_MS, TimeUnit.MILLISECONDS)
       WalkieLog.i("ctl", "open (warm=$warm here=$foreground)")
     } else {
@@ -210,7 +210,9 @@ object ControlLink {
   }
 
   private fun sendHere() {
-    socket?.send(JSONObject().put("type", "here").put("on", foreground).toString())
+    // streams: we take live audio as binary frames on this same socket (live talk over /ctl), so a friend's
+    // first word doesn't wait on a fresh /rx connection per utterance. An old relay ignores the field.
+    socket?.send(JSONObject().put("type", "here").put("on", foreground).put("streams", true).toString())
   }
 
   private fun ping() {
@@ -220,17 +222,39 @@ object ControlLink {
   private fun handle(c: WalkieConfig, msg: JSONObject) {
     val ctx = appCtx ?: return
     when (msg.optString("type")) {
+      "hello" -> RelayCaps.apply(msg.optJSONObject("caps"))
       "incoming" -> {
         val live = msg.optBoolean("live", false)
+        val stream = msg.optLong("stream", -1L).let { if (it >= 0) it else null }
+        val msgId = msg.getString("msgId")
+        val from = msg.optString("from")
+        val senderName = msg.optString("senderName", "Someone")
+        val at = android.os.SystemClock.elapsedRealtime()
+        // The service is running: a live stream goes straight to it — no intent round-trip (25–270 ms) per
+        // utterance. Synchronous: the frames that follow this control must land in the right buffer.
+        if (live && stream != null) {
+          val s = WalkieService.running()
+          if (s != null && s.onCtlIncoming(c, stream, msgId, from, senderName, at)) return
+        }
+        // No service (or it refused): start it, and let the stream's frames wait in EarlyCtl for adoption.
         val intent = Intent(if (live) WalkieService.ACTION_RX_LIVE else WalkieService.ACTION_RX)
-          .putExtra(WalkieService.EXTRA_MSG_ID, msg.getString("msgId"))
-          .putExtra(WalkieService.EXTRA_FROM, msg.optString("from"))
-          .putExtra(WalkieService.EXTRA_SENDER_NAME, msg.optString("senderName", "Someone"))
-          .putExtra(WalkieService.EXTRA_AT, android.os.SystemClock.elapsedRealtime())
+          .putExtra(WalkieService.EXTRA_MSG_ID, msgId)
+          .putExtra(WalkieService.EXTRA_FROM, from)
+          .putExtra(WalkieService.EXTRA_SENDER_NAME, senderName)
+          .putExtra(WalkieService.EXTRA_AT, at)
+        if (stream != null) intent.putExtra(WalkieService.EXTRA_STREAM, stream)
         try {
           WalkieService.start(ctx, intent)
         } catch (e: Exception) {
-          WalkieLog.i("ctl", "could not start the service for ${msg.optString("msgId")}: ${e.message}")
+          WalkieLog.i("ctl", "could not start the service for $msgId: ${e.message}")
+        }
+      }
+      "streamEnd" -> {
+        val stream = msg.optLong("stream", -1L)
+        if (stream >= 0) {
+          val s = WalkieService.running()
+          if (s != null && s.onCtlStreamEnd(stream, msg.optString("msgId"), msg.optBoolean("truncated", false))) return
+          EarlyCtl.end(stream, msg.optBoolean("truncated", false)) // the service may still be spinning up
         }
       }
       "latch" -> {
@@ -255,6 +279,19 @@ object ControlLink {
         }
       }
     }
+  }
+
+  /** Binary on /ctl: a live stream frame ([u32 stream][frame]). The socket's reader thread. */
+  private fun handleBytes(b: ByteArray) {
+    val sf = try {
+      FrameCodec.decodeStream(b)
+    } catch (e: IllegalArgumentException) {
+      WalkieLog.i("ctl", "bad stream frame: ${e.message}")
+      return
+    }
+    val s = WalkieService.running()
+    if (s != null && s.onCtlFrame(sf.stream, sf.frame)) return
+    EarlyCtl.hold(sf.stream, sf.frame) // no stream registered yet: the service is spinning up
   }
 }
 
