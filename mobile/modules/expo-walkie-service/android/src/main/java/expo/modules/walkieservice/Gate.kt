@@ -62,20 +62,24 @@ fun decide(i: Inputs): Decision {
   if (i.dnd) return Decision(Level.SILENT, "blocker:dnd", emptyList())
   val headphones = i.route in HEADPHONES
   if (!headphones && inSleep(i.now, i.sleep)) return Decision(Level.SILENT, "blocker:sleep", emptyList())
-  // With confirmed headphones nothing else matters (not even the ringer).
-  if (headphones) return Decision(Level.LOUD, "headphones", emptyList())
-
-  // §6.2 evidence, first match wins.
+  // The user asked for quiet: that beats even headphones.
   val ov = activeOverride(i)
+  if (ov is Override.Quiet || ov is Override.QuietUntilHome) return Decision(Level.BUZZ, "override:quiet", emptyList())
+  // With confirmed headphones only a muted media volume still caps (Talkie never raises it from 0).
+  if (headphones) {
+    return if (i.mediaVolumeZero) Decision(Level.BUZZ, "headphones", listOf("media-muted"))
+    else Decision(Level.LOUD, "headphones", emptyList())
+  }
+
+  // §6.2 evidence, first match wins. App open doesn't lift a Bluetooth route.
   val loudOk = ov is Override.LoudOk
   val (start, rule) = when {
-    ov is Override.Quiet || ov is Override.QuietUntilHome -> Level.BUZZ to "override:quiet"
     loudOk -> Level.LOUD to "override:loud"
-    i.appVisible -> Level.LOUD to "app-open"
     i.route == Route.BT_HEADPHONES_UNCONFIRMED -> Level.SOUND_ID to "bt:unconfirmed"
     i.route == Route.BT_CAR -> (if (i.bold) Level.LOUD else Level.SOUND_ID) to "bt:car"
     i.route == Route.BT_SPEAKER -> Level.BUZZ to "bt:speaker"
     i.route == Route.BT_UNKNOWN -> Level.BUZZ to "bt:unknown"
+    i.appVisible -> Level.LOUD to "app-open"
     i.atHome == true ->
       (if (i.bold || minutesUntilSleep(i.now, i.sleep) > CLOSE_TO_SLEEP_MIN) Level.LOUD else Level.SOUND_ID) to "home"
     else -> Level.BUZZ to "unknown-place"
@@ -106,7 +110,7 @@ private fun activeOverride(i: Inputs): Override? = when (val o = i.override) {
 fun inSleep(now: LocalDateTime, s: SleepWindows): Boolean {
   val d = now.toLocalDate()
   return listOf(d.minusDays(1), d).any { night ->
-    val (start, end) = sleepInterval(night, s) ?: return@any false
+    val (start, end) = sleepInterval(night, s)
     !now.isBefore(start) && now.isBefore(end)
   }
 }
@@ -116,17 +120,20 @@ fun minutesUntilSleep(now: LocalDateTime, s: SleepWindows): Int {
   if (inSleep(now, s)) return 0
   val d = now.toLocalDate()
   val next = (0L..7L).asSequence()
-    .mapNotNull { sleepInterval(d.minusDays(1).plusDays(it), s)?.first }
+    .map { sleepInterval(d.minusDays(1).plusDays(it), s).first }
     .filter { !it.isBefore(now) }
-    .minOrNull() ?: return Int.MAX_VALUE
+    .min()
   return Duration.between(now, next).toMinutes().toInt()
 }
 
 /** A night belongs to the evening it starts on; Friday and Saturday nights use the weekend window.
- *  Returns [start, end) as absolute times, or null for an empty window. */
-private fun sleepInterval(night: LocalDate, s: SleepWindows): Pair<LocalDateTime, LocalDateTime>? {
-  val w = if (night.dayOfWeek == DayOfWeek.FRIDAY || night.dayOfWeek == DayOfWeek.SATURDAY) s.weekend else s.weeknight
-  if (w.startMin == w.endMin) return null
+ *  A zero-length window is invalid data, not "no sleep": the matching default window is used.
+ *  Returns [start, end) as absolute times. */
+private fun sleepInterval(night: LocalDate, s: SleepWindows): Pair<LocalDateTime, LocalDateTime> {
+  val weekend = night.dayOfWeek == DayOfWeek.FRIDAY || night.dayOfWeek == DayOfWeek.SATURDAY
+  val set = if (weekend) s.weekend else s.weeknight
+  val w = if (set.startMin != set.endMin) set
+    else if (weekend) SleepWindows.DEFAULT.weekend else SleepWindows.DEFAULT.weeknight
   val startDay = when {
     w.startMin > w.endMin -> night               // crosses midnight: evening → next morning
     w.startMin >= 12 * 60 -> night               // evening-only window

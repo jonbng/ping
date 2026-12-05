@@ -151,7 +151,7 @@ class GateTest {
   }
 
   @Test fun wiredIsLoudWithNoCaps() {
-    val d = decide(inputs(route = Route.WIRED, ringer = Ringer.SILENT, faceDown = null, mediaVolumeZero = true))
+    val d = decide(inputs(route = Route.WIRED, ringer = Ringer.SILENT, faceDown = null, inPocket = true))
     assertDecision(Level.LOUD, "headphones", d)
     assertEquals(emptyList<String>(), d.caps)
   }
@@ -251,5 +251,61 @@ class GateTest {
 
   @Test fun levelOrderSupportsMinOf() {
     assertTrue(Level.SILENT < Level.BUZZ && Level.BUZZ < Level.SOUND_ID && Level.SOUND_ID < Level.LOUD)
+  }
+
+  // --- review fixes ---
+
+  @Test fun quietOverrideBeatsHeadphones() {
+    for (r in listOf(Route.WIRED, Route.BT_HEADPHONES)) {
+      assertDecision(Level.BUZZ, "override:quiet", decide(inputs(route = r, override = Override.Quiet(NOW_MS + 1))))
+      assertDecision(Level.BUZZ, "override:quiet", decide(inputs(route = r, override = Override.QuietUntilHome, atHome = false)))
+      // QuietUntilHome has ended once home: headphones are Loud again.
+      assertDecision(Level.LOUD, "headphones", decide(inputs(route = r, override = Override.QuietUntilHome, atHome = true)))
+      // An expired Quiet doesn't count.
+      assertDecision(Level.LOUD, "headphones", decide(inputs(route = r, override = Override.Quiet(NOW_MS - 1))))
+    }
+    // Blockers still win over Quiet.
+    assertDecision(Level.SILENT, "blocker:call",
+      decide(inputs(route = Route.WIRED, inCall = true, override = Override.Quiet(NOW_MS + 1))))
+  }
+
+  @Test fun appOpenDoesNotLiftBluetoothSpeakerOrUnconfirmed() {
+    assertDecision(Level.SOUND_ID, "bt:unconfirmed", decide(inputs(appVisible = true, route = Route.BT_HEADPHONES_UNCONFIRMED)))
+    assertDecision(Level.BUZZ, "bt:speaker", decide(inputs(appVisible = true, route = Route.BT_SPEAKER)))
+    assertDecision(Level.BUZZ, "bt:unknown", decide(inputs(appVisible = true, route = Route.BT_UNKNOWN)))
+    assertDecision(Level.SOUND_ID, "bt:car", decide(inputs(appVisible = true, route = Route.BT_CAR)))
+    assertDecision(Level.LOUD, "bt:car", decide(inputs(appVisible = true, route = Route.BT_CAR, bold = true)))
+    assertDecision(Level.LOUD, "app-open", decide(inputs(appVisible = true, route = Route.SPEAKER)))
+    // LoudOk still sits above the Bluetooth rules.
+    assertDecision(Level.LOUD, "override:loud",
+      decide(inputs(route = Route.BT_SPEAKER, override = Override.LoudOk(NOW_MS + 1))))
+  }
+
+  @Test fun headphonesWithMediaMutedIsBuzz() {
+    for (r in listOf(Route.WIRED, Route.BT_HEADPHONES)) {
+      val d = decide(inputs(route = r, mediaVolumeZero = true))
+      assertDecision(Level.BUZZ, "headphones", d)
+      assertEquals(listOf("media-muted"), d.caps)
+    }
+  }
+
+  @Test fun zeroLengthWindowFallsBackToDefault() {
+    val s = SleepWindows(Window(0, 0), SleepWindows.DEFAULT.weekend)
+    assertDecision(Level.SILENT, "blocker:sleep", decide(inputs(now = at(1, 3, 0), atHome = true, sleep = s)))
+    assertEquals(45, minutesUntilSleep(at(1, 22, 45), s))
+    val w = SleepWindows(SleepWindows.DEFAULT.weeknight, Window(120, 120))
+    assertTrue(inSleep(at(6, 1, 0), w))
+    assertFalse(inSleep(at(6, 0, 30), w))
+  }
+
+  @Test fun appOpenStillCapsMediaMuted() {
+    val d = decide(inputs(appVisible = true, mediaVolumeZero = true))
+    assertDecision(Level.BUZZ, "app-open", d)
+    assertEquals(listOf("media-muted"), d.caps)
+  }
+
+  @Test fun quietExpiresExactlyAtUntil() {
+    assertDecision(Level.LOUD, "home", decide(inputs(atHome = true, override = Override.Quiet(NOW_MS))))
+    assertDecision(Level.BUZZ, "override:quiet", decide(inputs(atHome = true, override = Override.Quiet(NOW_MS + 1))))
   }
 }
