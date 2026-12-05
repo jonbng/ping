@@ -58,7 +58,7 @@ function eyesCenterY(parts: EyePart[]): number {
   return (top + bottom) / 2;
 }
 
-function Eye({ part }: { part: EyePart }) {
+export function Eye({ part }: { part: EyePart }) {
   switch (part.kind) {
     case "circle":
       return <Circle cx={part.cx} cy={part.cy} r={part.r} color={part.fill} />;

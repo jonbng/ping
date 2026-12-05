@@ -1,20 +1,43 @@
 // The one screen (spec §5.2). Every state is a layout of the same blobs; nothing navigates.
 import { router, useFocusEffect } from "expo-router";
-import { useCallback, useEffect, useMemo } from "react";
-import { BackHandler, Pressable, StyleSheet, Text, useWindowDimensions, View } from "react-native";
-import Animated, { Easing, useAnimatedStyle, useSharedValue, withTiming } from "react-native-reanimated";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { BackHandler, Keyboard, Pressable, StyleSheet, Text, useWindowDimensions, View } from "react-native";
+import Animated, {
+  Easing,
+  useAnimatedKeyboard,
+  useAnimatedStyle,
+  useSharedValue,
+  withSequence,
+  withTiming,
+} from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
+import * as Walkie from "../../modules/expo-walkie-service/src";
 import type { Avatar } from "../blob/catalog";
+import { RELAY_URL, SECRET } from "../config";
+import { loadIdentity, saveIdentity } from "../state/identity";
+import { api, startSession } from "../state/session";
 import { useStore, type Mode } from "../state/store";
+import { AddFriend } from "./AddFriend";
+import { BlobMaker } from "./BlobMaker";
+import { cleanName, errorCopy, profilePatch } from "./forms";
 import { FriendBlob } from "./FriendBlob";
 import { layout, ME, type Spot } from "./layout";
 import { MeCard } from "./MeCard";
+import { NameStep } from "./NameStep";
+import { requestPermissions } from "./permissions";
+import { showStatus } from "./StatusPill";
 
 export const BG = "#f6f5f2";
-const INK = "#1d1e22";
 const EASE = Easing.bezier(0.22, 1, 0.36, 1);
 /** Before you've made your blob: a small grey one with dot eyes. */
 const PLACEHOLDER: Avatar = { color: "#c9c8c3", eyes: "dots", shape: "round" };
+/** What the grey blob turns into when you start making yours (prototype). */
+const FIRST_BLOB: Avatar = { color: "#ff6b4a", eyes: "dots", shape: "pebble" };
+/** The "your code is …" pill after onboarding: shown once the blob has flown to its corner. */
+const CODE_PILL_DELAY_MS = 500;
+const CODE_PILL_MS = 2400;
+/** Clearance kept between a focused input and the top of the soft keyboard. */
+const KEYBOARD_GAP = 16;
 /** Modes that settle back into the field on back / tapping empty space. */
 const AWAY: readonly Mode[] = ["focus", "me", "edit", "add"];
 
@@ -44,6 +67,27 @@ export function Space() {
   const mode = useStore((s) => s.mode);
   const focusedId = useStore((s) => s.focusedId);
 
+  // The blob being made / edited (states 2 and "edit"); your `me` blob draws from it meanwhile.
+  const [draftName, setDraftName] = useState("");
+  const [draft, setDraft] = useState<Avatar>(FIRST_BLOB);
+  const [busy, setBusyState] = useState(false);
+  const busyRef = useRef(false); // for the back handler, which outlives renders
+  const setBusy = (b: boolean) => {
+    busyRef.current = b;
+    setBusyState(b);
+  };
+  const making = mode === "make" || mode === "edit";
+
+  // 380 ms wobble as feedback for each pick (the blob's `level`: wobble above 0.02).
+  const level = useSharedValue(0);
+  const wobble = () => {
+    level.value = withSequence(
+      withTiming(0.8, { duration: 60 }),
+      withTiming(0.8, { duration: 200 }),
+      withTiming(0, { duration: 120 }),
+    );
+  };
+
   const area = { w: width, h: height - insets.top - insets.bottom };
   const sx = area.w / 320;
   const sy = area.h / 660;
@@ -56,11 +100,33 @@ export function Space() {
   const at = (s: Spot | undefined): Spot | undefined => (s ? { ...s, y: s.y + insets.top } : undefined);
   const y = (designY: number) => insets.top + designY * sy;
 
+  // Keep the low inputs (name, friend code) above the soft keyboard: lift the whole space just enough.
+  const [rootH, setRootH] = useState(height);
+  const inputBottom =
+    mode === "name" ? y(386) + 44 : mode === "add" ? y(300) + 44 : making ? y(236) + 32 : 0;
+  const keyboard = useAnimatedKeyboard();
+  const liftStyle = useAnimatedStyle(() => {
+    const kb = keyboard.height.value;
+    const lift = inputBottom > 0 && kb > 0 ? Math.max(0, inputBottom + KEYBOARD_GAP - (rootH - kb)) : 0;
+    return { transform: [{ translateY: -lift }] };
+  });
+
+  // A state change takes the keyboard with it.
+  useEffect(() => {
+    Keyboard.dismiss();
+  }, [mode]);
+
   // Android back: focus / you / edit / add → field. On the field, the default (leave the app).
   useFocusEffect(
     useCallback(() => {
       const sub = BackHandler.addEventListener("hardwareBackPress", () => {
-        if (!AWAY.includes(useStore.getState().mode)) return false;
+        const m = useStore.getState().mode;
+        if (m === "make") {
+          if (busyRef.current) return true; // creating you: stay put
+          useStore.getState().setMode("name");
+          return true;
+        }
+        if (!AWAY.includes(m)) return false;
         toField();
         return true;
       });
@@ -69,6 +135,7 @@ export function Space() {
   );
 
   const onBackground = () => {
+    Keyboard.dismiss();
     if (AWAY.includes(mode)) toField();
   };
   const onMe = () => {
@@ -76,6 +143,108 @@ export function Space() {
   };
   const onFriend = (id: string) => {
     if (mode === "field" || mode === "focus" || mode === "me" || mode === "add") useStore.getState().focus(id);
+  };
+
+  // ---- name → make → field (state 1–3) ----
+  const onName = (name: string) => {
+    setDraftName(name);
+    setDraft(FIRST_BLOB);
+    useStore.getState().setMode("make");
+  };
+
+  const onPick = (patch: Partial<Avatar>) => {
+    setDraft((d) => ({ ...d, ...patch }));
+    wobble();
+  };
+
+  const finishMake = async () => {
+    const name = cleanName(draftName);
+    if (!name || busy) return;
+    setBusy(true);
+    try {
+      // Nothing is kept unless both the relay user and the stored identity exist.
+      let created;
+      try {
+        created = await api.createUser({ name, ...draft });
+        await saveIdentity({ id: created.id, token: created.token });
+      } catch (e) {
+        showStatus(errorCopy(e));
+        return;
+      }
+      try {
+        await Walkie.configure({
+          relayUrl: RELAY_URL,
+          deviceId: created.id,
+          secret: SECRET,
+          displayName: created.user.name,
+          token: created.token,
+        });
+      } catch (e) {
+        // Boot configures again on every launch; the space works meanwhile.
+        console.warn("native configure failed", e);
+      }
+      startSession(created.token);
+      useStore.getState().setMe({ ...created.user, code: created.code });
+      await requestPermissions({ batteryOfferAfterMs: CODE_PILL_DELAY_MS + CODE_PILL_MS + 400 });
+      useStore.setState({ mode: "field", focusedId: null });
+      const code = created.code;
+      setTimeout(() => showStatus(`your code is ${code}`, CODE_PILL_MS), CODE_PILL_DELAY_MS);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  // ---- edit my blob ----
+  const onEdit = () => {
+    if (!me) return;
+    setDraftName(me.name);
+    setDraft({ color: me.color, eyes: me.eyes, shape: me.shape });
+    useStore.getState().setMode("edit");
+  };
+
+  const finishEdit = async () => {
+    const name = cleanName(draftName);
+    if (!me || !name || busy) return;
+    const patch = profilePatch(me, { name, ...draft });
+    if (Object.keys(patch).length === 0) {
+      useStore.getState().setMode("me");
+      return;
+    }
+    setBusy(true);
+    try {
+      const updated = await api.updateMe(patch);
+      useStore.getState().setMe(updated);
+      if (patch.name !== undefined) {
+        // The native service announces you by this name ("{name} is talking").
+        const id = await loadIdentity();
+        if (id) {
+          Walkie.configure({ relayUrl: RELAY_URL, deviceId: id.id, secret: SECRET, displayName: updated.name, token: id.token })
+            .catch((e) => console.warn("native configure failed", e));
+        }
+      }
+      if (useStore.getState().mode === "edit") useStore.getState().setMode("me");
+    } catch (e) {
+      showStatus(errorCopy(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  // ---- add a friend ----
+  const onAddFriend = async (code: string): Promise<boolean> => {
+    if (busy) return false;
+    setBusy(true);
+    try {
+      const friend = await api.addFriend(code);
+      useStore.getState().applyEvent({ type: "friend", friend });
+      toField();
+      return true;
+    } catch (e) {
+      showStatus(errorCopy(e));
+      return false;
+    } finally {
+      setBusy(false);
+    }
   };
 
   const rowZ = (id: string) => {
@@ -87,53 +256,66 @@ export function Space() {
   const meSpot = at(spots[ME]);
 
   return (
-    <View style={styles.root}>
-      <Pressable style={StyleSheet.absoluteFill} onPress={onBackground} accessible={false} />
+    <View style={styles.root} onLayout={(e) => setRootH(e.nativeEvent.layout.height)}>
+      <Animated.View style={[StyleSheet.absoluteFill, liftStyle]}>
+        <Pressable style={StyleSheet.absoluteFill} onPress={onBackground} accessible={false} />
 
-      {friends.map((f, i) => (
+        {friends.map((f, i) => (
+          <FriendBlob
+            key={f.id}
+            avatar={f}
+            name={f.name}
+            showName={mode === "field"}
+            spot={at(spots[f.id])}
+            base={base}
+            z={rowZ(f.id)}
+            phase={-(i + 1) * 1.7}
+            onPress={() => onFriend(f.id)}
+          />
+        ))}
+
         <FriendBlob
-          key={f.id}
-          avatar={f}
-          name={f.name}
-          showName={mode === "field"}
-          spot={at(spots[f.id])}
+          avatar={making ? draft : (me ?? PLACEHOLDER)}
+          spot={meSpot}
           base={base}
-          z={rowZ(f.id)}
-          phase={-(i + 1) * 1.7}
-          onPress={() => onFriend(f.id)}
+          z={20}
+          phase={0}
+          onPress={onMe}
+          onLongPress={() => router.push("/debug")}
+          delayLongPress={600}
+          level={level}
         />
-      ))}
 
-      <FriendBlob
-        avatar={me ?? PLACEHOLDER}
-        spot={meSpot}
-        base={base}
-        z={20}
-        phase={0}
-        onPress={onMe}
-        onLongPress={() => router.push("/debug")}
-        delayLongPress={600}
-      />
+        <FadeIn
+          visible={mode === "field" && friends.length === 0 && !!me}
+          style={[styles.emptyHint, { top: (meSpot?.y ?? 0) + (meSpot?.size ?? 0) / 2 + 8 }]}
+        >
+          <Text style={styles.hintText}>tap yourself to add a friend</Text>
+        </FadeIn>
 
-      <FadeIn
-        visible={mode === "field" && friends.length === 0 && !!me}
-        style={[styles.emptyHint, { top: (meSpot?.y ?? 0) + (meSpot?.size ?? 0) / 2 + 8 }]}
-      >
-        <Text style={styles.hintText}>tap yourself to add a friend</Text>
-      </FadeIn>
+        <NameStep visible={mode === "name"} titleTop={y(340)} formTop={y(386)} onSubmit={onName} />
 
-      {/* Placeholder until Task 18 builds the name / make UI. */}
-      <FadeIn visible={mode === "name" || mode === "make"} style={[styles.title, { top: y(340) }]}>
-        <Text style={styles.titleText}>what do your friends call you?</Text>
-      </FadeIn>
+        <BlobMaker
+          visible={making}
+          top={y(236)}
+          name={draftName}
+          avatar={draft}
+          busy={busy}
+          onName={setDraftName}
+          onPick={onPick}
+          onDone={mode === "edit" ? finishEdit : finishMake}
+        />
 
-      <MeCard
-        visible={mode === "me"}
-        code={me?.code ?? ""}
-        top={y(300)}
-        onEdit={() => useStore.getState().setMode("edit")}
-        onAdd={() => useStore.getState().setMode("add")}
-      />
+        <MeCard
+          visible={mode === "me"}
+          code={me?.code ?? ""}
+          top={y(300)}
+          onEdit={onEdit}
+          onAdd={() => useStore.getState().setMode("add")}
+        />
+
+        <AddFriend visible={mode === "add"} top={y(300)} busy={busy} onAdd={onAddFriend} />
+      </Animated.View>
     </View>
   );
 }
@@ -142,6 +324,4 @@ const styles = StyleSheet.create({
   root: { flex: 1, backgroundColor: BG },
   emptyHint: { position: "absolute", right: 16, zIndex: 21 },
   hintText: { fontSize: 12.5, color: "#8d8e93" },
-  title: { position: "absolute", left: 24, right: 24, alignItems: "center" },
-  titleText: { fontSize: 17, fontWeight: "600", letterSpacing: -0.2, color: INK, textAlign: "center" },
 });
