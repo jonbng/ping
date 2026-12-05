@@ -1,5 +1,8 @@
 {
-  "platforms": ["android"],
+  "platforms": ["android", "ios"],
+  "apple": {
+    "modules": ["WalkieModule"]
+  },
   "android": {
     "modules": ["expo.modules.walkieservice.WalkieModule"]
   }

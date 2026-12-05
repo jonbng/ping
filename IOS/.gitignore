@@ -1,0 +1,11 @@
+build/
+.build/
+.swiftpm/
+xcuserdata/
+*.xcuserstate
+Config/Local.xcconfig
+node_modules/
+.expo/
+ios/
+dist/
+expo-env.d.ts
