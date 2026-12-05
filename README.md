@@ -32,7 +32,9 @@ The app always talks to `wss://talkie.jonathanb.dk`: Caddy on `oracle.jonathanb.
 cd server && bun install && bun test
 ```
 
-Deploy (from the repo root):
+Pushing to `main` with changes under `server/` deploys automatically ([.github/workflows/deploy-relay.yml](.github/workflows/deploy-relay.yml)): tests, rsync, restart, health check. It can also be run by hand from the Actions tab. The workflow's SSH key (secret `DEPLOY_SSH_KEY`) is locked on the VPS to `~/bin/talkie-deploy-gate`, which only allows syncing into `~/talkie-relay` and restarting the relay.
+
+Manual deploy (from the repo root):
 
 ```bash
 rsync -a --delete --exclude node_modules --exclude .data server/ oracle.jonathanb.dk:talkie-relay/ && ssh oracle.jonathanb.dk systemctl --user restart talkie-relay
