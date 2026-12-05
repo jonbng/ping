@@ -145,7 +145,7 @@ How to read a latency line: `total` is press → first audio written on the rece
 ### Relay env
 
 - Set `OPENAI_API_KEY` in `~/talkie-relay.env` on the VPS. Without it, messages show "no transcript".
-- Set `ANTHROPIC_API_KEY` there too for summaries of live talks of 2 minutes or more ([live talk design](docs/superpowers/specs/2026-12-05-live-talk-design.md)). Without it, long live talks show their transcript instead.
+- Set `DEEPINFRA_API_KEY` there too (model `google/gemma-4-31B-it-turbo`, override with `DEEPINFRA_SUMMARY_MODEL`) for summaries of live talks of 2 minutes or more ([live talk design](docs/superpowers/specs/2026-12-05-live-talk-design.md)). Without it, long live talks show their transcript instead.
 - Merging to `main` deploys the relay and breaks old PoC builds (intended).
 
 ### Known limits

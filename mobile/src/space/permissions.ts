@@ -8,7 +8,7 @@ import { hideStatus, showStatus } from "./StatusPill";
 const WHY = "so your friends can reach you";
 const BATTERY = "let Talkie run in the background";
 /** Live talk spec §6.3: friends are told once that speech leaves the relay for transcription and summaries. */
-const AI_NOTE = "what you say is transcribed by OpenAI · long live talks are summarized by Anthropic";
+const AI_NOTE = "what you say is transcribed by OpenAI · long live talks are summarized by DeepInfra";
 const AI_NOTE_MS = 5000;
 
 let batteryTimer: ReturnType<typeof setTimeout> | null = null;

@@ -9,7 +9,6 @@
     "bench": "bun scripts/bench.ts"
   },
   "dependencies": {
-    "@anthropic-ai/sdk": "^1.16.0",
     "jose": "^6.2.18"
   },
   "devDependencies": {
