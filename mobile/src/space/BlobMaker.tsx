@@ -1,8 +1,8 @@
 // State 2 (spec §5.2), also "edit my blob": your name, then color / hair / hair color / eyes / shape
 // pickers and "that's me". The blob itself is the `me` blob in Space, redrawn from the draft on every pick.
 import { Canvas, Circle, Group, Path, Skia } from "@shopify/react-native-skia";
-import { memo, useMemo } from "react";
-import { StyleSheet, Text, TextInput, View } from "react-native";
+import { memo, useEffect, useMemo, useRef } from "react";
+import { ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 import { Eye, Hair } from "../blob/Blob";
 import { COLORS, EYES, HAIRCUTS, HAIR_COLORS, SHAPES, type Avatar, type EyeId, type HaircutId, type ShapeId } from "../blob/catalog";
 import { eyeParts, hairParts, shapePath } from "../blob/geometry";
@@ -21,6 +21,8 @@ const HEAD_FILL = "#c9c8c3";
 type Props = {
   visible: boolean;
   top: number;
+  /** How far the panel stays above the screen bottom (the safe area). */
+  bottom: number;
   name: string;
   avatar: Avatar;
   busy: boolean;
@@ -104,101 +106,117 @@ function Chip({ on, label, onPress, children }: { on: boolean; label: string; on
   );
 }
 
-export function BlobMaker({ visible, top, name, avatar, busy, onName, onPick, onDone }: Props) {
+export function BlobMaker({ visible, top, bottom, name, avatar, busy, onName, onPick, onDone }: Props) {
   const valid = cleanName(name) !== null;
+  const scroll = useRef<ScrollView>(null);
+  useEffect(() => {
+    if (visible) scroll.current?.scrollTo({ y: 0, animated: false });
+  }, [visible]);
 
   return (
-    <Reveal visible={visible} style={[styles.wrap, { top }]}>
-      <TextInput
-        style={styles.name}
-        value={name}
-        onChangeText={onName}
-        maxLength={NAME_MAX}
-        placeholder="your name"
-        placeholderTextColor={MUTED}
-        selectionColor={INK}
-        cursorColor={INK}
-        autoCapitalize="words"
-        autoCorrect={false}
-        returnKeyType="done"
-        editable={visible && !busy}
-        accessibilityLabel="your name"
-      />
+    <Reveal visible={visible} style={[styles.wrap, { top, bottom }]}>
+      {/* Hair, eyes, and shape run past the screen. The panel is the space under the blob, and it scrolls. */}
+      <ScrollView
+        ref={scroll}
+        style={styles.scroll}
+        contentContainerStyle={styles.scrollContent}
+        keyboardShouldPersistTaps="handled"
+        keyboardDismissMode="on-drag"
+        showsVerticalScrollIndicator={false}
+      >
+        <TextInput
+          style={styles.name}
+          value={name}
+          onChangeText={onName}
+          maxLength={NAME_MAX}
+          placeholder="your name"
+          placeholderTextColor={MUTED}
+          selectionColor={INK}
+          cursorColor={INK}
+          autoCapitalize="words"
+          autoCorrect={false}
+          returnKeyType="done"
+          editable={visible && !busy}
+          accessibilityLabel="your name"
+        />
 
-      <View style={styles.editor}>
-        <Text style={[type.label, styles.lbl]}>color</Text>
-        <View style={styles.row}>
-          {COLORS.map((c) => (
-            <Tap
-              key={c}
-              onPress={() => onPick({ color: c })}
-              pressScale={0.85}
-              hitSlop={4}
-              style={[styles.ring, avatar.color === c && styles.ringOn]}
-              accessibilityRole="button"
-              accessibilityLabel={`color ${c}`}
-              accessibilityState={{ selected: avatar.color === c }}
-            >
-              <View style={[styles.sw, { backgroundColor: c }]} />
-            </Tap>
-          ))}
-        </View>
+        <View style={styles.editor}>
+          <Text style={[type.label, styles.lbl]}>color</Text>
+          <View style={styles.row}>
+            {COLORS.map((c) => (
+              <Tap
+                key={c}
+                onPress={() => onPick({ color: c })}
+                pressScale={0.85}
+                hitSlop={4}
+                style={[styles.ring, avatar.color === c && styles.ringOn]}
+                accessibilityRole="button"
+                accessibilityLabel={`color ${c}`}
+                accessibilityState={{ selected: avatar.color === c }}
+              >
+                <View style={[styles.sw, { backgroundColor: c }]} />
+              </Tap>
+            ))}
+          </View>
 
-        <Text style={[type.label, styles.lbl]}>hair</Text>
-        <View style={styles.row}>
-          {HAIRCUTS.map((h) => (
-            <Chip key={h} on={avatar.hair === h} label={`${h} haircut`} onPress={() => onPick({ hair: h })}>
-              <HairArt hair={h} />
-            </Chip>
-          ))}
-        </View>
+          <Text style={[type.label, styles.lbl]}>hair</Text>
+          <View style={styles.row}>
+            {HAIRCUTS.map((h) => (
+              <Chip key={h} on={avatar.hair === h} label={`${h} haircut`} onPress={() => onPick({ hair: h })}>
+                <HairArt hair={h} />
+              </Chip>
+            ))}
+          </View>
 
-        <Text style={[type.label, styles.lbl]}>hair color</Text>
-        <View style={styles.row}>
-          {HAIR_COLORS.map((c) => (
-            <Tap
-              key={c}
-              onPress={() => onPick({ hairColor: c })}
-              pressScale={0.85}
-              hitSlop={4}
-              style={[styles.ring, avatar.hairColor === c && styles.ringOn]}
-              accessibilityRole="button"
-              accessibilityLabel={`hair color ${c}`}
-              accessibilityState={{ selected: avatar.hairColor === c }}
-            >
-              <View style={[styles.sw, { backgroundColor: c }]} />
-            </Tap>
-          ))}
-        </View>
+          <Text style={[type.label, styles.lbl]}>hair color</Text>
+          <View style={styles.row}>
+            {HAIR_COLORS.map((c) => (
+              <Tap
+                key={c}
+                onPress={() => onPick({ hairColor: c })}
+                pressScale={0.85}
+                hitSlop={4}
+                style={[styles.ring, avatar.hairColor === c && styles.ringOn]}
+                accessibilityRole="button"
+                accessibilityLabel={`hair color ${c}`}
+                accessibilityState={{ selected: avatar.hairColor === c }}
+              >
+                <View style={[styles.sw, { backgroundColor: c }]} />
+              </Tap>
+            ))}
+          </View>
 
-        <Text style={[type.label, styles.lbl]}>eyes</Text>
-        <View style={styles.row}>
-          {EYES.map((e) => (
-            <Chip key={e} on={avatar.eyes === e} label={`${e} eyes`} onPress={() => onPick({ eyes: e })}>
-              <EyeArt eyes={e} />
-            </Chip>
-          ))}
-        </View>
+          <Text style={[type.label, styles.lbl]}>eyes</Text>
+          <View style={styles.row}>
+            {EYES.map((e) => (
+              <Chip key={e} on={avatar.eyes === e} label={`${e} eyes`} onPress={() => onPick({ eyes: e })}>
+                <EyeArt eyes={e} />
+              </Chip>
+            ))}
+          </View>
 
-        <Text style={[type.label, styles.lbl]}>shape</Text>
-        <View style={styles.row}>
-          {SHAPE_IDS.map((s) => (
-            <Chip key={s} on={avatar.shape === s} label={`${s} shape`} onPress={() => onPick({ shape: s })}>
-              <ShapeArt shape={s} />
-            </Chip>
-          ))}
-        </View>
+          <Text style={[type.label, styles.lbl]}>shape</Text>
+          <View style={styles.row}>
+            {SHAPE_IDS.map((s) => (
+              <Chip key={s} on={avatar.shape === s} label={`${s} shape`} onPress={() => onPick({ shape: s })}>
+                <ShapeArt shape={s} />
+              </Chip>
+            ))}
+          </View>
 
-        <View style={styles.done}>
-          <Button label={busy ? "one moment…" : "that's me"} onPress={onDone} disabled={!valid} busy={busy} />
+          <View style={styles.done}>
+            <Button label={busy ? "one moment…" : "that's me"} onPress={onDone} disabled={!valid} busy={busy} />
+          </View>
         </View>
-      </View>
+      </ScrollView>
     </Reveal>
   );
 }
 
 const styles = StyleSheet.create({
   wrap: { position: "absolute", left: 0, right: 0, zIndex: 25 },
+  scroll: { flex: 1 },
+  scrollContent: { paddingBottom: 24 },
   name: {
     alignSelf: "center",
     minWidth: 140,

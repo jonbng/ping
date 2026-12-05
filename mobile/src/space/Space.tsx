@@ -628,6 +628,7 @@ export function Space() {
         <BlobMaker
           visible={making}
           top={y(236)}
+          bottom={insets.bottom}
           name={draftName}
           avatar={draft}
           busy={busy}
