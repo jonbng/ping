@@ -3,6 +3,7 @@
 // saves the final transcript. Any failure rejects `finish()`, and the caller falls back to the batch
 // Transcriber on the saved audio.
 import { cleanKeywords, type SpeechContext } from "./transcribe";
+import { bytesToBase64 } from "./base64";
 
 /** One message or utterance being transcribed while it's said. */
 export interface LiveTranscript {
@@ -117,7 +118,7 @@ class RealtimeSession implements LiveTranscript {
 
   private append(samples: Int16Array): void {
     if (samples.length === 0) return;
-    const msg = JSON.stringify({ type: "input_audio_buffer.append", audio: Buffer.from(samples.buffer, samples.byteOffset, samples.byteLength).toString("base64") });
+    const msg = JSON.stringify({ type: "input_audio_buffer.append", audio: bytesToBase64(new Uint8Array(samples.buffer, samples.byteOffset, samples.byteLength)) });
     if (this.ready) this.ws.send(msg);
     else this.queued.push(msg);
   }

@@ -1,6 +1,5 @@
 // Relay HTTP + WebSocket server (spec §5.1). All routes require the shared dev secret.
 import type { ServerWebSocket } from "bun";
-import { timingSafeEqual } from "node:crypto";
 import { createApi } from "./api";
 import { openDb } from "./db";
 import { MessageLog } from "./history";
@@ -11,6 +10,7 @@ import { EventHub, type ServerEvent } from "./events";
 import { UserStore, type User } from "./users";
 import { DeliveryQueue } from "./deliveryQueue";
 import { ForbiddenError, MessageStore, type StoredMessage } from "./messageStore";
+import { constantTimeEqual } from "./hash";
 import { MetricsBook } from "./metrics";
 import { decodeFrame, encodeStreamFrame, FRAME_HEADER_BYTES, parseControl, type ServerControl } from "./protocol";
 import type { ControlChannel, WakeResult } from "./push/router";
@@ -477,10 +477,10 @@ export function startRelay(opts: RelayOptions): Relay {
     if (m.endedAt !== undefined) queue.onMessageEnded(m.msgId);
   };
 
-  const expected = Buffer.from(opts.secret);
+  const expected = new TextEncoder().encode(opts.secret);
   const authed = (req: Request, url: URL) => {
-    const given = Buffer.from(req.headers.get("x-ping-secret") ?? url.searchParams.get("secret") ?? "");
-    return given.length === expected.length && timingSafeEqual(given, expected);
+    const given = new TextEncoder().encode(req.headers.get("x-ping-secret") ?? url.searchParams.get("secret") ?? "");
+    return constantTimeEqual(given, expected);
   };
 
   const bearer = (req: Request, url: URL): User | undefined => {

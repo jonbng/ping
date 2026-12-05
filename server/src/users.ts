@@ -1,5 +1,6 @@
 // Users, bearer tokens and friendships, backed by SQLite (synchronous).
 import type { Database } from "bun:sqlite";
+import { bytesToBase64Url } from "./base64";
 import { codeKey, generateCode } from "./codes";
 import { checkSound, defaultSound, soundJson, type Profile, type Sound } from "./avatar";
 
@@ -26,7 +27,7 @@ function hashToken(token: string): string {
 }
 
 function newToken(): string {
-  return Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString("base64url");
+  return bytesToBase64Url(crypto.getRandomValues(new Uint8Array(32)));
 }
 
 /** A stored sound; NULL or anything unusable reads as the blob's default. */

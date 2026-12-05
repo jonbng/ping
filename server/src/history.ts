@@ -2,6 +2,7 @@
 import type { Database } from "bun:sqlite";
 import { mkdirSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { bytesToBase64 } from "./base64";
 import { framesToPcm, levelsEnvelope, pcm16ToWav } from "./audio";
 import { MSG_ID_RE } from "./protocol";
 import type { StoredMessage } from "./messageStore";
@@ -54,7 +55,7 @@ function toRow(r: Raw): MessageRow {
     transcript: r.transcript,
     transcriptStatus: r.transcript_status,
     heard: r.heard_at !== null,
-    levels: r.levels ? Buffer.from(r.levels).toString("base64") : "",
+    levels: r.levels ? bytesToBase64(r.levels) : "",
     photo: r.photo_path !== null,
   };
 }
