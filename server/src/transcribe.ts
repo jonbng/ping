@@ -66,9 +66,10 @@ export type TranscriptStatus = "done" | "failed" | "none";
 export interface TranscriptionQueueOptions {
   transcriber?: Transcriber;
   load(id: string): Promise<{ bytes: Uint8Array; mime: string } | undefined>;
-  save(id: string, status: TranscriptStatus, text?: string): void;
-  /** Names and setting for this recording. */
-  context?: (id: string) => SpeechContext | undefined;
+  /** May be async (the stores are Promise-returning in both shells). Failures are logged, never thrown. */
+  save(id: string, status: TranscriptStatus, text?: string): void | Promise<void>;
+  /** Names and setting for this recording. May be async (it reads users from a store). */
+  context?: (id: string) => SpeechContext | undefined | Promise<SpeechContext | undefined>;
   log?: (line: string) => void;
 }
 
@@ -83,7 +84,7 @@ export class TranscriptionQueue {
 
   enqueue(id: string): void {
     if (!this.opts.transcriber) {
-      this.opts.save(id, "none");
+      void Promise.resolve(this.opts.save(id, "none")).catch((e) => (this.opts.log ?? console.log)(`[transcribe] ${id} SAVE FAILED ${e}`));
       return;
     }
     this.pending.push(id);
@@ -123,7 +124,7 @@ export class TranscriptionQueue {
         let lastErr: unknown;
         for (let attempt = 1; attempt <= MAX_ATTEMPTS && text === undefined; attempt++) {
           try {
-            text = await this.opts.transcriber!.transcribe(file.bytes, file.mime, this.opts.context?.(id));
+            text = await this.opts.transcriber!.transcribe(file.bytes, file.mime, await this.opts.context?.(id));
           } catch (e) {
             lastErr = e;
           }
@@ -140,7 +141,7 @@ export class TranscriptionQueue {
       outcome = { status: "failed" };
     }
     try {
-      this.opts.save(id, outcome.status, outcome.text);
+      await this.opts.save(id, outcome.status, outcome.text);
     } catch (e) {
       log(`[transcribe] ${id} SAVE FAILED ${e}`);
     }

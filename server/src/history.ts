@@ -1,4 +1,8 @@
 // Persistent message log: SQLite rows plus WAV files on disk.
+//
+// `MessageLog` is the interface both relay shells share (Promise-returning, so D1 fits it);
+// BunMessageLog is the VPS relay's implementation. Audio bytes land wherever the shell puts them:
+// WAV files under audioDir here, R2 objects in the Workers relay.
 import type { Database } from "bun:sqlite";
 import { mkdirSync } from "node:fs";
 import { join, resolve } from "node:path";
@@ -60,7 +64,22 @@ function toRow(r: Raw): MessageRow {
   };
 }
 
-export class MessageLog {
+export interface MessageLog {
+  started(m: { msgId: string; from: string; to: string; codec: string; startedAt: number }): Promise<void>;
+  ended(m: StoredMessage): Promise<{ kept: boolean; durationMs: number }>;
+  get(id: string): Promise<MessageRow | undefined>;
+  audioPath(id: string): Promise<string | undefined>;
+  photoPath(id: string): Promise<string | undefined>;
+  attachPhoto(id: string, from: string, to: string, jpeg: Uint8Array): Promise<"forbidden" | { created: boolean; endedAt: number | null }>;
+  page(me: string, friend: string, before?: number, limit?: number): Promise<MessageRow[]>;
+  markHeard(msgId: string, by: string): Promise<boolean>;
+  markMissed(msgId: string): Promise<void>;
+  setTranscript(id: string, status: "done" | "failed" | "none", text?: string): Promise<void>;
+  pendingTranscripts(): Promise<string[]>;
+  unheardFrom(receiver: string, sender: string): Promise<number>;
+}
+
+export class BunMessageLog implements MessageLog {
   private readonly audioDir: string;
   private readonly now: () => number;
 
@@ -69,7 +88,7 @@ export class MessageLog {
     this.now = opts.now ?? Date.now;
   }
 
-  started(m: { msgId: string; from: string; to: string; codec: string; startedAt: number }): void {
+  async started(m: { msgId: string; from: string; to: string; codec: string; startedAt: number }): Promise<void> {
     if (!MSG_ID_RE.test(m.msgId)) throw new Error(`invalid msgId`);
     this.db
       .query("INSERT OR IGNORE INTO messages (id, from_id, to_id, codec, started_at) VALUES (?, ?, ?, ?, ?)")
@@ -91,7 +110,7 @@ export class MessageLog {
       | { ended_at: number | null; duration_ms: number | null }
       | null;
     if (done?.ended_at != null) return { kept: true, durationMs: done.duration_ms ?? 0 };
-    this.started(m); // no-op when started() already recorded it
+    await this.started(m); // no-op when started() already recorded it
     const endedAt = m.endedAt ?? this.now();
     const truncated = m.truncated ? 1 : 0;
     if (m.codec !== "pcm16/16000") {
@@ -116,17 +135,17 @@ export class MessageLog {
     return { kept: true, durationMs };
   }
 
-  get(id: string): MessageRow | undefined {
+  async get(id: string): Promise<MessageRow | undefined> {
     const r = this.db.query(`SELECT ${COLS} FROM messages WHERE id = ?`).get(id) as Raw | null;
     return r ? toRow(r) : undefined;
   }
 
-  audioPath(id: string): string | undefined {
+  async audioPath(id: string): Promise<string | undefined> {
     const r = this.db.query("SELECT audio_path FROM messages WHERE id = ?").get(id) as { audio_path: string | null } | null;
     return r?.audio_path ?? undefined;
   }
 
-  photoPath(id: string): string | undefined {
+  async photoPath(id: string): Promise<string | undefined> {
     const r = this.db.query("SELECT photo_path FROM messages WHERE id = ?").get(id) as { photo_path: string | null } | null;
     return r?.photo_path ?? undefined;
   }
@@ -159,7 +178,7 @@ export class MessageLog {
     return { created: true, endedAt: t };
   }
 
-  page(me: string, friend: string, before?: number, limit = 50): MessageRow[] {
+  async page(me: string, friend: string, before?: number, limit = 50): Promise<MessageRow[]> {
     const n = Math.min(100, Math.max(1, Math.floor(limit)));
     const rows = this.db
       .query(
@@ -172,36 +191,35 @@ export class MessageLog {
     return rows.map(toRow);
   }
 
-  markHeard(msgId: string, by: string): boolean {
+  async markHeard(msgId: string, by: string): Promise<boolean> {
     const r = this.db
       .query("UPDATE messages SET heard_at = ? WHERE id = ? AND to_id = ? AND heard_at IS NULL")
       .run(this.now(), msgId, by);
     return r.changes > 0;
   }
 
-  markMissed(msgId: string): void {
+  async markMissed(msgId: string): Promise<void> {
     this.db.query("UPDATE messages SET missed_at = ? WHERE id = ?").run(this.now(), msgId);
   }
 
-  /** Same rule as UserStore.friendsOf: finished, not yet heard, sender → receiver. */
-  unheardFrom(receiver: string, sender: string): number {
+  async setTranscript(id: string, status: "done" | "failed" | "none", text?: string): Promise<void> {
+    this.db
+      .query("UPDATE messages SET transcript_status = ?, transcript = ? WHERE id = ?")
+      .run(status, text ?? null, id);
+  }
+
+  async pendingTranscripts(): Promise<string[]> {
+    return (
+      this.db.query("SELECT id FROM messages WHERE transcript_status = 'pending' ORDER BY started_at").all() as { id: string }[]
+    ).map((r) => r.id);
+  }
+
+  async unheardFrom(receiver: string, sender: string): Promise<number> {
     const r = this.db
       .query(
         "SELECT COUNT(*) AS n FROM messages WHERE from_id = ? AND to_id = ? AND heard_at IS NULL AND ended_at IS NOT NULL",
       )
       .get(sender, receiver) as { n: number };
     return r.n;
-  }
-
-  setTranscript(id: string, status: "done" | "failed" | "none", text?: string): void {
-    this.db
-      .query("UPDATE messages SET transcript_status = ?, transcript = ? WHERE id = ?")
-      .run(status, text ?? null, id);
-  }
-
-  pendingTranscripts(): string[] {
-    return (
-      this.db.query("SELECT id FROM messages WHERE transcript_status = 'pending' ORDER BY started_at").all() as { id: string }[]
-    ).map((r) => r.id);
   }
 }

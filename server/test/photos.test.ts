@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openDb } from "../src/db";
-import { MessageLog } from "../src/history";
+import { BunMessageLog } from "../src/history";
 import { encodeFrame } from "../src/protocol";
 import { startRelay, type Relay } from "../src/server";
 
@@ -26,36 +26,36 @@ const frames = (n: number) =>
   Array.from({ length: n }, (_, seq) => encodeFrame({ seq, captureOffsetMs: seq * 20, payload: new Uint8Array(640).fill(1) }));
 
 test("a photo on its own is a finished, unheard message with no audio", async () => {
-  const log = new MessageLog(openDb(":memory:"), dir);
+  const log = new BunMessageLog(openDb(":memory:"), dir);
   const r = await log.attachPhoto("p1", "a", "b", JPEG);
   expect(r).toMatchObject({ created: true });
-  expect(log.get("p1")).toMatchObject({ from: "a", to: "b", photo: true, durationMs: 0, transcriptStatus: "none", heard: false });
-  expect(log.get("p1")!.endedAt).not.toBeNull();
-  expect(log.unheardFrom("b", "a")).toBe(1);
-  expect(await Bun.file(log.photoPath("p1")!).bytes()).toEqual(JPEG);
+  expect(await log.get("p1")).toMatchObject({ from: "a", to: "b", photo: true, durationMs: 0, transcriptStatus: "none", heard: false });
+  expect((await log.get("p1"))!.endedAt).not.toBeNull();
+  expect(await log.unheardFrom("b", "a")).toBe(1);
+  expect(await Bun.file((await log.photoPath("p1"))!).bytes()).toEqual(JPEG);
 });
 
 test("a photo goes with my voice message; someone else's message id is refused", async () => {
-  const log = new MessageLog(openDb(":memory:"), dir);
-  log.started({ msgId: "m1", from: "a", to: "b", codec: "pcm16/16000", startedAt: 1000 });
+  const log = new BunMessageLog(openDb(":memory:"), dir);
+  await log.started({ msgId: "m1", from: "a", to: "b", codec: "pcm16/16000", startedAt: 1000 });
   expect(await log.attachPhoto("m1", "a", "b", JPEG)).toMatchObject({ created: false });
   expect(await log.attachPhoto("m1", "b", "a", JPEG)).toBe("forbidden");
   expect(await log.attachPhoto("m1", "a", "c", JPEG)).toBe("forbidden");
   await log.ended({ msgId: "m1", from: "a", to: "b", senderName: "A", codec: "pcm16/16000", startedAt: 1000, endedAt: 2000, frames: frames(50) });
-  expect(log.get("m1")).toMatchObject({ photo: true, durationMs: 1000, transcriptStatus: "pending" });
+  expect(await log.get("m1")).toMatchObject({ photo: true, durationMs: 1000, transcriptStatus: "pending" });
 });
 
 test("a voice message with no audio but a photo is kept as a photo on its own", async () => {
-  const log = new MessageLog(openDb(":memory:"), dir);
-  log.started({ msgId: "m2", from: "a", to: "b", codec: "pcm16/16000", startedAt: 1000 });
+  const log = new BunMessageLog(openDb(":memory:"), dir);
+  await log.started({ msgId: "m2", from: "a", to: "b", codec: "pcm16/16000", startedAt: 1000 });
   await log.attachPhoto("m2", "a", "b", JPEG);
   const m = { msgId: "m2", from: "a", to: "b", senderName: "A", codec: "pcm16/16000" as const, startedAt: 1000, endedAt: 1500, frames: [] };
   expect(await log.ended(m)).toEqual({ kept: true, durationMs: 0 });
-  expect(log.get("m2")).toMatchObject({ photo: true, durationMs: 0, endedAt: 1500, transcriptStatus: "none" });
+  expect(await log.get("m2")).toMatchObject({ photo: true, durationMs: 0, endedAt: 1500, transcriptStatus: "none" });
 });
 
 test("PUT/GET /messages/:id/photo: friends only, JPEG only, both sides can see it, events to both", async () => {
-  relay = startRelay({
+  relay = await startRelay({
     port: 0,
     secret: SECRET,
     audioDir: dir,

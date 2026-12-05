@@ -1,8 +1,12 @@
-// Users, bearer tokens and friendships, backed by SQLite (synchronous).
-import type { Database } from "bun:sqlite";
+// Users, bearer tokens and friendships, backed by SQLite (synchronous under Bun).
+//
+// `UserStore` is the interface both relay shells share: the Bun relay's synchronous SQLite behind
+// Promise-returning signatures, and the Workers relay's D1. The VPS relay keeps running this file
+// unchanged until it retires (workers-relay design §7, "one codebase, two backends").
 import { bytesToBase64Url } from "./base64";
 import { codeKey, generateCode } from "./codes";
 import { checkSound, defaultSound, soundJson, type Profile, type Sound } from "./avatar";
+import { sha256Hex } from "./hash";
 
 export type User = Required<Profile> & { id: string; code: string; createdAt: number };
 export type PublicUser = Required<Profile> & { id: string };
@@ -15,6 +19,20 @@ export class AlreadyFriendsError extends Error {
   }
 }
 
+/** Everything both shells need from a user store. Queries are Promise-returning so the D1
+ * implementation shares these signatures. */
+export interface UserStore {
+  create(p: Profile): Promise<{ user: User; token: string }>;
+  byToken(token: string): Promise<User | undefined>;
+  byId(id: string): Promise<User | undefined>;
+  byCode(input: string): Promise<User | undefined>;
+  update(id: string, patch: Partial<Profile>): Promise<User>;
+  addFriendship(a: string, b: string): Promise<void>;
+  areFriends(a: string, b: string): Promise<boolean>;
+  friendsOf(id: string): Promise<FriendSummary[]>;
+  toPublic(u: User): PublicUser;
+}
+
 type UserRow = {
   id: string; name: string; color: string; eyes: string; shape: string; sound: string | null; code: string; created_at: number;
 };
@@ -22,8 +40,9 @@ type UserRow = {
 const COLUMNS = "id, name, color, eyes, shape, sound, code, created_at";
 const CODE_ATTEMPTS = 8;
 
-function hashToken(token: string): string {
-  return new Bun.CryptoHasher("sha256").update(token).digest("hex");
+/** Tokens are stored as hashes only. WebCrypto (not Bun.CryptoHasher) so D1's store shares this. */
+async function hashToken(token: string): Promise<string> {
+  return sha256Hex(token);
 }
 
 function newToken(): string {
@@ -42,16 +61,18 @@ function toUser(r: UserRow): User {
   };
 }
 
-export class UserStore {
+/** The Bun/VPS implementation: the same synchronous SQLite the relay always used, behind the
+ * shared async signatures. */
+export class BunUserStore implements UserStore {
   private now: () => number;
   private genCode: () => string;
 
-  constructor(private db: Database, opts: { now?: () => number; genCode?: () => string } = {}) {
+  constructor(private db: import("bun:sqlite").Database, opts: { now?: () => number; genCode?: () => string } = {}) {
     this.now = opts.now ?? Date.now;
     this.genCode = opts.genCode ?? (() => generateCode());
   }
 
-  create(p: Profile): { user: User; token: string } {
+  async create(p: Profile): Promise<{ user: User; token: string }> {
     const id = crypto.randomUUID();
     const token = newToken();
     const createdAt = this.now();
@@ -63,7 +84,7 @@ export class UserStore {
           .query(
             "INSERT INTO users (id, name, color, eyes, shape, sound, code, code_key, token_hash, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
           )
-          .run(id, p.name, p.color, p.eyes, p.shape, soundJson(sound), code, codeKey(code), hashToken(token), createdAt);
+          .run(id, p.name, p.color, p.eyes, p.shape, soundJson(sound), code, codeKey(code), await hashToken(token), createdAt);
       } catch (e) {
         if (String(e).includes("UNIQUE") && String(e).includes("code")) continue;
         throw e;
@@ -73,25 +94,25 @@ export class UserStore {
     throw new Error("could not generate a unique friend code");
   }
 
-  byToken(token: string): User | undefined {
-    const r = this.db.query(`SELECT ${COLUMNS} FROM users WHERE token_hash = ?`).get(hashToken(token)) as UserRow | null;
+  async byToken(token: string): Promise<User | undefined> {
+    const r = this.db.query(`SELECT ${COLUMNS} FROM users WHERE token_hash = ?`).get(await hashToken(token)) as UserRow | null;
     return r ? toUser(r) : undefined;
   }
 
-  byId(id: string): User | undefined {
+  async byId(id: string): Promise<User | undefined> {
     const r = this.db.query(`SELECT ${COLUMNS} FROM users WHERE id = ?`).get(id) as UserRow | null;
     return r ? toUser(r) : undefined;
   }
 
-  byCode(input: string): User | undefined {
+  async byCode(input: string): Promise<User | undefined> {
     const key = codeKey(input);
     if (!key) return undefined;
     const r = this.db.query(`SELECT ${COLUMNS} FROM users WHERE code_key = ?`).get(key) as UserRow | null;
     return r ? toUser(r) : undefined;
   }
 
-  update(id: string, patch: Partial<Profile>): User {
-    const cur = this.byId(id);
+  async update(id: string, patch: Partial<Profile>): Promise<User> {
+    const cur = await this.byId(id);
     if (!cur) throw new Error(`unknown user ${id}`);
     const next = {
       name: patch.name ?? cur.name,
@@ -106,9 +127,9 @@ export class UserStore {
     return { ...cur, ...next };
   }
 
-  addFriendship(a: string, b: string): void {
+  async addFriendship(a: string, b: string): Promise<void> {
     if (a === b) throw new Error("cannot befriend yourself");
-    if (this.areFriends(a, b)) throw new AlreadyFriendsError();
+    if (await this.areFriends(a, b)) throw new AlreadyFriendsError();
     const at = this.now();
     const ins = this.db.query("INSERT INTO friendships (a, b, created_at) VALUES (?, ?, ?)");
     this.db.transaction(() => {
@@ -117,11 +138,11 @@ export class UserStore {
     })();
   }
 
-  areFriends(a: string, b: string): boolean {
+  async areFriends(a: string, b: string): Promise<boolean> {
     return !!this.db.query("SELECT 1 FROM friendships WHERE a = ? AND b = ?").get(a, b);
   }
 
-  friendsOf(id: string): FriendSummary[] {
+  async friendsOf(id: string): Promise<FriendSummary[]> {
     const rows = this.db
       .query(
         `SELECT u.id, u.name, u.color, u.eyes, u.shape, u.sound,

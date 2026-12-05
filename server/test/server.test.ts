@@ -9,10 +9,10 @@ afterEach(() => {
   relay = undefined;
 });
 
-function boot(extra: Partial<Parameters<typeof startRelay>[0]> = {}, wakeOpts: { via?: "none" | "control"; gate?: Promise<void> } = {}) {
+async function boot(extra: Partial<Parameters<typeof startRelay>[0]> = {}, wakeOpts: { via?: "none" | "control"; gate?: Promise<void> } = {}) {
   const wakes: string[] = [];
   const missed: { to: string; from: string; senderName: string; count: number }[] = [];
-  relay = startRelay({
+  relay = await startRelay({
     port: 0,
     secret: SECRET,
     waitForStartMs: 200,
@@ -29,9 +29,9 @@ function boot(extra: Partial<Parameters<typeof startRelay>[0]> = {}, wakeOpts: {
     },
     ...extra,
   });
-  const a = relay.users.create({ name: "A", color: "#ff6b4a", eyes: "dots", shape: "round" });
-  const b = relay.users.create({ name: "B", color: "#4aa8ff", eyes: "wide", shape: "bean" });
-  relay.users.addFriendship(a.user.id, b.user.id);
+  const a = await relay.users.create({ name: "A", color: "#ff6b4a", eyes: "dots", shape: "round" });
+  const b = await relay.users.create({ name: "B", color: "#4aa8ff", eyes: "wide", shape: "bean" });
+  await relay.users.addFriendship(a.user.id, b.user.id);
   const base = `ws://localhost:${relay.port}`;
   return { wakes, missed, base, http: `http://localhost:${relay.port}`, A: a.user.id, B: b.user.id, tA: a.token, tB: b.token };
 }
@@ -62,12 +62,12 @@ const frame = (seq: number) => encodeFrame({ seq, captureOffsetMs: seq * 20, pay
 
 describe("relay server", () => {
   test("health", async () => {
-    const { http } = boot();
+    const { http } = await boot();
     expect(await (await fetch(`${http}/health`)).text()).toBe("ok");
   });
 
   test("tx then rx: replay in order, end, wake sent on start", async () => {
-    const { base, wakes, A, B, tA, tB } = boot();
+    const { base, wakes, A, B, tA, tB } = await boot();
     const tx = await open(`${base}/tx?deviceId=${A}&token=${tA}&secret=${SECRET}`);
     tx.send(start("m1", A, B));
     for (const s of [0, 1, 2]) tx.send(frame(s));
@@ -82,7 +82,7 @@ describe("relay server", () => {
   });
 
   test("tx socket closed without end ends the message as truncated", async () => {
-    const { base, A, B, tA, tB } = boot();
+    const { base, A, B, tA, tB } = await boot();
     const tx = await open(`${base}/tx?deviceId=${A}&token=${tA}&secret=${SECRET}`);
     tx.send(start("m2", A, B));
     tx.send(frame(0));
@@ -96,7 +96,7 @@ describe("relay server", () => {
   });
 
   test("a sender that stops sending frames (half-open socket) is ended as truncated", async () => {
-    const { base, A, B, tA, tB } = boot({ txIdleMs: 150 });
+    const { base, A, B, tA, tB } = await boot({ txIdleMs: 150 });
     const tx = await open(`${base}/tx?deviceId=${A}&token=${tA}&secret=${SECRET}`);
     tx.send(start("m3", A, B));
     tx.send(frame(0));
@@ -110,7 +110,7 @@ describe("relay server", () => {
   });
 
   test("an undeliverable receiver does not hold later messages for 30 s", async () => {
-    const { base, wakes, A, B, tA, tB } = boot(); // fake router always returns via "none"
+    const { base, wakes, A, B, tA, tB } = await boot(); // fake router always returns via "none"
     for (const id of ["u1", "u2"]) {
       const tx = await open(`${base}/tx?deviceId=${A}&token=${tA}&secret=${SECRET}`);
       tx.send(start(id, A, B));
@@ -123,7 +123,7 @@ describe("relay server", () => {
   });
 
   test("an rx socket that closes while waiting for start leaves no subscriber behind", async () => {
-    const { base, A, B, tA, tB } = boot({ waitForStartMs: 500 });
+    const { base, A, B, tA, tB } = await boot({ waitForStartMs: 500 });
     const rx = await open(`${base}/rx/late?deviceId=${B}&token=${tB}&secret=${SECRET}`);
     rx.close();
     await Bun.sleep(30);
@@ -135,7 +135,7 @@ describe("relay server", () => {
   });
 
   test("rx for an unknown message gets unknown_msg after the wait", async () => {
-    const { base, A, B, tA, tB } = boot();
+    const { base, A, B, tA, tB } = await boot();
     const rx = await open(`${base}/rx/nope?deviceId=${B}&token=${tB}&secret=${SECRET}`);
     const c = collect(rx);
     await c.closed;
@@ -143,7 +143,7 @@ describe("relay server", () => {
   });
 
   test("wrong secret is rejected (HTTP 401 and failed WS handshake)", async () => {
-    const { base, http, A, tA } = boot();
+    const { base, http, A, tA } = await boot();
     const r = await fetch(`${http}/register`, {
       method: "POST",
       headers: { "x-ping-secret": "bad" },
@@ -154,7 +154,7 @@ describe("relay server", () => {
   });
 
   test("register, played and metrics endpoints accept valid bodies", async () => {
-    const { http, B, tB } = boot();
+    const { http, B, tB } = await boot();
     const h = { "x-ping-secret": SECRET, "content-type": "application/json", authorization: `Bearer ${tB}` };
     const reg = await fetch(`${http}/register`, {
       method: "POST",
@@ -179,7 +179,7 @@ describe("relay server", () => {
   });
 
   test("GET /metrics/recent returns completed breakdowns", async () => {
-    const { base, http, A, B, tA, tB } = boot();
+    const { base, http, A, B, tA, tB } = await boot();
     const tx = await open(`${base}/tx?deviceId=${A}&token=${tA}&secret=${SECRET}`);
     tx.send(start("m9", A, B));
     await Bun.sleep(30);
@@ -198,7 +198,7 @@ describe("relay server", () => {
   });
 
   test("every non-2xx HTTP error body is JSON {error}", async () => {
-    const { http, tA } = boot();
+    const { http, tA } = await boot();
     const bad = await fetch(`${http}/register`, { method: "POST", headers: { "x-ping-secret": "bad" }, body: "{}" });
     expect([bad.status, await bad.json()]).toEqual([401, { error: "unauthorized" }]);
     const h = { "x-ping-secret": SECRET, authorization: `Bearer ${tA}` };
@@ -211,8 +211,8 @@ describe("relay server", () => {
   });
 
   test("a user who is neither sender nor recipient cannot stream /rx (4403, no frames); recipient still can", async () => {
-    const { base, A, B, tA, tB } = boot();
-    const c = relay!.users.create({ name: "C", color: "#ff6b4a", eyes: "dots", shape: "round" });
+    const { base, A, B, tA, tB } = await boot();
+    const c = await relay!.users.create({ name: "C", color: "#ff6b4a", eyes: "dots", shape: "round" });
     const tx = await open(`${base}/tx?deviceId=${A}&token=${tA}&secret=${SECRET}`);
     tx.send(start("priv", A, B));
     tx.send(frame(0));
@@ -228,8 +228,8 @@ describe("relay server", () => {
     expect(rxB.frames).toEqual([0, 1]);
   });
   test("start to a non-friend is refused: error frame not_friends, close 4403, no wake", async () => {
-    const { base, wakes, A, tA } = boot();
-    const c = relay!.users.create({ name: "C", color: "#ff6b4a", eyes: "dots", shape: "round" });
+    const { base, wakes, A, tA } = await boot();
+    const c = await relay!.users.create({ name: "C", color: "#ff6b4a", eyes: "dots", shape: "round" });
     const events: any[] = [];
     relay!.hub.subscribe(c.user.id, (e) => events.push(e));
     for (const [id, to] of [["nf1", c.user.id], ["nf2", A]] as const) {
@@ -245,7 +245,7 @@ describe("relay server", () => {
   });
 
   test("start with from ≠ token user is refused", async () => {
-    const { base, wakes, A, B, tA } = boot();
+    const { base, wakes, A, B, tA } = await boot();
     const tx = await open(`${base}/tx?deviceId=${A}&token=${tA}&secret=${SECRET}`);
     const col = collect(tx);
     tx.send(start("spoof", B, A));
@@ -256,7 +256,7 @@ describe("relay server", () => {
   });
 
   test("accepted start emits a started event to sender and receiver", async () => {
-    const { base, A, B, tA } = boot();
+    const { base, A, B, tA } = await boot();
     const evA: any[] = [];
     const evB: any[] = [];
     relay!.hub.subscribe(A, (e) => evA.push(e));
@@ -296,7 +296,7 @@ describe("message history", () => {
   };
 
   test("a real message lands in history for both sides with audio", async () => {
-    const { base, http, A, B, tA, tB } = bootH();
+    const { base, http, A, B, tA, tB } = await bootH();
     const ea = await evs(base, tA);
     const eb = await evs(base, tB);
     const tx = await send(base, A, B, tA, "h1", 5);
@@ -321,13 +321,13 @@ describe("message history", () => {
   });
 
   test("a hold released before any frames is discarded: no row, discarded event, nothing in /messages", async () => {
-    const { base, http, A, B, tA, tB } = bootH();
+    const { base, http, A, B, tA, tB } = await bootH();
     const ea = await evs(base, tA);
     const eb = await evs(base, tB);
     const tx = await send(base, A, B, tA, "h2", 0);
     expect(ea.got.map((x) => x.phase)).toEqual(["started", "discarded"]);
     expect(eb.got.map((x) => x.phase)).toEqual(["started", "discarded"]);
-    expect(relay!.messages.get("h2")).toBeUndefined();
+    expect(await relay!.messages.get("h2")).toBeUndefined();
     const r = await fetch(`${http}/messages?with=${A}`, { headers: H(SECRET, tB) });
     expect(await r.json()).toEqual([]);
     ea.ws.close();
@@ -336,8 +336,8 @@ describe("message history", () => {
   });
 
   test("audio is 404 for a third user", async () => {
-    const { base, http, A, B, tA } = bootH();
-    const c = relay!.users.create({ name: "C", color: "#4aa8ff", eyes: "wide", shape: "bean" });
+    const { base, http, A, B, tA } = await bootH();
+    const c = await relay!.users.create({ name: "C", color: "#4aa8ff", eyes: "wide", shape: "bean" });
     const tx = await send(base, A, B, tA, "h3", 3);
     for (const id of ["h3", "nope"]) {
       const r = await fetch(`${http}/messages/${id}/audio`, { headers: H(SECRET, c.token) });
@@ -348,7 +348,7 @@ describe("message history", () => {
   });
 
   test("/played marks heard; GET /friends unheard drops to 0; receiver gets a heard event", async () => {
-    const { base, http, A, B, tA, tB } = bootH();
+    const { base, http, A, B, tA, tB } = await bootH();
     const eb = await evs(base, tB);
     const tx = await send(base, A, B, tA, "h4", 3);
     const unheard = async () => ((await (await fetch(`${http}/friends`, { headers: H(SECRET, tB) })).json()) as any[])[0].unheard;
@@ -366,19 +366,19 @@ describe("message history", () => {
   });
 
   test("POST /messages/:id/heard: receiver only; idempotent; GET /messages validates params", async () => {
-    const { base, http, A, B, tA, tB } = bootH();
+    const { base, http, A, B, tA, tB } = await bootH();
     const tx = await send(base, A, B, tA, "h5", 3);
     const heard = (t: string, id = "h5") => fetch(`${http}/messages/${id}/heard`, { method: "POST", headers: H(SECRET, t) });
     expect((await heard(tA)).status).toBe(404); // sender cannot mark
     expect((await heard(tB, "nope")).status).toBe(404);
     expect((await heard(tB)).status).toBe(204);
     expect((await heard(tB)).status).toBe(204);
-    expect(relay!.messages.get("h5")!.heard).toBe(true);
+    expect((await relay!.messages.get("h5"))!.heard).toBe(true);
     const g = (q: string) => fetch(`${http}/messages${q}`, { headers: H(SECRET, tA) });
     const r1 = await g("");
     expect(r1.status).toBe(400);
     expect(await r1.json()).toEqual({ error: "bad_request" });
-    const x = relay!.users.create({ name: "X", color: "#4aa8ff", eyes: "wide", shape: "bean" });
+    const x = await relay!.users.create({ name: "X", color: "#4aa8ff", eyes: "wide", shape: "bean" });
     const r2 = await g(`?with=${x.user.id}`);
     expect(r2.status).toBe(403);
     expect(await r2.json()).toEqual({ error: "not_friends" });
@@ -390,7 +390,7 @@ describe("message history", () => {
     const { mkdirSync, existsSync } = require("node:fs") as typeof import("node:fs");
     const root = mkdtempSync(`${tmpdir()}/ping-trav-`);
     mkdirSync(`${root}/audio`);
-    const { base, A, B, tA } = boot({ audioDir: `${root}/audio`, log: () => {} });
+    const { base, A, B, tA } = await boot({ audioDir: `${root}/audio`, log: () => {} });
     const tx = await open(`${base}/tx?deviceId=${A}&token=${tA}&secret=${SECRET}`);
     const c = collect(tx);
     tx.send(start("../evil", A, B));
@@ -403,7 +403,7 @@ describe("message history", () => {
   });
 
   test("malformed percent-encoding gives JSON 404 on /messages/:id/audio and /rx/:id", async () => {
-    const { http, tA } = boot({ log: () => {} });
+    const { http, tA } = await boot({ log: () => {} });
     const a = await fetch(`${http}/messages/%E0%A4%A/audio`, { headers: H(SECRET, tA) });
     expect(a.status).toBe(404);
     expect(await a.json()).toEqual({ error: "not_found" });
@@ -413,7 +413,7 @@ describe("message history", () => {
   });
 
   test("a kept message is transcribed and both sides get the transcript event", async () => {
-    const { base, A, B, tA, tB } = boot({
+    const { base, A, B, tA, tB } = await boot({
       audioDir: mkdtempSync(`${tmpdir()}/ping-tr-`),
       log: () => {},
       transcriber: { transcribe: async () => "hej" },
@@ -433,7 +433,7 @@ describe("message history", () => {
   });
 
   test("with no transcriber both sides get status none", async () => {
-    const { base, A, B, tA, tB } = boot({ audioDir: mkdtempSync(`${tmpdir()}/ping-tr-`), log: () => {} });
+    const { base, A, B, tA, tB } = await boot({ audioDir: mkdtempSync(`${tmpdir()}/ping-tr-`), log: () => {} });
     const ea = await evs(base, tA);
     const eb = await evs(base, tB);
     const tx = await send(base, A, B, tA, "t2", 5);
@@ -443,7 +443,7 @@ describe("message history", () => {
       expect(e.got.filter((x) => x.type === "transcript")).toEqual([{ type: "transcript", msgId: "t2", status: "none" }]);
       e.ws.close();
     }
-    expect(relay!.messages.get("t2")!.transcriptStatus).toBe("none");
+    expect((await relay!.messages.get("t2"))!.transcriptStatus).toBe("none");
     tx.close();
   });
 
@@ -458,7 +458,7 @@ describe("message history", () => {
     };
 
     test("undeliverable wake → missed push with count of unheard from that sender", async () => {
-      const { base, missed, A, B, tA } = boot();
+      const { base, missed, A, B, tA } = await boot();
       await sendMsg(base, A, B, tA, "k1", 3);
       await sendMsg(base, A, B, tA, "k2", 3);
       // wake failed at start (before frames existed); the push goes out once the message is kept
@@ -471,17 +471,17 @@ describe("message history", () => {
     test("wake failing after the message already ended pushes immediately, exactly once", async () => {
       let open_!: () => void;
       const gate = new Promise<void>((r) => (open_ = r));
-      const { base, missed, A, B, tA } = boot({}, { gate });
+      const { base, missed, A, B, tA } = await boot({}, { gate });
       await sendMsg(base, A, B, tA, "k3", 3);
       expect(missed).toEqual([]);
       open_();
       await Bun.sleep(50);
       expect(missed).toEqual([{ to: B, from: A, senderName: "A", count: 1 }]);
-      expect(relay!.messages.get("k3")?.heard).toBe(false);
+      expect((await relay!.messages.get("k3"))?.heard).toBe(false);
     });
 
     test("a played message never triggers a missed push", async () => {
-      const { base, http, missed, A, B, tA, tB } = boot({}, { via: "control" });
+      const { base, http, missed, A, B, tA, tB } = await boot({}, { via: "control" });
       const tx = await open(`${base}/tx?deviceId=${A}&token=${tA}&secret=${SECRET}`);
       tx.send(start("pl1", A, B));
       tx.send(frame(0));
@@ -501,7 +501,7 @@ describe("message history", () => {
     });
 
     const noAck = async (id: string, latePlayed: boolean) => {
-      const { base, http, missed, A, B, tA, tB } = boot(
+      const { base, http, missed, A, B, tA, tB } = await boot(
         { endAckFallbackMs: 40, missedGraceMs: 250 },
         { via: "control" },
       );
@@ -543,7 +543,7 @@ describe("message history", () => {
     const heldFlow = async (id: string, opts: { held?: "before_fallback" | "after_fallback"; playedAfter?: boolean }) => {
       // "before_fallback" must not race the end-ack fallback: make it far longer than the test.
       const endAckFallbackMs = opts.held === "before_fallback" ? 60_000 : 40;
-      const b = boot({ endAckFallbackMs, missedGraceMs: 250, log: () => {} }, { via: "control" });
+      const b = await boot({ endAckFallbackMs, missedGraceMs: 250, log: () => {} }, { via: "control" });
       const { base, http, A, B, tA, tB } = b;
       const evA = await evsM(base, tA);
       const evB = await evsM(base, tB);
@@ -581,7 +581,7 @@ describe("message history", () => {
       const r = await heldFlow("hd1", { held: "before_fallback" });
       expect(r.missed).toEqual([]);
       expect(r.unheard).toBe(1);
-      expect(relay!.messages.get("hd1")?.heard).toBe(false);
+      expect((await relay!.messages.get("hd1"))?.heard).toBe(false);
       expect(relay!.queue.current(r.B)).toBeUndefined();
     });
 
@@ -617,7 +617,7 @@ describe("message history", () => {
       });
 
     test("/held auth and validation: 401, 403, 400; unknown and the sender's own message are no-ops", async () => {
-      const { base, http, A, B, tA, tB } = boot({ endAckFallbackMs: 60_000, log: () => {} }, { via: "control" });
+      const { base, http, A, B, tA, tB } = await boot({ endAckFallbackMs: 60_000, log: () => {} }, { via: "control" });
       const evA = await evsM(base, tA);
       const evB = await evsM(base, tB);
       const tx = await open(`${base}/tx?deviceId=${A}&token=${tA}&secret=${SECRET}`);
@@ -634,7 +634,7 @@ describe("message history", () => {
       expect((await postAs(http, tA, "/held", { deviceId: A, msgId: "hd5" })).status).toBe(204);
       await Bun.sleep(50);
       expect(relay!.queue.current(B)).toBe("hd5");
-      expect(relay!.messages.get("hd5")?.heard).toBe(false);
+      expect((await relay!.messages.get("hd5"))?.heard).toBe(false);
       expect([...evA.got, ...evB.got].filter((e) => e.type === "held")).toEqual([]);
       tx.close();
       evA.ws.close();
@@ -642,7 +642,7 @@ describe("message history", () => {
     });
 
     test("/held wakes the next queued message; a repeated /held emits once", async () => {
-      const { base, http, wakes, A, B, tA, tB } = boot({ endAckFallbackMs: 60_000, log: () => {} }, { via: "control" });
+      const { base, http, wakes, A, B, tA, tB } = await boot({ endAckFallbackMs: 60_000, log: () => {} }, { via: "control" });
       const evB = await evsM(base, tB);
       const tx1 = await open(`${base}/tx?deviceId=${A}&token=${tA}&secret=${SECRET}`);
       tx1.send(start("hq1", A, B));
@@ -669,7 +669,7 @@ describe("message history", () => {
     });
 
     test("/held for a message still queued behind another: no event, its missed push still goes out", async () => {
-      const { base, http, missed, A, B, tA, tB } = boot({ endAckFallbackMs: 40, missedGraceMs: 150, log: () => {} }, { via: "control" });
+      const { base, http, missed, A, B, tA, tB } = await boot({ endAckFallbackMs: 40, missedGraceMs: 150, log: () => {} }, { via: "control" });
       const evB = await evsM(base, tB);
       const tx1 = await open(`${base}/tx?deviceId=${A}&token=${tA}&secret=${SECRET}`);
       tx1.send(start("qq1", A, B));
@@ -698,9 +698,9 @@ describe("message history", () => {
     });
 
     test("a discarded (zero-frame) message never triggers a missed push", async () => {
-      const { base, missed, A, B, tA } = boot();
+      const { base, missed, A, B, tA } = await boot();
       await sendMsg(base, A, B, tA, "z1", 0);
-      expect(relay!.messages.get("z1")).toBeUndefined();
+      expect(await relay!.messages.get("z1")).toBeUndefined();
       expect(missed).toEqual([]);
     });
   });
@@ -718,7 +718,7 @@ describe("decision log", () => {
 
   test("/metrics/decision appends a line", async () => {
     const file = `${mkdtempSync(`${tmpdir()}/ping-dec-`)}/decisions.jsonl`;
-    const { http, B, tB } = boot({ decisionsFile: file, log: () => {} });
+    const { http, B, tB } = await boot({ decisionsFile: file, log: () => {} });
     const decision = { level: "BUZZ", rule: "ringer", inputs: { ringer: "vibrate" } };
     expect((await post(http, tB, JSON.stringify({ deviceId: B, msgId: "d1", decision }))).status).toBe(204);
     expect((await post(http, tB, JSON.stringify({ deviceId: B, msgId: "d2", decision: { level: "LOUD" } }))).status).toBe(204);
@@ -731,7 +731,7 @@ describe("decision log", () => {
 
   test("/metrics/decision validates auth, owner, body shape and size", async () => {
     const file = `${mkdtempSync(`${tmpdir()}/ping-dec-`)}/decisions.jsonl`;
-    const { http, B, tA, tB } = boot({ decisionsFile: file, log: () => {} });
+    const { http, B, tA, tB } = await boot({ decisionsFile: file, log: () => {} });
     const ok = (deviceId: string) => JSON.stringify({ deviceId, msgId: "d", decision: { level: "LOUD" } });
     const noBearer = await fetch(`${http}/metrics/decision`, { method: "POST", headers: { "x-ping-secret": SECRET }, body: ok(B) });
     expect(noBearer.status).toBe(401);
@@ -748,7 +748,7 @@ describe("decision log", () => {
 
   test("/metrics/decision refuses a chunked body over 16 KiB (no Content-Length)", async () => {
     const file = `${mkdtempSync(`${tmpdir()}/ping-dec-`)}/decisions.jsonl`;
-    const { http, B, tB } = boot({ decisionsFile: file, log: () => {} });
+    const { http, B, tB } = await boot({ decisionsFile: file, log: () => {} });
     const enc = new TextEncoder();
     const chunk = enc.encode("x".repeat(1024));
     let sent = 0;

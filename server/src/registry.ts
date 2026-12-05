@@ -1,4 +1,7 @@
-// deviceId -> push token. Optionally persisted to a JSON file so tokens survive relay restarts.
+// deviceId -> push token, persisted to a JSON file so tokens survive relay restarts.
+//
+// `Registry` is the shared interface (Promise-returning); BunRegistry is the VPS relay's file-backed
+// implementation. The Workers relay stores registrations in D1 (workers-relay design §7).
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 
@@ -9,7 +12,13 @@ export interface Registration {
   updatedAt: number;
 }
 
-export class Registry {
+export interface Registry {
+  upsert(r: Omit<Registration, "updatedAt">): Promise<void>;
+  remove(deviceId: string): Promise<void>;
+  get(deviceId: string): Promise<Registration | undefined>;
+}
+
+export class BunRegistry implements Registry {
   private readonly regs = new Map<string, Registration>();
 
   constructor(private readonly file?: string) {
@@ -18,7 +27,7 @@ export class Registry {
     }
   }
 
-  upsert(r: Omit<Registration, "updatedAt">): void {
+  async upsert(r: Omit<Registration, "updatedAt">): Promise<void> {
     this.regs.set(r.deviceId, { ...r, updatedAt: Date.now() });
     this.persist();
   }
@@ -29,11 +38,11 @@ export class Registry {
     writeFileSync(this.file, JSON.stringify([...this.regs.values()], null, 2));
   }
 
-  remove(deviceId: string): void {
+  async remove(deviceId: string): Promise<void> {
     if (this.regs.delete(deviceId)) this.persist();
   }
 
-  get(deviceId: string): Registration | undefined {
+  async get(deviceId: string): Promise<Registration | undefined> {
     return this.regs.get(deviceId);
   }
 }

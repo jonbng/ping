@@ -8,8 +8,8 @@ afterEach(() => {
   relay = undefined;
 });
 
-function boot() {
-  relay = startRelay({
+async function boot() {
+  relay = await startRelay({
     port: 0,
     secret: SECRET,
     log: () => {},
@@ -40,7 +40,7 @@ function events(url: string) {
 }
 
 test("POST /users → token works for GET /me; missing/invalid token → 401 unauthorized", async () => {
-  const { http } = boot();
+  const { http } = await boot();
   const u = await mk(http);
   expect(u.user).toEqual({ id: u.id, ...shown });
   const me = await fetch(`${http}/me`, { headers: auth(u.token) });
@@ -54,14 +54,14 @@ test("POST /users → token works for GET /me; missing/invalid token → 401 una
 });
 
 test("POST /users rejects a bad profile with 400 bad_profile", async () => {
-  const { http } = boot();
+  const { http } = await boot();
   const r = await fetch(`${http}/users`, { method: "POST", headers: H, body: JSON.stringify({ ...profile, color: "red" }) });
   expect(r.status).toBe(400);
   expect(await r.json()).toEqual({ error: "bad_profile" });
 });
 
 test("add friend by loose code; both sides see each other; other side gets a friend event", async () => {
-  const { http, ws } = boot();
+  const { http, ws } = await boot();
   const a = await mk(http, { name: "A" });
   const b = await mk(http, { name: "B" });
   const ev = events(`${ws}/events?token=${b.token}&secret=${SECRET}`);
@@ -84,7 +84,7 @@ test("add friend by loose code; both sides see each other; other side gets a fri
 });
 
 test("own code → 400 own_code; twice → 409 already_friends; unknown → 404 unknown_code", async () => {
-  const { http } = boot();
+  const { http } = await boot();
   const a = await mk(http);
   const b = await mk(http);
   const add = (token: string, code: string) =>
@@ -101,7 +101,7 @@ test("own code → 400 own_code; twice → 409 already_friends; unknown → 404 
 });
 
 test("PATCH /me emits profile to friends", async () => {
-  const { http, ws } = boot();
+  const { http, ws } = await boot();
   const a = await mk(http);
   const b = await mk(http);
   await fetch(`${http}/friends`, { method: "POST", headers: auth(a.token), body: JSON.stringify({ code: b.code }) });
@@ -118,7 +118,7 @@ test("PATCH /me emits profile to friends", async () => {
 });
 
 test("every route except /health still needs the shared secret", async () => {
-  const { http, ws } = boot();
+  const { http, ws } = await boot();
   const u = await mk(http);
   expect((await fetch(`${http}/health`)).status).toBe(200);
   expect((await fetch(`${http}/users`, { method: "POST", body: JSON.stringify(profile) })).status).toBe(401);
@@ -136,7 +136,7 @@ test("every route except /health still needs the shared secret", async () => {
 });
 
 test("/events with a bad token is closed with 4401; /tx and /rx reject with 401; deviceId must match token", async () => {
-  const { http, ws } = boot();
+  const { http, ws } = await boot();
   const u = await mk(http);
   const ev = events(`${ws}/events?token=bad&secret=${SECRET}`);
   expect(await ev.closed).toBe(4401);
@@ -152,7 +152,7 @@ test("/events with a bad token is closed with 4401; /tx and /rx reject with 401;
 });
 
 test("/register and /played need the token and the matching device id", async () => {
-  const { http } = boot();
+  const { http } = await boot();
   const a = await mk(http);
   const b = await mk(http);
   const post = (path: string, token: string | undefined, body: unknown) =>
@@ -170,7 +170,7 @@ test("/register and /played need the token and the matching device id", async ()
 const bell = { v: 1, voice: "bell", motif: "triple", pitch: "high" };
 
 test("a sound given at POST /users reaches friends through /friends and the friend event", async () => {
-  const { http, ws } = boot();
+  const { http, ws } = await boot();
   const a = await mk(http, { sound: bell });
   expect(a.user.sound).toEqual(bell);
   const b = await mk(http);
@@ -186,7 +186,7 @@ test("a sound given at POST /users reaches friends through /friends and the frie
 });
 
 test("PATCH /me {sound} changes only the sound and emits profile with it", async () => {
-  const { http, ws } = boot();
+  const { http, ws } = await boot();
   const a = await mk(http);
   const b = await mk(http);
   await fetch(`${http}/friends`, { method: "POST", headers: auth(a.token), body: JSON.stringify({ code: b.code }) });
@@ -201,7 +201,7 @@ test("PATCH /me {sound} changes only the sound and emits profile with it", async
 });
 
 test("a bad sound is 400 bad_profile and changes nothing", async () => {
-  const { http } = boot();
+  const { http } = await boot();
   const a = await mk(http);
   for (const sound of [{ ...bell, voice: "kazoo" }, { ...bell, v: 2 }, "nope", null]) {
     const r = await fetch(`${http}/me`, { method: "PATCH", headers: auth(a.token), body: JSON.stringify({ name: "Zed", sound }) });

@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openDb } from "../src/db";
-import { MessageLog } from "../src/history";
+import { BunMessageLog } from "../src/history";
 import type { StoredMessage } from "../src/messageStore";
 import { encodeFrame } from "../src/protocol";
 import { startRelay, type Relay } from "../src/server";
@@ -77,7 +77,9 @@ test("queue retries once, then marks failed; later jobs still run", async () => 
   const q = new TranscriptionQueue({
     transcriber,
     load: async (id) => ({ bytes: new Uint8Array([id === "bad" ? 1 : 2]), mime: "audio/wav" }),
-    save: (id, status, text) => saved.push([id, status, text]),
+    save: (id, status, text) => {
+      saved.push([id, status, text]);
+    },
     log: (l) => logs.push(l),
   });
   q.enqueue("bad");
@@ -123,7 +125,9 @@ test("a hung OpenAI request times out, the job fails and the next job runs", asy
   const q = new TranscriptionQueue({
     transcriber: new OpenAiTranscriber("k", { fetchFn: hang, timeoutMs: 20 }),
     load: async (id) => (id === "next" ? { bytes: new Uint8Array([2]), mime: "audio/wav" } : { bytes: new Uint8Array([1]), mime: "audio/wav" }),
-    save: (id, status) => saved.push(`${id}:${status}`),
+    save: (id, status) => {
+      saved.push(`${id}:${status}`);
+    },
     log: silent,
   });
   q.enqueue("hung");
@@ -143,7 +147,9 @@ test("queue marks failed when load returns nothing", async () => {
   const q = new TranscriptionQueue({
     transcriber: { transcribe: async () => "x" },
     load: async () => undefined,
-    save: (id, status) => saved.push(`${id}:${status}`),
+    save: (id, status) => {
+      saved.push(`${id}:${status}`);
+    },
     log: silent,
   });
   q.enqueue("gone");
@@ -157,7 +163,9 @@ test("no transcriber → none", async () => {
     load: async () => {
       throw new Error("must not load");
     },
-    save: (id, status, text) => saved.push([id, status, text]),
+    save: (id, status, text) => {
+      saved.push([id, status, text]);
+    },
   });
   q.enqueue("m1");
   expect(saved).toEqual([["m1", "none", undefined]]);
@@ -169,19 +177,19 @@ test("relay started over a DB with pending rows re-queues them and emits transcr
   const dbPath = join(dir, "t.sqlite");
   const audioDir = join(dir, "audio");
   const db = openDb(dbPath);
-  const log = new MessageLog(db, audioDir);
+  const log = new BunMessageLog(db, audioDir);
   const m: StoredMessage = {
     msgId: "m1", from: "a", to: "b", senderName: "A", codec: "pcm16/16000", startedAt: 1000, endedAt: 2000,
     frames: Array.from({ length: 50 }, (_, seq) =>
       encodeFrame({ seq, captureOffsetMs: seq * 20, payload: new Uint8Array(640).fill(1) })),
   };
-  log.started({ msgId: "m1", from: "a", to: "b", codec: m.codec, startedAt: 1000 });
+  await log.started({ msgId: "m1", from: "a", to: "b", codec: m.codec, startedAt: 1000 });
   await log.ended(m);
-  expect(log.get("m1")!.transcriptStatus).toBe("pending");
+  expect((await log.get("m1"))!.transcriptStatus).toBe("pending");
   db.close();
 
   let sawBytes = 0;
-  relay = startRelay({
+  relay = await startRelay({
     port: 0,
     secret: "s",
     dbPath,
@@ -201,7 +209,7 @@ test("relay started over a DB with pending rows re-queues them and emits transcr
   relay.hub.subscribe("b", (e) => events.push(e));
   await relay.transcriptions.idle();
   expect(sawBytes).toBe(44 + 32000);
-  expect(relay.messages.get("m1")).toMatchObject({ transcriptStatus: "done", transcript: "hello" });
+  expect(await relay.messages.get("m1")).toMatchObject({ transcriptStatus: "done", transcript: "hello" });
   expect(events).toEqual([
     { type: "transcript", msgId: "m1", status: "done", text: "hello" },
     { type: "transcript", msgId: "m1", status: "done", text: "hello" },

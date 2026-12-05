@@ -2,7 +2,7 @@ import { beforeAll, describe, expect, test } from "bun:test";
 import { exportPKCS8, generateKeyPair } from "jose";
 import { FcmSender, parseServiceAccount } from "../src/push/fcm";
 import { PushRouter } from "../src/push/router";
-import { Registry } from "../src/registry";
+import { BunRegistry, type Registry } from "../src/registry";
 import type { StoredMessage } from "../src/messageStore";
 import type { ServerControl } from "../src/protocol";
 
@@ -112,8 +112,8 @@ const msg: StoredMessage = {
 
 describe("PushRouter", () => {
   test("uses an attached control channel (warm mode) instead of FCM", async () => {
-    const reg = new Registry();
-    reg.upsert({ deviceId: "B", platform: "android", token: "t" });
+    const reg = new BunRegistry();
+    await reg.upsert({ deviceId: "B", platform: "android", token: "t" });
     const sent: ServerControl[] = [];
     const r = new PushRouter({ registry: reg, relayUrl: "wss://relay" });
     r.attachControl("B", { send: (m) => sent.push(m) });
@@ -123,8 +123,8 @@ describe("PushRouter", () => {
   });
 
   test("falls back to FCM when no control channel; detach works", async () => {
-    const reg = new Registry();
-    reg.upsert({ deviceId: "B", platform: "android", token: "t" });
+    const reg = new BunRegistry();
+    await reg.upsert({ deviceId: "B", platform: "android", token: "t" });
     const f = fakeFetch();
     const fcm = new FcmSender({
       serviceAccount: { client_email: "x@y", private_key: privateKey, project_id: "p" },
@@ -139,8 +139,8 @@ describe("PushRouter", () => {
   });
 
   test("a token FCM reports as unregistered is removed from the registry", async () => {
-    const reg = new Registry();
-    reg.upsert({ deviceId: "B", platform: "android", token: "stale" });
+    const reg = new BunRegistry();
+    await reg.upsert({ deviceId: "B", platform: "android", token: "stale" });
     const fn = (async (url: string | URL) =>
       String(url).includes("oauth2")
         ? Response.json({ access_token: "tok", expires_in: 3600 })
@@ -148,12 +148,12 @@ describe("PushRouter", () => {
     const fcm = new FcmSender({ serviceAccount: { client_email: "x@y", private_key: privateKey, project_id: "p" }, fetch: fn });
     const r = new PushRouter({ registry: reg, fcm, relayUrl: "wss://relay" });
     expect((await r.wake("B", msg)).via).toBe("fcm");
-    expect(reg.get("B")).toBeUndefined();
+    expect(await reg.get("B")).toBeUndefined();
   });
 
   test("notifyMissed sends type=missed, NORMAL priority, 24h ttl, count as string", async () => {
-    const reg = new Registry();
-    reg.upsert({ deviceId: "B", platform: "android", token: "tokB" });
+    const reg = new BunRegistry();
+    await reg.upsert({ deviceId: "B", platform: "android", token: "tokB" });
     const f = fakeFetch();
     const fcm = new FcmSender({ serviceAccount: { client_email: "x@y", private_key: privateKey, project_id: "p" }, fetch: f.fn });
     const r = new PushRouter({ registry: reg, fcm, relayUrl: "wss://relay" });
@@ -169,18 +169,18 @@ describe("PushRouter", () => {
   test("notifyMissed without an android registration is a no-op; dead token is dropped", async () => {
     const f = fakeFetch();
     const fcm = new FcmSender({ serviceAccount: { client_email: "x@y", private_key: privateKey, project_id: "p" }, fetch: f.fn });
-    const r = new PushRouter({ registry: new Registry(), fcm, relayUrl: "wss://relay" });
+    const r = new PushRouter({ registry: new BunRegistry(), fcm, relayUrl: "wss://relay" });
     await r.notifyMissed("Z", { from: "A", senderName: "Alice", count: 1 });
     expect(f.calls.length).toBe(0);
-    const reg = new Registry();
-    reg.upsert({ deviceId: "B", platform: "android", token: "stale" });
+    const reg = new BunRegistry();
+    await reg.upsert({ deviceId: "B", platform: "android", token: "stale" });
     const fn = (async (url: string | URL) =>
       String(url).includes("oauth2")
         ? Response.json({ access_token: "tok", expires_in: 3600 })
         : new Response("UNREGISTERED", { status: 404 })) as unknown as typeof fetch;
     const fcm2 = new FcmSender({ serviceAccount: { client_email: "x@y", private_key: privateKey, project_id: "p" }, fetch: fn });
     await new PushRouter({ registry: reg, fcm: fcm2, relayUrl: "wss://relay" }).notifyMissed("B", { from: "A", senderName: "Alice", count: 1 });
-    expect(reg.get("B")).toBeUndefined();
+    expect(await reg.get("B")).toBeUndefined();
   });
 
   test("notifyMissed rejects on an FCM 500 (status in message) but not on 404", async () => {
@@ -195,16 +195,16 @@ describe("PushRouter", () => {
         fcm: new FcmSender({ serviceAccount: { client_email: "x@y", private_key: privateKey, project_id: "p" }, fetch: mk(status) }),
         relayUrl: "wss://relay",
       });
-    const reg = new Registry();
-    reg.upsert({ deviceId: "B", platform: "android", token: "t" });
+    const reg = new BunRegistry();
+    await reg.upsert({ deviceId: "B", platform: "android", token: "t" });
     await expect(router(500, reg).notifyMissed("B", { from: "A", senderName: "Alice", count: 1 })).rejects.toThrow(/500/);
-    expect(reg.get("B")).toBeDefined();
+    expect(await reg.get("B")).toBeDefined();
     await router(404, reg).notifyMissed("B", { from: "A", senderName: "Alice", count: 1 });
-    expect(reg.get("B")).toBeUndefined();
+    expect(await reg.get("B")).toBeUndefined();
   });
 
   test("unregistered device gets via none", async () => {
-    const r = new PushRouter({ registry: new Registry(), relayUrl: "wss://relay" });
+    const r = new PushRouter({ registry: new BunRegistry(), relayUrl: "wss://relay" });
     expect((await r.wake("Z", msg)).via).toBe("none");
   });
 });
@@ -212,10 +212,10 @@ describe("PushRouter", () => {
 describe("Registry", () => {
   test("persists to file and reloads", async () => {
     const file = `${import.meta.dir}/../.data/test-registry-${Date.now()}.json`;
-    const a = new Registry(file);
-    a.upsert({ deviceId: "B", platform: "android", token: "t1" });
-    const b = new Registry(file);
-    expect(b.get("B")?.token).toBe("t1");
+    const a = new BunRegistry(file);
+    await a.upsert({ deviceId: "B", platform: "android", token: "t1" });
+    const b = new BunRegistry(file);
+    expect((await b.get("B"))?.token).toBe("t1");
     await Bun.file(file).delete();
   });
 });

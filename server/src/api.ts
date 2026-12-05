@@ -26,7 +26,7 @@ export function createApi(deps: ApiDeps): (req: Request, url: URL, me: User | un
   const putPhoto = async (req: Request, url: URL, me: User, id: string, messages: MessageLog): Promise<Response> => {
     const to = url.searchParams.get("to");
     if (!to || to === me.id) return err(400, "bad_request");
-    if (!users.areFriends(me.id, to)) return err(403, "not_friends");
+    if (!(await users.areFriends(me.id, to))) return err(403, "not_friends");
     if (!MSG_ID_RE.test(id)) return err(400, "bad_request");
     if (Number(req.headers.get("content-length") ?? 0) > MAX_PHOTO_BYTES) return err(413, "too_large");
     const bytes = new Uint8Array(await req.arrayBuffer());
@@ -59,7 +59,7 @@ export function createApi(deps: ApiDeps): (req: Request, url: URL, me: User | un
     if (route === "POST /users") {
       const p = validateProfile(await json());
       if (!p.ok) return err(400, "bad_profile");
-      const { user, token } = users.create(p.value);
+      const { user, token } = await users.create(p.value);
       return Response.json({ id: user.id, code: user.code, token, user: users.toPublic(user) }, { status: 201 });
     }
 
@@ -79,14 +79,14 @@ export function createApi(deps: ApiDeps): (req: Request, url: URL, me: User | un
       if (route === "GET /messages") {
         const other = url.searchParams.get("with");
         if (!other) return err(400, "bad_request");
-        if (!users.areFriends(me.id, other)) return err(403, "not_friends");
+        if (!(await users.areFriends(me.id, other))) return err(403, "not_friends");
         const num = (k: string) => {
           const raw = url.searchParams.get(k);
           if (raw === null || raw === "") return undefined;
           const n = Number(raw);
           return Number.isFinite(n) ? n : undefined;
         };
-        return Response.json(messages.page(me.id, other, num("before"), num("limit")));
+        return Response.json(await messages.page(me.id, other, num("before"), num("limit")));
       }
       let id: string;
       try {
@@ -95,21 +95,21 @@ export function createApi(deps: ApiDeps): (req: Request, url: URL, me: User | un
         return err(404, "not_found");
       }
       if (msgRoute![2] === "photo" && req.method === "PUT") return putPhoto(req, url, me, id, messages);
-      const row = messages.get(id);
+      const row = await messages.get(id);
       if (msgRoute![2] === "photo") {
         if (!row || (row.from !== me.id && row.to !== me.id)) return err(404, "not_found");
-        const path = messages.photoPath(id);
+        const path = await messages.photoPath(id);
         if (!path || !(await Bun.file(path).exists())) return err(404, "not_found");
         return new Response(Bun.file(path), { headers: { "content-type": "image/jpeg", "cache-control": "private, max-age=31536000, immutable" } });
       }
       if (msgRoute![2] === "audio") {
         if (!row || (row.from !== me.id && row.to !== me.id)) return err(404, "not_found");
-        const path = messages.audioPath(id);
+        const path = await messages.audioPath(id);
         if (!path || !(await Bun.file(path).exists())) return err(404, "not_found");
         return new Response(Bun.file(path), { headers: { "content-type": "audio/wav" } });
       }
       if (!row || row.to !== me.id) return err(404, "not_found");
-      if (messages.markHeard(id, me.id)) hub.emit(me.id, { type: "heard", msgId: id, from: row.from });
+      if (await messages.markHeard(id, me.id)) hub.emit(me.id, { type: "heard", msgId: id, from: row.from });
       return new Response(null, { status: 204 });
     }
 
@@ -119,29 +119,29 @@ export function createApi(deps: ApiDeps): (req: Request, url: URL, me: User | un
       case "PATCH /me": {
         const p = validateProfilePatch(await json());
         if (!p.ok) return err(400, "bad_profile");
-        const updated = users.update(me.id, p.value);
-        for (const f of users.friendsOf(me.id)) hub.emit(f.id, { type: "profile", user: users.toPublic(updated) });
+        const updated = await users.update(me.id, p.value);
+        for (const f of await users.friendsOf(me.id)) hub.emit(f.id, { type: "profile", user: users.toPublic(updated) });
         return Response.json(withCode(updated));
       }
       case "GET /friends": {
-        const list = users.friendsOf(me.id);
+        const list = await users.friendsOf(me.id);
         const p = deps.presenceOf;
         return Response.json(p ? list.map((f) => ({ ...f, ...p(me.id, f.id) })) : list);
       }
       default: {
         // POST /friends
         const b = (await json()) as { code?: unknown } | undefined;
-        const other = typeof b?.code === "string" ? users.byCode(b.code) : undefined;
+        const other = typeof b?.code === "string" ? await users.byCode(b.code) : undefined;
         if (!other) return err(404, "unknown_code");
         if (other.id === me.id) return err(400, "own_code");
         try {
-          users.addFriendship(me.id, other.id);
+          await users.addFriendship(me.id, other.id);
         } catch (e) {
           if (e instanceof AlreadyFriendsError) return err(409, "already_friends");
           throw e;
         }
-        const mine = users.friendsOf(me.id).find((f) => f.id === other.id)!;
-        const theirs = users.friendsOf(other.id).find((f) => f.id === me.id)!;
+        const mine = (await users.friendsOf(me.id)).find((f) => f.id === other.id)!;
+        const theirs = (await users.friendsOf(other.id)).find((f) => f.id === me.id)!;
         hub.emit(other.id, { type: "friend", friend: theirs });
         return Response.json(mine, { status: 201 });
       }

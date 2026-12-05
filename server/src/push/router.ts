@@ -29,7 +29,7 @@ export class PushRouter {
       ctl.send({ type: "incoming", msgId: m.msgId, from: m.from, senderName: m.senderName, serverSentAt });
       return { via: "control", sentAt: Date.now() };
     }
-    const reg = this.opts.registry.get(receiverId);
+    const reg = await this.opts.registry.get(receiverId);
     if (!reg || reg.platform !== "android" || !this.opts.fcm) return { via: "none", sentAt: Date.now() };
     const r = await this.opts.fcm.send(reg.token, {
       msgId: m.msgId,
@@ -39,20 +39,20 @@ export class PushRouter {
       serverSentAt,
     });
     // FCM says the token is dead (app uninstalled / data cleared): forget it until the device re-registers.
-    if (r.status === 404 || r.error?.includes("UNREGISTERED")) this.opts.registry.remove(receiverId);
+    if (r.status === 404 || r.error?.includes("UNREGISTERED")) await this.opts.registry.remove(receiverId);
     return { via: "fcm", sentAt: Date.now(), status: r.status, error: r.error };
   }
 
   /** "You missed a message" push: FCM only (never the warm socket), normal priority, kept for a day. */
   async notifyMissed(receiverId: string, n: { from: string; senderName: string; count: number }): Promise<void> {
-    const reg = this.opts.registry.get(receiverId);
+    const reg = await this.opts.registry.get(receiverId);
     if (!reg || reg.platform !== "android" || !this.opts.fcm) return;
     const r = await this.opts.fcm.sendData(
       reg.token,
       { type: "missed", senderId: n.from, senderName: n.senderName, count: String(n.count) },
       { priority: "NORMAL", ttl: "86400s" },
     );
-    if (r.status === 404 || r.error?.includes("UNREGISTERED")) this.opts.registry.remove(receiverId);
+    if (r.status === 404 || r.error?.includes("UNREGISTERED")) await this.opts.registry.remove(receiverId);
     else if (!r.ok) throw new Error(`FCM ${r.status} ${(r.error ?? "").slice(0, 200)}`);
   }
 }

@@ -3,7 +3,7 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openDb } from "../src/db";
-import { LiveLog, LiveState, transcriptText } from "../src/live";
+import { BunLiveLog, LiveState, transcriptText } from "../src/live";
 
 function state() {
   const events: string[] = [];
@@ -98,37 +98,37 @@ describe("LiveLog", () => {
 
   test("utterances keep text only; the stretch is ready once nothing is pending", async () => {
     const dir = mkdtempSync(join(tmpdir(), "live-"));
-    const log = new LiveLog(openDb(":memory:"), dir);
+    const log = new BunLiveLog(openDb(":memory:"), dir);
     const id = log.open("A", "B", 100);
     await log.addUtterance({ id: "u1", stretchId: id, speaker: "A", startedAt: 200, endedAt: 300, pcm });
     await log.addUtterance({ id: "u2", stretchId: id, speaker: "B", startedAt: 150, endedAt: 400, pcm });
-    const path = log.utterancePath("u1")!;
+    const path = (await log.utterancePath("u1"))!;
     expect(await Bun.file(path).exists()).toBe(true);
-    log.close(id, 500);
-    expect(log.readyToFinish(id)).toBe(false);
-    expect(log.setUtterance("u1", "done", "hi")).toBe(id);
+    await log.close(id, 500);
+    expect(await log.readyToFinish(id)).toBe(false);
+    expect(await log.setUtterance("u1", "done", "hi")).toBe(id);
     expect(await Bun.file(path).exists()).toBe(false);
-    log.setUtterance("u2", "done", "hey");
-    expect(log.readyToFinish(id)).toBe(true);
-    log.finish(id, null);
-    const s = log.get(id)!;
+    await log.setUtterance("u2", "done", "hey");
+    expect(await log.readyToFinish(id)).toBe(true);
+    await log.finish(id, null);
+    const s = (await log.get(id))!;
     expect(s.status).toBe("done");
     expect(s.utterances.map((u) => u.id)).toEqual(["u2", "u1"]); // by start time
     expect(transcriptText(s, (x) => x.toLowerCase())).toBe("b: hey\na: hi");
-    expect(log.page("B", "A").map((x) => x.id)).toEqual([id]);
-    expect(log.page("A", "C")).toEqual([]);
+    expect((await log.page("B", "A")).map((x) => x.id)).toEqual([id]);
+    expect(await log.page("A", "C")).toEqual([]);
   });
 
   test("startup: open stretches close at their last utterance; pending ones without audio fail", async () => {
     const dir = mkdtempSync(join(tmpdir(), "live-"));
-    const log = new LiveLog(openDb(":memory:"), dir);
+    const log = new BunLiveLog(openDb(":memory:"), dir);
     const id = log.open("A", "B", 100);
     await log.addUtterance({ id: "u1", stretchId: id, speaker: "A", startedAt: 200, endedAt: 900, pcm });
-    await Bun.file(log.utterancePath("u1")!).delete();
-    expect(log.closeAbandoned()).toEqual([id]);
-    expect(log.get(id)!.endedAt).toBe(900);
+    await Bun.file((await log.utterancePath("u1"))!).delete();
+    expect(await log.closeAbandoned()).toEqual([id]);
+    expect((await log.get(id))!.endedAt).toBe(900);
     expect(await log.pendingUtterances()).toEqual([]);
-    expect(log.get(id)!.utterances[0]!.status).toBe("failed");
-    expect(log.readyToFinish(id)).toBe(true);
+    expect((await log.get(id))!.utterances[0]!.status).toBe("failed");
+    expect(await log.readyToFinish(id)).toBe(true);
   });
 });

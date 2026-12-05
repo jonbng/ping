@@ -1,19 +1,19 @@
 // Relay entry point. Env: PORT (8787), HOST (all interfaces), PING_SECRET (required), PUBLIC_RELAY_URL,
 // FCM_SERVICE_ACCOUNT (path; default ../secrets/fcm-service-account.json; FCM disabled if missing),
-// OPENAI_API_KEY (enables transcripts: streamed while people talk via gpt-live-transcribe, then a final pass
-// over the whole recording with gpt-transcribe, which also transcribes when a stream fails; "none" without it),
-// TRANSCRIBE_LANGUAGES (languages to expect, default "da,en"), TRANSCRIBE_DELAY (streaming latency vs accuracy:
-// minimal|low|medium|high|xhigh, default high),
+// ELEVENLABS_API_KEY (enables transcripts streaming while people talk via scribe_v3_live; "none" without
+// it), OPENAI_API_KEY (enables the final pass over the whole recording with gpt-transcribe, which also
+// transcribes when a stream fails; without it the streamed text is saved), TRANSCRIBE_LANGUAGES
+// (languages to expect, default "da,en"),
 // DEEPINFRA_API_KEY (enables summaries of long live stretches; none without it), DEEPINFRA_SUMMARY_MODEL
 // (default deepseek-ai/DeepSeek-V4.1-Flash-1017).
 import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { FcmSender, parseServiceAccount } from "./push/fcm";
 import { PushRouter } from "./push/router";
-import { Registry } from "./registry";
+import { BunRegistry } from "./registry";
 import { startRelay } from "./server";
 import { DeepInfraSummarizer } from "./summarize";
-import { OpenAiRealtimeTranscriber } from "./realtime";
+import { ElevenLabsRealtimeTranscriber } from "./realtime";
 import { OpenAiTranscriber } from "./transcribe";
 
 const port = Number(process.env.PORT ?? 8787);
@@ -40,17 +40,17 @@ if (existsSync(saPath)) {
 }
 
 const openAiKey = process.env.OPENAI_API_KEY;
+const elevenLabsKey = process.env.ELEVENLABS_API_KEY;
 const languages = (process.env.TRANSCRIBE_LANGUAGES ?? "da,en").split(",").map((l) => l.trim()).filter(Boolean);
-const DELAYS = ["minimal", "low", "medium", "high", "xhigh"] as const;
-const delay = DELAYS.find((d) => d === process.env.TRANSCRIBE_DELAY) ?? "high";
-if (!openAiKey) console.warn("[transcribe] DISABLED: no OPENAI_API_KEY");
+if (!openAiKey) console.warn("[transcribe] final pass DISABLED: no OPENAI_API_KEY (the streamed text is saved)");
+if (!elevenLabsKey) console.warn("[transcribe] live streaming DISABLED: no ELEVENLABS_API_KEY");
 
 const deepInfraKey = process.env.DEEPINFRA_API_KEY;
 if (!deepInfraKey) console.warn("[summary] DISABLED: no DEEPINFRA_API_KEY");
 
 mkdirSync(dataDir, { recursive: true });
-const registry = new Registry(`${dataDir}/registry.json`);
-const relay = startRelay({
+const registry = new BunRegistry(`${dataDir}/registry.json`);
+const relay = await startRelay({
   port,
   hostname: process.env.HOST,
   secret,
@@ -61,7 +61,7 @@ const relay = startRelay({
   dbPath: `${dataDir}/ping.sqlite`,
   audioDir: `${dataDir}/audio`,
   transcriber: openAiKey ? new OpenAiTranscriber(openAiKey, { languages }) : undefined,
-  streamingTranscriber: openAiKey ? new OpenAiRealtimeTranscriber(openAiKey, { languages, delay }) : undefined,
+  streamingTranscriber: elevenLabsKey ? new ElevenLabsRealtimeTranscriber(elevenLabsKey, { languages }) : undefined,
   summarizer: deepInfraKey
     ? new DeepInfraSummarizer(deepInfraKey, process.env.DEEPINFRA_SUMMARY_MODEL || undefined)
     : undefined,
