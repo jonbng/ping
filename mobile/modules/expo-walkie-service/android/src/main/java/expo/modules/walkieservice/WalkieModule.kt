@@ -332,7 +332,8 @@ class WalkieModule : Module() {
 
     // The app opened this friend: the held messages are seen.
     // Replays from the app (expo-audio) play at Talkie's capped volume, like a Loud wake (spec §6.4–§6.5).
-    // Synchronous so on/off calls from JS keep their order. On the loudspeaker the lease may raise the volume (per the loudness setting).
+    // Synchronous so on/off calls from JS keep their order. Never raises the system volume; in-ear it lowers the
+    // stream to the cap (expo-audio's track isn't ours to attenuate).
     Function("setReplayVolume") { on: Boolean ->
       synchronized(replayLock) {
         if (on) {
@@ -340,8 +341,7 @@ class WalkieModule : Module() {
             replayLease = try {
               val route = InputsReader(ctx, Prefs.of(ctx)).currentRoute()
               val inEar = route == Route.WIRED || route == Route.BT_HEADPHONES
-              val loud = Prefs.of(ctx).loudness
-              VolumeSession.acquire(ctx, if (inEar) VolumeLevels.HEADPHONES else loud.speaker, raise = !inEar && loud.raise)
+              if (inEar) VolumeSession.acquire(ctx, VolumeLevels.HEADPHONES) else VolumeSession.observe(ctx)
             } catch (e: Exception) {
               WalkieLog.i("volume", "replay acquire failed: ${e.message}")
               null

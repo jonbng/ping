@@ -217,13 +217,22 @@ object Knock {
   }
 
   private fun playSound(ctx: Context, friendId: String, onStarted: () -> Unit) {
-    val played = playIfVolumeOk({ Prefs.of(ctx).loudness.let { VolumeSession.acquire(ctx, it.knock, raise = it.raise) } }) {
-      playPcm(soundFor(ctx, friendId), onStarted)
+    // Never raises the system volume: on the speaker the loudener makes it loud; in-ear, a track gain caps it.
+    val prefs = Prefs.of(ctx)
+    val route = try { InputsReader(ctx, prefs).currentRoute() } catch (_: Exception) { null }
+    val inEar = route == Route.WIRED || route == Route.BT_HEADPHONES
+    var gain = VolumeLevels.KNOCK
+    val played = playIfVolumeOk({
+      if (inEar) VolumeSession.inEar(ctx, route).let { (lease, g) -> gain *= g; lease } else VolumeSession.observe(ctx)
+    }) {
+      val pcm = soundFor(ctx, friendId)
+      if (route == Route.SPEAKER) prefs.loudness.loudener().process(pcm)
+      playPcm(pcm, gain, onStarted)
     }
     if (!played) WalkieLog.i("knock", "volume not confirmed; knock skipped for $friendId")
   }
 
-  private fun playPcm(pcm: ShortArray, onStarted: () -> Unit) {
+  private fun playPcm(pcm: ShortArray, gain: Float, onStarted: () -> Unit) {
     var track: AudioTrack? = null
     try {
       track = AudioTrack.Builder()
@@ -244,6 +253,8 @@ object Knock {
         .setBufferSizeInBytes(pcm.size * 2)
         .build()
       track.write(pcm, 0, pcm.size)
+      // Fail closed: if the track won't take the lower gain, don't play it at full gain.
+      if (track.setVolume(gain) != AudioTrack.SUCCESS) throw IllegalStateException("knock gain refused")
       track.play()
       onStarted()
       val deadline = System.currentTimeMillis() + pcm.size * 1000L / SAMPLE_RATE + 500
