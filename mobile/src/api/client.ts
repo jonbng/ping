@@ -107,6 +107,7 @@ export type Api = {
   markHeard(msgId: string): Promise<void>;
   /** Live stretches with a friend, newest first. */
   live(friendId: string, before?: number): Promise<Stretch[]>;
+  translation(msgId: string, language: string, start?: boolean): Promise<{ status: string; audioUrl?: string }>;
   audioSource(msgId: string): { uri: string; headers: Record<string, string> };
   photoSource(msgId: string): { uri: string; headers: Record<string, string> };
   /** A local JPEG for my message `msgId` to `to`, or on its own if no such message exists (photos design §4). */
@@ -165,6 +166,7 @@ export function createApi(opts: {
       if (before !== undefined) q.set("before", String(before));
       return req("GET", `/live?${q.toString()}`);
     },
+    translation: (id, language, start = false) => req(start ? "POST" : "GET", `/messages/${encodeURIComponent(id)}/translation?language=${encodeURIComponent(language)}`, start ? { body: { enabled: true } } : {}),
     audioSource: (msgId) => ({
       uri: `${opts.baseUrl}/messages/${encodeURIComponent(msgId)}/audio`,
       headers: headers(true, false),

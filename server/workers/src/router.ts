@@ -5,6 +5,8 @@
 // Not yet routed (they land with their Durable Objects, per the plan): the delivery-queue acks
 // inside /played and /held (Task 6, UserDO) and the metrics sinks (Task 8, TelemetryDO). Their
 // store-side effects already work; the phone sees the same status codes as the VPS relay.
+import { createElevenLabs } from "../../src/elevenlabs";
+import { D1Translations } from "./stores/d1Translations";
 import { createApi, type AssetLoader } from "../../src/api";
 import type { ServerEvent } from "../../src/events";
 import { constantTimeEqual } from "../../src/hash";
@@ -115,7 +117,16 @@ export async function route(req: Request, env: Env): Promise<Response> {
   }
 
   const messages = new D1MessageLog(env.DB, env.AUDIO);
-  const apiRes = await createApi({ users, hub: rpcHub, messages, serveAsset: serveR2(env.AUDIO) })(req, url, me);
+  const apiRes = await createApi({
+    users, hub: rpcHub, messages, serveAsset: serveR2(env.AUDIO),
+    translations: env.ELEVENLABS_API_KEY ? new D1Translations(env.DB, createElevenLabs(env.ELEVENLABS_API_KEY)) : undefined,
+    loadAudio: async (id) => {
+      const key = await messages.audioPath(id);
+      if (!key) return undefined;
+      const audio = await env.AUDIO.get(key);
+      return audio ? new Blob([await audio.arrayBuffer()], { type: "audio/wav" }) : undefined;
+    },
+  })(req, url, me);
   if (apiRes) return apiRes;
 
   // TelemetryDO lands with Task 8; until then the marks are accepted and dropped, and the bench's

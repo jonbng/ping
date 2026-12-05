@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import { Share, StyleSheet, Text, View } from "react-native";
 import Animated, { useAnimatedStyle, useSharedValue, withDelay, withTiming } from "react-native-reanimated";
 import * as Walkie from "../../modules/expo-walkie-service/src";
+import { TranslationSettings } from "../translation/TranslationSettings";
 import { Button, Tap } from "./controls";
 import { EASE, FAINT, INK, LINE, MUTED, SOFT, type } from "./ui";
 
@@ -98,6 +99,7 @@ export function MeCard({ visible, code, top, onEdit, onEditSound, onAdd, overrid
         <Row label="loudness" value={loudness} onPress={nextLoudness} hint="changes how loud messages play on the speaker" />
         <Row label="home" value="set it here" onPress={onSetHome} hint="saves where you are now as home" last />
       </Rise>
+      <Rise visible={visible} i={3}><TranslationSettings /></Rise>
     </View>
   );
 }

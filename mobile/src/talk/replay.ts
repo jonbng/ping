@@ -5,6 +5,8 @@
 //   stopReplay()          stops whatever is replaying (focus change, background).
 //   useReplaying(msgId)   for the bubble: null, "loading" or "playing".
 // Errors show the pill "couldn't play that".
+import { useTranslation } from "../translation/preferences";
+import { prepareTranslation } from "../translation/prepare";
 import { createAudioPlayer } from "expo-audio";
 import * as Walkie from "../../modules/expo-walkie-service/src";
 import { create } from "zustand";
@@ -34,7 +36,17 @@ function capVolume(on: boolean) {
 }
 
 const replayer = createReplayer({
-  open: (m) => createAudioPlayer(api.audioSource(m.id), { updateInterval: UPDATE_MS }),
+  prepare: (m, cancelled) => prepareTranslation(m, {
+    load: () => useTranslation.getState().load(),
+    preferences: () => useTranslation.getState(),
+    meId: () => useStore.getState().me?.id,
+    request: (id, language, start) => api.translation(id, language, start),
+    cancelled,
+    waiting: () => showStatus("translating…"),
+    wait: () => new Promise((resolve) => setTimeout(resolve, 5000)),
+  }),
+  // Signed provider URLs must never receive Ping's relay secret or bearer token.
+  open: (m) => createAudioPlayer(m.translatedUri ? { uri: m.translatedUri } : api.audioSource(m.id), { updateInterval: UPDATE_MS }),
   meId: () => useStore.getState().me?.id,
   isHeard: (id) =>
     Object.values(useStore.getState().threads).some((rows) => rows.some((r) => r.id === id && r.heard)),
@@ -52,7 +64,7 @@ const replayer = createReplayer({
   },
   onError: (e) => {
     console.warn("replay failed", e);
-    showStatus("couldn't play that");
+    showStatus(useTranslation.getState().enabled ? "couldn't translate · switch off to hear original" : "couldn't play that");
   },
   setTimer: (fn, ms) => setTimeout(fn, ms),
   clearTimer: (h) => clearTimeout(h as ReturnType<typeof setTimeout>),

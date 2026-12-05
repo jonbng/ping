@@ -14,6 +14,7 @@ export const START_TIMEOUT_MS = 10_000;
 export const END_GRACE_MS = 3_000;
 
 export type PlayerStatus = {
+  duration?: number;
   currentTime: number;
   playing: boolean;
   didJustFinish: boolean;
@@ -49,6 +50,8 @@ export function levelAt(levels: Uint8Array, t: number): number {
 
 export type ReplayState = { msgId: string; playing: boolean } | null;
 
+export type ReplayMessage = MessageRow & { translatedUri?: string };
+
 export type Replayer = {
   replay(msg: MessageRow, onLevel: (v: number) => void): { stop(): void };
   stopAll(): void;
@@ -57,7 +60,8 @@ export type Replayer = {
 };
 
 export function createReplayer(o: {
-  open: (msg: MessageRow) => PlayerLike;
+  prepare?: (msg: MessageRow, cancelled: () => boolean) => Promise<ReplayMessage>;
+  open: (msg: ReplayMessage) => PlayerLike;
   meId: () => string | null | undefined;
   /** The store's latest word on it (the row may have been marked since it was rendered). */
   isHeard: (msgId: string) => boolean;
@@ -84,11 +88,11 @@ export function createReplayer(o: {
     );
   };
 
-  function replay(m: MessageRow, onLevel: (v: number) => void): { stop(): void } {
+  function replay(m: ReplayMessage, onLevel: (v: number) => void): { stop(): void } {
     run?.end(false);
     if (!canReplay(m)) return { stop() {} };
 
-    const levels = decodeLevels(m.levels);
+    let levels = decodeLevels(m.levels);
     let player: PlayerLike | null = null;
     let sub: { remove(): void } | null = null;
     let timer: unknown = null;
@@ -125,25 +129,38 @@ export function createReplayer(o: {
 
     run = self;
     o.onState({ msgId: m.id, playing: false });
-    try {
-      player = o.open(m);
-      sub = player.addListener("playbackStatusUpdate", (s) => {
+    const start = () => {
+      if (over) return;
+      try {
+        player = o.open(m);
+        sub = player.addListener("playbackStatusUpdate", (s) => {
+          if (over) return;
+          if (s.error) return fail(new Error(s.error));
+          if (s.didJustFinish) return self.end(true);
+          if (s.playing && !started) {
+            started = true;
+            if (timer !== null) o.clearTimer(timer);
+            timer = o.setTimer(() => self.end(false), (s.duration && s.duration > 0 ? s.duration * 1000 : m.durationMs ?? 0) + END_GRACE_MS);
+            o.onState({ msgId: m.id, playing: true });
+          }
+          if (s.playing) onLevel(levelAt(levels, s.currentTime));
+        });
+        timer = o.setTimer(() => fail(new Error("replay never started")), START_TIMEOUT_MS);
+        player.play();
+      } catch (e) {
+        fail(e);
+      }
+    };
+    if (o.prepare) {
+      timer = o.setTimer(() => fail(new Error("translation timed out")), 300_000);
+      o.prepare(m, () => over).then((prepared) => {
         if (over) return;
-        if (s.error) return fail(new Error(s.error));
-        if (s.didJustFinish) return self.end(true);
-        if (s.playing && !started) {
-          started = true;
-          if (timer !== null) o.clearTimer(timer);
-          timer = o.setTimer(() => self.end(false), (m.durationMs ?? 0) + END_GRACE_MS);
-          o.onState({ msgId: m.id, playing: true });
-        }
-        if (s.playing) onLevel(levelAt(levels, s.currentTime));
-      });
-      timer = o.setTimer(() => fail(new Error("replay never started")), START_TIMEOUT_MS);
-      player.play();
-    } catch (e) {
-      fail(e);
-    }
+        if (timer !== null) o.clearTimer(timer);
+        m = prepared;
+        levels = decodeLevels(m.levels);
+        start();
+      }, fail);
+    } else start();
     return { stop: () => self.end(false) };
   }
 

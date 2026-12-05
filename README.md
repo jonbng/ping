@@ -154,3 +154,18 @@ How to read a latency line: `total` is press → first audio written on the rece
 - Debug builds: `expo-build-properties` `android.networkInspector` is set to `false` in `app.json`. The Expo network inspector delayed every WebSocket upgrade by about 1 s.
 - `firstAudioOut` is when the first frame is written to `AudioTrack`, so real output is about 20–40 ms later.
 - Audio is uncompressed PCM16 at 16 kHz (about 32 KB/s). Opus is a stretch goal.
+
+### Translation controls (iOS and Android)
+
+Both apps use `mobile/src/space/MeCard.tsx`. Open your own profile → **translation**,
+choose your native language, and enable **translate messages** (off by default).
+Received messages are dubbed when replayed; live audio and your own recordings stay
+in the original language. Dubbing can take a few minutes. Turning it off prevents
+future submissions; it cannot cancel a project already submitted to ElevenLabs.
+
+The Bun relay reads `ELEVENLABS_API_KEY` from its server environment. The Cloudflare
+relay uses the same name as a Worker secret (`wrangler secret put ELEVENLABS_API_KEY`
+from `server/workers`). Enable Dubbing access on the key. Both backends deduplicate
+jobs per message/language. The authenticated status response returns a temporary
+signed audio URL; playback sends no Ping credentials to that URL. App bundles and
+the backend must both be updated to use this feature.

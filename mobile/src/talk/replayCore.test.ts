@@ -226,3 +226,30 @@ test("a message that isn't replayable yet (live) does nothing", () => {
   expect(s.players.length).toBe(0);
   expect(s.replay.current()).toBeNull();
 });
+
+test("cancelling while translation prepares prevents late audio and heard marking", async () => {
+  let finish!: (m: MessageRow) => void;
+  let opened = 0;
+  let marked = 0;
+  const r = createReplayer({
+    prepare: () => new Promise<MessageRow>((resolve) => { finish = resolve; }),
+    open: () => { opened++; return new FakePlayer("m"); },
+    meId: () => ME, isHeard: () => false, markHeard: async () => { marked++; },
+    onState: () => {}, onError: () => {}, setTimer: () => 1, clearTimer: () => {},
+  });
+  r.replay(msg("m"), () => {}).stop();
+  finish(msg("m"));
+  await Promise.resolve();
+  expect(opened).toBe(0);
+  expect(marked).toBe(0);
+});
+
+test("playback uses the dubbed audio duration rather than cutting it at the original end", () => {
+  const s = setup();
+  s.replay.replay(msg("longer-dub", { durationMs: 2000, levels: "" }), () => {});
+  s.players[0]!.emit({ playing: true, duration: 12 });
+  expect(s.timers.at(-1)!.ms).toBe(15_000);
+  expect(s.marked).toEqual([]);
+  s.players[0]!.emit({ didJustFinish: true });
+  expect(s.marked).toEqual(["longer-dub"]);
+});

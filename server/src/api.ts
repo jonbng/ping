@@ -94,14 +94,19 @@ export function createApi(deps: ApiDeps): (req: Request, url: URL, me: User | un
       const row = await messages.get(id);
       if (!row || row.to !== me.id) return err(404, "not_found"); // only the recipient's dubbing
       const language = url.searchParams.get("language");
-      if (!language) return err(400, "bad_request");
+      if (!language || !["en", "da", "de", "es", "fr", "sv", "no", "it", "pt", "nl"].includes(language)) return err(400, "bad_request");
       const jobs = deps.translations;
       if (!jobs) return err(404, "not_found"); // dubbing not configured on this shell
-      if (req.method === "GET") return Response.json(await jobs.status(id, language));
+      if (req.method === "GET") {
+        try { return Response.json(await jobs.status(id, language), { headers: { "cache-control": "private, no-store" } }); }
+        catch { return err(502, "translation_failed"); }
+      }
       const b = (await json()) as { enabled?: unknown } | undefined;
       if (b?.enabled !== true) return err(400, "bad_request"); // explicit opt-in only
+      if (row.endedAt === null || !row.durationMs) return err(409, "audio_unavailable");
       const audio = deps.loadAudio ? await deps.loadAudio(id) : undefined;
       if (!audio) return err(404, "not_found");
+      if (audio.size > 8 * 1024 * 1024) return err(413, "too_large");
       return Response.json(await jobs.start(id, language, audio));
     };
 

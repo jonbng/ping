@@ -54,3 +54,29 @@ test("translation routes require recipient authentication and explicit opt-in", 
   expect(creates).toBe(0);
   db.close();
 });
+
+test("updated portable API starts dubbing and returns ready audio to the recipient", async () => {
+  const db = openDb(":memory:");
+  const users = new BunUserStore(db);
+  const me = (await users.create({ name: "Ada", color: "#ff6b4a", eyes: "dots", shape: "round" })).user;
+  const messages = { get: async () => ({ to: me.id, from: "friend", endedAt: 2, durationMs: 1000 }) } as unknown as MessageLog;
+  let starts = 0;
+  const api = createApi({
+    users, messages, hub: new EventHub(), serveAsset: async () => null,
+    loadAudio: async () => new Blob(["audio"]),
+    translations: {
+      start: async (id, language, audio) => { expect([id, language, audio.size]).toEqual(["m", "da", 5]); starts++; return { status: "pending" }; },
+      status: async () => ({ status: "ready", audioUrl: "https://storage.googleapis.com/audio.flac" }),
+    },
+  });
+  const url = new URL("https://relay/messages/m/translation?language=da");
+  const post = await api(new Request(url, { method: "POST", body: JSON.stringify({ enabled: true }) }), url, me);
+  expect(await post!.json()).toEqual({ status: "pending" });
+  const get = await api(new Request(url), url, me);
+  expect(await get!.json()).toEqual({ status: "ready", audioUrl: "https://storage.googleapis.com/audio.flac" });
+  expect(get!.headers.get("cache-control")).toBe("private, no-store");
+  const invalid = new URL("https://relay/messages/m/translation?language=invalid");
+  expect((await api(new Request(invalid, { method: "POST", body: JSON.stringify({ enabled: true }) }), invalid, me))!.status).toBe(400);
+  expect(starts).toBe(1);
+  db.close();
+});
