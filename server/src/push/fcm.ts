@@ -74,7 +74,6 @@ export class FcmSender {
   }
 
   async send(token: string, p: WakePayload): Promise<{ ok: boolean; status: number; error?: string }> {
-    const access = await this.accessToken();
     // FCM reserves the data key "from" (400 INVALID_ARGUMENT), so the sender id travels as "senderId".
     const data: Record<string, string> = {
       msgId: p.msgId,
@@ -83,12 +82,21 @@ export class FcmSender {
       relayUrl: p.relayUrl,
       serverSentAt: String(p.serverSentAt),
     };
+    return this.sendData(token, data, { priority: "HIGH", ttl: "30s" });
+  }
+
+  async sendData(
+    token: string,
+    data: Record<string, string>,
+    android: { priority: "HIGH" | "NORMAL"; ttl: string },
+  ): Promise<{ ok: boolean; status: number; error?: string }> {
+    const access = await this.accessToken();
     const res = await this.fetch(
       `https://fcm.googleapis.com/v1/projects/${this.opts.serviceAccount.project_id}/messages:send`,
       {
         method: "POST",
         headers: { authorization: `Bearer ${access}`, "content-type": "application/json" },
-        body: JSON.stringify({ message: { token, data, android: { priority: "HIGH", ttl: "30s" } } }),
+        body: JSON.stringify({ message: { token, data, android } }),
       },
     );
     if (res.ok) return { ok: true, status: res.status };

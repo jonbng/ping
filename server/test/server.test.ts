@@ -9,8 +9,9 @@ afterEach(() => {
   relay = undefined;
 });
 
-function boot(extra: Partial<Parameters<typeof startRelay>[0]> = {}) {
+function boot(extra: Partial<Parameters<typeof startRelay>[0]> = {}, wakeOpts: { via?: "none" | "control"; gate?: Promise<void> } = {}) {
   const wakes: string[] = [];
+  const missed: { to: string; from: string; senderName: string; count: number }[] = [];
   relay = startRelay({
     port: 0,
     secret: SECRET,
@@ -18,7 +19,11 @@ function boot(extra: Partial<Parameters<typeof startRelay>[0]> = {}) {
     router: {
       wake: async (r, m) => {
         wakes.push(`${r}:${m.msgId}`);
-        return { via: "none", sentAt: Date.now() };
+        if (wakeOpts.gate) await wakeOpts.gate;
+        return { via: wakeOpts.via ?? "none", sentAt: Date.now() };
+      },
+      notifyMissed: async (to, n) => {
+        missed.push({ to, ...n });
       },
       attachControl: () => () => {},
     },
@@ -28,7 +33,7 @@ function boot(extra: Partial<Parameters<typeof startRelay>[0]> = {}) {
   const b = relay.users.create({ name: "B", color: "#4aa8ff", eyes: "wide", shape: "bean" });
   relay.users.addFriendship(a.user.id, b.user.id);
   const base = `ws://localhost:${relay.port}`;
-  return { wakes, base, http: `http://localhost:${relay.port}`, A: a.user.id, B: b.user.id, tA: a.token, tB: b.token };
+  return { wakes, missed, base, http: `http://localhost:${relay.port}`, A: a.user.id, B: b.user.id, tA: a.token, tB: b.token };
 }
 
 function open(url: string): Promise<WebSocket> {
@@ -440,5 +445,66 @@ describe("message history", () => {
     }
     expect(relay!.messages.get("t2")!.transcriptStatus).toBe("none");
     tx.close();
+  });
+
+  describe("missed pushes", () => {
+    const sendMsg = async (base: string, A: string, B: string, tA: string, id: string, frames: number) => {
+      const tx = await open(`${base}/tx?deviceId=${A}&token=${tA}&secret=${SECRET}`);
+      tx.send(start(id, A, B));
+      for (let i = 0; i < frames; i++) tx.send(frame(i));
+      tx.send(JSON.stringify({ type: "end" }));
+      await Bun.sleep(80);
+      tx.close();
+    };
+
+    test("undeliverable wake → missed push with count of unheard from that sender", async () => {
+      const { base, missed, A, B, tA } = boot();
+      await sendMsg(base, A, B, tA, "k1", 3);
+      await sendMsg(base, A, B, tA, "k2", 3);
+      // wake failed at start (before frames existed); the push goes out once the message is kept
+      expect(missed).toEqual([
+        { to: B, from: A, senderName: "A", count: 1 },
+        { to: B, from: A, senderName: "A", count: 2 },
+      ]);
+    });
+
+    test("wake failing after the message already ended pushes immediately, exactly once", async () => {
+      let open_!: () => void;
+      const gate = new Promise<void>((r) => (open_ = r));
+      const { base, missed, A, B, tA } = boot({}, { gate });
+      await sendMsg(base, A, B, tA, "k3", 3);
+      expect(missed).toEqual([]);
+      open_();
+      await Bun.sleep(50);
+      expect(missed).toEqual([{ to: B, from: A, senderName: "A", count: 1 }]);
+      expect(relay!.messages.get("k3")?.heard).toBe(false);
+    });
+
+    test("a played message never triggers a missed push", async () => {
+      const { base, http, missed, A, B, tA, tB } = boot({}, { via: "control" });
+      const tx = await open(`${base}/tx?deviceId=${A}&token=${tA}&secret=${SECRET}`);
+      tx.send(start("pl1", A, B));
+      tx.send(frame(0));
+      const rx = await open(`${base}/rx/pl1?deviceId=${B}&token=${tB}&secret=${SECRET}`);
+      collect(rx);
+      tx.send(JSON.stringify({ type: "end" }));
+      await Bun.sleep(80);
+      const r = await fetch(`${http}/played`, {
+        method: "POST",
+        headers: { "x-talkie-secret": SECRET, authorization: `Bearer ${tB}`, "content-type": "application/json" },
+        body: JSON.stringify({ deviceId: B, msgId: "pl1" }),
+      });
+      expect(r.status).toBe(204);
+      await Bun.sleep(50);
+      tx.close();
+      expect(missed).toEqual([]);
+    });
+
+    test("a discarded (zero-frame) message never triggers a missed push", async () => {
+      const { base, missed, A, B, tA } = boot();
+      await sendMsg(base, A, B, tA, "z1", 0);
+      expect(relay!.messages.get("z1")).toBeUndefined();
+      expect(missed).toEqual([]);
+    });
   });
 });
