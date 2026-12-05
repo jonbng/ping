@@ -84,14 +84,17 @@ test("/register validates and stores the push token in D1", async () => {
   expect(row!.token).toBe("fcm-token");
 });
 
-test("WS upgrades forward to the user's own DO (501 stubs for now); auth and deviceId are checked first", async () => {
+test("WS upgrades forward to the user's own DO; auth and deviceId are checked first", async () => {
   const { a, b } = await pair();
-  // Reaches the RelayUser stub → 501, proving the upgrade left the router for the right DO.
+  // /tx, /ctl and /events upgrade for real now (Task 6): a live socket comes back.
   for (const path of ["/tx", "/ctl", "/events"]) {
     const r = await SELF.fetch(`https://relay.test${path}?token=${a.token}&deviceId=${a.id}&secret=test-secret`, {
       headers: { Upgrade: "websocket" },
     });
-    expect(r.status).toBe(501);
+    expect(r.status).toBe(101);
+    const w = r.webSocket!;
+    w.accept();
+    w.close();
   }
   // No token, or a deviceId that isn't the token's user: stopped at the gate, JSON 401.
   for (const url of [

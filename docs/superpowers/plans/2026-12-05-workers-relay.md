@@ -103,7 +103,10 @@ Notes from the build: `api.ts` gained two injections so both shells run it uncha
 
 **Files:** Create `server/workers/src/do/user.ts` — hibernating `/ctl` (tags + attachments, `hello` caps on **every** (re)connect, per the [live-ctl handoff](2026-12-05-live-ctl-handoff.md) #4) and `/events`; `Presence` with the alarm backstop; `DeliveryQueue` + missed/held bookkeeping (alarm-backed `endAckFallback`/`connectTimeout`/`missedGrace`); wake via ctl or FCM (`fcm.ts` unchanged, token cached in DO storage); the `/tx` socket (one per call, rolled starts, idle alarm + frame stash); the per-device **stream-number counter persisted across eviction** (handoff #2); `emit`/`enqueue`/`onPlayed`/`onHeld`/`setTransmitting` RPC entry points. **Ordering invariant (handoff #1):** `incoming` → frames → `streamEnd` all leave through this one object on the receiver's ctl socket, in order — a single ordered-write entry point, not racing fire-and-forget RPCs.
 
-- [ ] Port the relevant `server.test.ts` queue/missed/held flows → implement → PASS → Commit `feat(workers): UserDO — presence, queue, wake, tx socket`
+Notes from the build: the DO's model is rebuilt from storage + hibernating sockets on every wake (`ensure()`): the queue restores from its snapshot with timers re-armed on remaining time, presence rebuilds from socket attachments (a stale lastSeen demotes), and the tx press survives (msgId→receiver persisted, the transmitting hold persisted). One platform lesson cost a debugging round: **fire-and-forget RPCs get cancelled when the handler returns** — every one now rides `ctx.waitUntil`, router and DOs alike. Presence sinks are stable per device (Presence matches sinks by identity). The tx idle alarm truncating a live sender mid-test was the alarm *working* — the test now keeps the sender talking.
+
+- [x] Port the relevant `server.test.ts` queue/missed/held flows → implement → PASS → `feat(workers): UserDO — presence, queue, wake, tx socket`
+- [ ] Commit `feat(workers): UserDO — presence, queue, wake, tx socket`
 
 ### Task 7: PairDO
 

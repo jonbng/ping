@@ -9,12 +9,12 @@ compatibility_date = "2026-11-20"
 PUBLIC_RELAY_URL = "wss://ping-relay.jonathanb.dk"
 TRANSCRIBE_LANGUAGES = "da,en"
 
-# Local dev and tests run against miniflare's local sqlite; the id is replaced by
-# `wrangler d1 create ping-relay` at the Task 9 preview deploy.
+# Local dev and tests run against miniflare's local sqlite; the remote id is the one
+# `wrangler d1 create ping-relay` provisioned (WEUR region, 2026-12-05).
 [[d1_databases]]
 binding = "DB"
 database_name = "ping-relay"
-database_id = "00000000-0000-0000-0000-000000000000"
+database_id = "8449d0e1-a62d-4f09-a615-5f9e21d9532c"
 migrations_dir = "migrations"
 
 # One bucket; audio/ and telemetry/ are key layouts (design §7). Two bindings keep the stores' code

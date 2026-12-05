@@ -1,0 +1,282 @@
+// Task 6 gate: RelayUser in real workerd — the queue/missed/held flows from server.test.ts, on
+// the DO topology, plus the platform cases: hello caps on every reconnect (handoff #4), presence
+// across eviction, the warm-ctl wake, an actual mid-queue eviction (plan Review Focus 3), and the
+// tx socket's rolled starts, frame stash and idle alarm.
+import { applyD1Migrations, env, evictDurableObject, reset, runDurableObjectAlarm, runInDurableObject, SELF } from "cloudflare:test";
+import { beforeEach, expect, test } from "vitest";
+import { encodeFrame } from "../../src/protocol";
+import { D1MessageLog } from "../src/stores/d1Messages";
+import { D1Registry } from "../src/stores/d1Registry";
+import type { RelayPair } from "../src/do/pair";
+
+const H = { "x-ping-secret": "test-secret", "content-type": "application/json" };
+const auth = (token: string) => ({ ...H, authorization: `Bearer ${token}` });
+const profile = { name: "Ada", color: "#ff6b4a", eyes: "dots", shape: "round" };
+const frame = (seq: number) => encodeFrame({ seq, captureOffsetMs: seq * 20, payload: new Uint8Array(640).fill(1) });
+
+const userStub = (id: string) => env.USER_DO.get(env.USER_DO.idFromName(id));
+const pairKey = (x: string, y: string) => (x < y ? `${x}|${y}` : `${y}|${x}`);
+const pairStub = (x: string, y: string) => env.PAIR_DO.get(env.PAIR_DO.idFromName(pairKey(x, y)));
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+/** Polls until fn() is truthy (timers run in workerd; the DO's are shrunk to test speed). */
+async function until(fn: () => boolean | Promise<boolean>, ms = 1500): Promise<void> {
+  for (const end = Date.now() + ms; Date.now() < end;) {
+    if (await fn()) return;
+    await sleep(10);
+  }
+}
+
+/** An open client WebSocket to the relay, with its texts collected. */
+async function ws(url: string): Promise<{ w: WebSocket; texts: unknown[] }> {
+  const res = await SELF.fetch(`https://relay.test${url}&secret=test-secret`, { headers: { Upgrade: "websocket" } });
+  expect(res.status).toBe(101);
+  const w = res.webSocket!;
+  w.accept();
+  const texts: unknown[] = [];
+  w.addEventListener("message", (e) => {
+    if (typeof e.data === "string") texts.push(JSON.parse(e.data));
+  });
+  return { w, texts };
+}
+
+const ctl = (id: string, token: string) => ws(`/ctl?deviceId=${id}&token=${token}`);
+const events = (id: string, token: string) => ws(`/events?deviceId=${id}&token=${token}`);
+const tx = (id: string, token: string) => ws(`/tx?deviceId=${id}&token=${token}`);
+
+interface Person {
+  id: string;
+  code: string;
+  token: string;
+}
+
+/** Two friends, as the phone would make them, plus their sockets' URL helper. */
+async function pair(): Promise<{ a: Person; b: Person }> {
+  const mk = async (name: string) => {
+    const r = await SELF.fetch("https://relay.test/users", { method: "POST", headers: H, body: JSON.stringify({ ...profile, name }) });
+    expect(r.status).toBe(201);
+    return (await r.json()) as Person;
+  };
+  const a = await mk("A");
+  const b = await mk("B");
+  const add = await SELF.fetch("https://relay.test/friends", { method: "POST", headers: auth(a.token), body: JSON.stringify({ code: b.code }) });
+  expect(add.status).toBe(201);
+  return { a, b };
+}
+
+/** A finished message row (ended, not heard) — what a wake and a missed push look at. */
+async function seedMessage(msgId: string, from: string, to: string) {
+  const log = new D1MessageLog(env.DB, env.AUDIO);
+  await log.started({ msgId, from, to, codec: "pcm16/16000", startedAt: 1000 });
+  await log.ended({
+    msgId, from, to, senderName: from, codec: "pcm16/16000", startedAt: 1000, endedAt: 2000,
+    frames: [frame(0), frame(1)],
+  });
+}
+
+beforeEach(async () => {
+  await reset();
+  await applyD1Migrations(env.DB, env.MIGRATIONS);
+});
+
+test("hello caps arrive on EVERY ctl (re)connect, and presence rides here/gone", async () => {
+  const { a, b } = await pair();
+  const evB = await events(b.id, b.token); // open first: the presence events start from here
+  const first = await ctl(a.id, a.token);
+  await until(() => first.texts.some((m) => (m as { type?: string }).type === "hello"));
+  expect(first.texts.find((m) => (m as { type?: string }).type === "hello")).toEqual({ type: "hello", caps: { txRoll: true } });
+  first.w.close();
+  // Handoff #4: the phone keeps caps process-wide; absence on a reconnect means "old relay".
+  const again = await ctl(a.id, a.token);
+  await until(() => again.texts.some((m) => (m as { type?: string }).type === "hello"));
+  again.w.send(JSON.stringify({ type: "here", on: true }));
+  await until(async () => await userStub(a.id).isHere());
+  // The friend sees the presence change on /events.
+  await until(() => evB.texts.some((m) => (m as { type?: string }).type === "presence"));
+  again.w.send(JSON.stringify({ type: "here", on: false }));
+  await until(() => evB.texts.filter((m) => (m as { type?: string }).type === "presence").length === 2, 2000);
+  await until(async () => !(await userStub(a.id).isHere()));
+  expect(evB.texts.filter((m) => (m as { type?: string }).type === "presence").map((m) => (m as { here: boolean }).here)).toEqual([true, false]);
+});
+
+test("presence survives a socket, not an eviction: a stale lastSeen demotes on rebuild", async () => {
+  const { a } = await pair();
+  const c = await ctl(a.id, a.token);
+  c.w.send(JSON.stringify({ type: "here", on: true }));
+  await until(async () => await userStub(a.id).isHere());
+  await sleep(100); // past PRESENCE_TIMEOUT_MS (80)
+  await evictDurableObject(userStub(a.id)); // the isolate dies; the socket hibernates
+  expect(await userStub(a.id).isHere()).toBe(false); // rebuilt from the stale attachment
+  // And the hibernated socket still works: pings are answered.
+  c.w.send(JSON.stringify({ type: "ping", t: 5 }));
+  await until(() => c.texts.some((m) => (m as { type?: string }).type === "pong"));
+});
+
+test("an attached ctl socket carries the wake (warm mode), here or not; FCM-less wakes undeliverable", async () => {
+  const { a, b } = await pair();
+  await seedMessage("w1", a.id, b.id);
+  await seedMessage("w2", a.id, b.id);
+  // No ctl socket, no registration, no FCM key: via none → undeliverable → the queue moves on.
+  await userStub(b.id).enqueue(b.id, "w1");
+  await sleep(50);
+  const c = await ctl(b.id, b.token); // the queue must not have stalled on w1
+  await userStub(b.id).enqueue(b.id, "w2");
+  await until(() => c.texts.some((m) => (m as { msgId?: string }).msgId === "w2"));
+  // Warm mode: the ctl socket carries the wake even though b never said here.
+  expect(c.texts.find((m) => (m as { msgId?: string }).msgId === "w2")).toMatchObject({ type: "incoming", from: a.id });
+  // A registration without an FCM key is still undeliverable, never a stall.
+  await new D1Registry(env.DB).upsert({ deviceId: b.id, platform: "android", token: "fcm" });
+  await seedMessage("w3", a.id, b.id);
+  await seedMessage("w4", a.id, b.id);
+  await userStub(b.id).enqueue(b.id, "w3");
+  await userStub(b.id).enqueue(b.id, "w4");
+  const c2 = await ctl(b.id, b.token);
+  await until(() => c2.texts.some((m) => (m as { msgId?: string }).msgId === "w4"));
+});
+
+test("/played over REST: markHeard in D1, a heard event on /events, the queue frees", async () => {
+  const { a, b } = await pair();
+  await seedMessage("p1", a.id, b.id);
+  const c = await ctl(b.id, b.token);
+  const ev = await events(b.id, b.token);
+  await userStub(b.id).enqueue(b.id, "p1");
+  await until(() => c.texts.some((m) => (m as { msgId?: string }).msgId === "p1"));
+  const r = await SELF.fetch("https://relay.test/played", {
+    method: "POST",
+    headers: auth(b.token),
+    body: JSON.stringify({ deviceId: b.id, msgId: "p1" }),
+  });
+  expect(r.status).toBe(204);
+  await until(() => ev.texts.some((m) => (m as { type?: string }).type === "heard"));
+  expect(ev.texts.find((m) => (m as { type?: string }).type === "heard")).toEqual({ type: "heard", msgId: "p1", from: a.id });
+  expect((await new D1MessageLog(env.DB, env.AUDIO).get("p1"))!.heard).toBe(true);
+  await userStub(b.id).enqueue(b.id, "p2");
+  await until(() => c.texts.some((m) => (m as { msgId?: string }).msgId === "p2"));
+});
+
+test("no_ack → missed after the grace: markMissed lands in D1; a late /held cancels it and emits held once", async () => {
+  const { a, b } = await pair();
+  await seedMessage("n1", a.id, b.id);
+  const c = await ctl(b.id, b.token);
+  const evA = await events(a.id, a.token);
+  await userStub(b.id).enqueue(b.id, "n1");
+  await until(() => c.texts.some((m) => (m as { msgId?: string }).msgId === "n1"));
+  await userStub(b.id).onRxConnected(b.id, "n1"); // connected: the end-ack fallback path
+  await userStub(b.id).onMessageEnded("n1"); // 60 ms fallback → grace 150 ms → missed
+  await sleep(400);
+  const log = new D1MessageLog(env.DB, env.AUDIO);
+  expect((await log.get("n1"))!.heard).toBe(false);
+  expect(await env.DB.prepare("select missed_at from messages where id = 'n1'").first<{ missed_at: number }>())
+    .toMatchObject({ missed_at: expect.any(Number) });
+
+  // Now the /held variant: the pending missed push is cancelled, the held event emits exactly once.
+  await seedMessage("h1", a.id, b.id);
+  await userStub(b.id).enqueue(b.id, "h1");
+  await until(() => c.texts.some((m) => (m as { msgId?: string }).msgId === "h1"));
+  await userStub(b.id).onRxConnected(b.id, "h1");
+  await userStub(b.id).onMessageEnded("h1");
+  const held = await SELF.fetch("https://relay.test/held", {
+    method: "POST",
+    headers: auth(b.token),
+    body: JSON.stringify({ deviceId: b.id, msgId: "h1" }),
+  });
+  expect(held.status).toBe(204);
+  await until(() => evA.texts.filter((m) => (m as { type?: string }).type === "held").length === 1);
+  await sleep(400); // past fallback + grace
+  expect(evA.texts.filter((m) => (m as { type?: string }).type === "held")).toHaveLength(1);
+  const h1row = await env.DB.prepare("select missed_at from messages where id = 'h1'").first<{ missed_at: number | null }>();
+  expect(h1row!.missed_at).toBeNull();
+  // And a repeated /held never re-emits.
+  await SELF.fetch("https://relay.test/held", { method: "POST", headers: auth(b.token), body: JSON.stringify({ deviceId: b.id, msgId: "h1" }) });
+  await sleep(50);
+  expect(evA.texts.filter((m) => (m as { type?: string }).type === "held")).toHaveLength(1);
+});
+
+test("an eviction mid-queue loses nothing: the alarm wakes the DO, the restored timer fires on time", async () => {
+  const { a, b } = await pair();
+  await seedMessage("e1", a.id, b.id);
+  await seedMessage("e2", a.id, b.id);
+  const stub = userStub(b.id);
+  await stub.enqueue(b.id, "e1"); // current, connect timeout 200 ms, no rx connection
+  await stub.enqueue(b.id, "e2");
+  await evictDurableObject(stub); // the isolate dies with its in-memory timers
+  const c = await ctl(b.id, b.token); // a wake-up RPC: the queue restores from its snapshot
+  // e1's restored connect timeout fires with its remaining time → e2 is delivered.
+  await until(() => c.texts.some((m) => (m as { msgId?: string }).msgId === "e2"), 1000);
+  expect(c.texts.some((m) => (m as { msgId?: string }).msgId === "e1")).toBe(false); // e1 was never woken again
+});
+
+test("the alarm alone recovers a queue after eviction (no socket pokes it first)", async () => {
+  const { a, b } = await pair();
+  await seedMessage("r1", a.id, b.id);
+  await seedMessage("r2", a.id, b.id);
+  const stub = userStub(b.id);
+  await stub.enqueue(b.id, "r1");
+  await stub.enqueue(b.id, "r2");
+  await evictDurableObject(stub);
+  await runDurableObjectAlarm(stub); // the persisted alarm fires: the DO rebuilds and re-arms
+  const c = await ctl(b.id, b.token);
+  await until(() => c.texts.some((m) => (m as { msgId?: string }).msgId === "r2"), 1000);
+});
+
+test("stream numbers are monotonic per device and survive eviction (handoff #2)", async () => {
+  const { a } = await pair();
+  const stub = userStub(a.id);
+  expect(await stub.nextStream()).toBe(1);
+  expect(await stub.nextStream()).toBe(2);
+  await evictDurableObject(stub);
+  expect(await stub.nextStream()).toBe(3); // never reuse: the phone may still hold 1 and 2
+});
+
+test("the tx socket: refusals, a rolled start with the frame stash, the transmitting hold, idle truncation", async () => {
+  const { a, b } = await pair();
+  // from must equal deviceId.
+  const bad = await tx(a.id, a.token);
+  bad.w.send(JSON.stringify({ type: "start", msgId: "x1", from: b.id, to: a.id, codec: "pcm16/16000", clientPressAt: 0 }));
+  await until(() => bad.texts.some((m) => (m as { message?: string }).message === "from must equal deviceId"));
+
+  // Non-friends are refused — and the refusal closes the socket, as the VPS relay does.
+  const { id: stranger } = await (await SELF.fetch("https://relay.test/users", { method: "POST", headers: H, body: JSON.stringify(profile) })).json() as Person;
+  const refused = await tx(a.id, a.token);
+  refused.w.send(JSON.stringify({ type: "start", msgId: "x2", from: a.id, to: stranger, codec: "pcm16/16000", clientPressAt: 0 }));
+  await until(() => refused.texts.some((m) => (m as { message?: string }).message === "not_friends"));
+
+  // A friend's start is accepted; frames sent while the start RPC is in flight are stashed and
+  // forwarded in order once it lands (Review Focus 1; the stub delays start by 10 ms).
+  const c = await ctl(a.id, a.token); // a's own ctl: warm-wake target while transmitting
+  const t = await tx(a.id, a.token); // a fresh socket, as the phone would after a refusal
+  t.w.send(JSON.stringify({ type: "start", msgId: "m1", from: a.id, to: b.id, codec: "pcm16/16000", clientPressAt: 0 }));
+  t.w.send(frame(0)); // arrives before the start RPC resolves
+  t.w.send(frame(1));
+  await until(async () => (await runInDurableObject(pairStub(a.id, b.id), (i: RelayPair) => i.calls.length)) >= 3);
+  const calls = await runInDurableObject(pairStub(a.id, b.id), (i: RelayPair) => i.calls);
+  expect(calls[0]).toMatchObject({ kind: "start", m: { msgId: "m1" } });
+  expect(calls.slice(1, 3)).toEqual([
+    { kind: "append", msgId: "m1", bytes: frame(0).byteLength },
+    { kind: "append", msgId: "m1", bytes: frame(1).byteLength },
+  ]);
+
+  // While a transmits, nothing is delivered to a (the transmitting hold, receiver-local). A frame
+  // keeps the message alive — the idle alarm (120 ms in tests) must not truncate a live sender.
+  await seedMessage("hold1", b.id, a.id);
+  await userStub(a.id).enqueue(a.id, "hold1");
+  t.w.send(frame(2));
+  await sleep(120);
+  t.w.send(frame(3)); // still talking: each frame re-arms the idle timer
+  await sleep(120);
+  expect(c.texts.some((m) => (m as { msgId?: string }).msgId === "hold1")).toBe(false);
+
+  // Rolled start on the same socket: the call's next utterance, no reconnect (txRoll).
+  t.w.send(JSON.stringify({ type: "end" }));
+  await until(() => c.texts.some((m) => (m as { msgId?: string }).msgId === "hold1"));
+  t.w.send(JSON.stringify({ type: "start", msgId: "m2", from: a.id, to: b.id, codec: "pcm16/16000", clientPressAt: 0 }));
+  t.w.send(frame(0));
+  await until(async () => (await runInDurableObject(pairStub(a.id, b.id), (i: RelayPair) => i.calls.filter((x) => x.kind === "start").length)) === 2);
+  // The hold released: hold1 was delivered the moment the first utterance ended.
+
+  // Idle truncation: no frames, no end — the idle alarm ends it as truncated.
+  await until(async () =>
+    (await runInDurableObject(pairStub(a.id, b.id), (i: RelayPair) => i.calls.some((x) => x.kind === "end" && x.msgId === "m2" && x.truncated))),
+    1500,
+  );
+});
