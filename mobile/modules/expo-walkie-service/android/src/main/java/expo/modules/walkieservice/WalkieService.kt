@@ -53,6 +53,7 @@ class WalkieService : Service() {
     super.onCreate()
     WalkieLog.init(this)
     prefs = Prefs.of(this)
+    instance = this
     ensureChannel(this)
     // Before any playback: a previous process may have died with the volume changed (VolumeSession).
     try { VolumeSession.reconcile(this) } catch (e: Exception) { WalkieLog.i("volume", "reconcile failed: ${e.message}") }
@@ -704,6 +705,7 @@ class WalkieService : Service() {
   }
 
   override fun onDestroy() {
+    if (instance === this) instance = null
     rx?.let {
       // Held but not acked yet: ack now (fire-and-forget) so the relay doesn't send a missed push for it.
       if (it.held != null) {
@@ -773,6 +775,10 @@ class WalkieService : Service() {
     private const val HELD_MAX_WAIT_MS = 120_000L
     private const val ROUTE_TICK_MS = 500L
     private val mainHandler by lazy { android.os.Handler(android.os.Looper.getMainLooper()) }
+    @Volatile private var instance: WalkieService? = null
+
+    /** Something is playing or being sent (sound IDs spec §5.3: moments stay quiet). Read from any thread. */
+    fun isBusy(): Boolean = instance?.let { it.rx != null || it.tx != null || it.liveRx.isNotEmpty() } ?: false
 
     fun ensureChannel(ctx: Context) {
       val nm = ctx.getSystemService(NotificationManager::class.java)
