@@ -406,4 +406,39 @@ describe("message history", () => {
     expect(r.status).toBe(404);
     expect(await r.json()).toEqual({ error: "not_found" });
   });
+
+  test("a kept message is transcribed and both sides get the transcript event", async () => {
+    const { base, A, B, tA, tB } = boot({
+      audioDir: mkdtempSync(`${tmpdir()}/talkie-tr-`),
+      log: () => {},
+      transcriber: { transcribe: async () => "hej" },
+    });
+    const ea = await evs(base, tA);
+    const eb = await evs(base, tB);
+    const tx = await send(base, A, B, tA, "t1", 5);
+    await relay!.transcriptions.idle();
+    await Bun.sleep(50);
+    for (const e of [ea, eb]) {
+      expect(e.got.filter((x) => x.type === "transcript")).toEqual([
+        { type: "transcript", msgId: "t1", status: "done", text: "hej" },
+      ]);
+      e.ws.close();
+    }
+    tx.close();
+  });
+
+  test("with no transcriber both sides get status none", async () => {
+    const { base, A, B, tA, tB } = boot({ audioDir: mkdtempSync(`${tmpdir()}/talkie-tr-`), log: () => {} });
+    const ea = await evs(base, tA);
+    const eb = await evs(base, tB);
+    const tx = await send(base, A, B, tA, "t2", 5);
+    await relay!.transcriptions.idle();
+    await Bun.sleep(50);
+    for (const e of [ea, eb]) {
+      expect(e.got.filter((x) => x.type === "transcript")).toEqual([{ type: "transcript", msgId: "t2", status: "none" }]);
+      e.ws.close();
+    }
+    expect(relay!.messages.get("t2")!.transcriptStatus).toBe("none");
+    tx.close();
+  });
 });

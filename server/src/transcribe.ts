@@ -10,6 +10,7 @@ export class OpenAiTranscriber implements Transcriber {
   constructor(
     private readonly apiKey: string,
     private readonly fetchFn: typeof fetch = fetch,
+    private readonly timeoutMs = 60_000,
   ) {}
 
   async transcribe(file: Uint8Array, mime: string): Promise<string> {
@@ -20,10 +21,11 @@ export class OpenAiTranscriber implements Transcriber {
       method: "POST",
       headers: { Authorization: `Bearer ${this.apiKey}` },
       body: form,
+      signal: AbortSignal.timeout(this.timeoutMs),
     });
     if (!res.ok) {
       const body = await res.text().catch(() => "");
-      throw new Error(`transcription failed: HTTP ${res.status} ${body}`);
+      throw new Error(`transcription failed: HTTP ${res.status} ${body.slice(0, 200)}`);
     }
     const json = (await res.json()) as { text?: unknown };
     return typeof json.text === "string" ? json.text.trim() : "";
@@ -78,31 +80,38 @@ export class TranscriptionQueue {
 
   private async run(id: string): Promise<void> {
     const log = this.opts.log ?? console.log;
-    let lastErr: unknown;
+    // Only loading and transcribing are retried; a failing save is logged once and the job moves on.
+    let outcome: { status: TranscriptStatus; text?: string };
     try {
       const file = await this.opts.load(id);
       if (!file) {
-        this.opts.save(id, "failed");
         log(`[transcribe] ${id} FAILED no audio`);
-        return;
-      }
-      for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
-        try {
-          const text = await this.opts.transcriber!.transcribe(file.bytes, file.mime);
-          this.opts.save(id, "done", text);
-          return;
-        } catch (e) {
-          lastErr = e;
+        outcome = { status: "failed" };
+      } else {
+        let text: string | undefined;
+        let lastErr: unknown;
+        for (let attempt = 1; attempt <= MAX_ATTEMPTS && text === undefined; attempt++) {
+          try {
+            text = await this.opts.transcriber!.transcribe(file.bytes, file.mime);
+          } catch (e) {
+            lastErr = e;
+          }
+        }
+        if (text === undefined) {
+          log(`[transcribe] ${id} FAILED ${lastErr}`);
+          outcome = { status: "failed" };
+        } else {
+          outcome = { status: "done", text };
         }
       }
     } catch (e) {
-      lastErr = e;
+      log(`[transcribe] ${id} FAILED ${e}`);
+      outcome = { status: "failed" };
     }
-    log(`[transcribe] ${id} FAILED ${lastErr}`);
     try {
-      this.opts.save(id, "failed");
+      this.opts.save(id, outcome.status, outcome.text);
     } catch (e) {
-      log(`[transcribe] ${id} save FAILED ${e}`);
+      log(`[transcribe] ${id} SAVE FAILED ${e}`);
     }
   }
 }

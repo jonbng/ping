@@ -79,6 +79,53 @@ test("queue retries once, then marks failed; later jobs still run", async () => 
   expect(logs.some((l) => l.startsWith("[transcribe] bad FAILED"))).toBe(true);
 });
 
+test("a save that throws on done does not retry the transcription", async () => {
+  let calls = 0;
+  const logs: string[] = [];
+  const saved: string[] = [];
+  const q = new TranscriptionQueue({
+    transcriber: { transcribe: async () => (++calls, "ok") },
+    load: async () => ({ bytes: new Uint8Array([2]), mime: "audio/wav" }),
+    save: (id, status) => {
+      saved.push(`${id}:${status}`);
+      if (status === "done") throw new Error("disk full");
+    },
+    log: (l) => logs.push(l),
+  });
+  q.enqueue("m1");
+  q.enqueue("m2");
+  await q.idle();
+  expect(calls).toBe(2); // one per job
+  expect(saved).toEqual(["m1:done", "m2:done"]);
+  expect(logs.filter((l) => l.startsWith("[transcribe] m1 SAVE FAILED")).length).toBe(1);
+  expect(logs.some((l) => l.includes("m1 FAILED"))).toBe(false);
+});
+
+test("a hung OpenAI request times out, the job fails and the next job runs", async () => {
+  let n = 0;
+  const hang = ((_u: any, init: RequestInit) =>
+    ++n > 2 ? Promise.resolve(new Response('{"text":"ok"}')) : new Promise((_res, rej) => {
+      init.signal!.addEventListener("abort", () => rej(init.signal!.reason));
+    })) as unknown as typeof fetch;
+  const saved: string[] = [];
+  const q = new TranscriptionQueue({
+    transcriber: new OpenAiTranscriber("k", hang, 20),
+    load: async (id) => (id === "next" ? { bytes: new Uint8Array([2]), mime: "audio/wav" } : { bytes: new Uint8Array([1]), mime: "audio/wav" }),
+    save: (id, status) => saved.push(`${id}:${status}`),
+    log: silent,
+  });
+  q.enqueue("hung");
+  q.enqueue("next");
+  await q.idle();
+  expect(saved).toEqual(["hung:failed", "next:done"]); // hung: 2 attempts both abort
+});
+
+test("OpenAiTranscriber truncates long error bodies", async () => {
+  const f = (async () => new Response("x".repeat(1000), { status: 500 })) as unknown as typeof fetch;
+  const err = await new OpenAiTranscriber("k", f).transcribe(new Uint8Array([1]), "audio/wav").catch((e) => e as Error);
+  expect((err as Error).message.length).toBeLessThan(300);
+});
+
 test("queue marks failed when load returns nothing", async () => {
   const saved: string[] = [];
   const q = new TranscriptionQueue({
