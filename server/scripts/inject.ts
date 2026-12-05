@@ -1,22 +1,27 @@
 // Fake sender: streams a WAV (PCM16 mono 16 kHz) to the relay in real time, as if a person held the button.
-// Usage: bun run inject --to B [--wav scripts/count.wav] [--relay ws://localhost:8787] [--secret dev] [--name Injector]
+// Usage: bun run inject --code <friend code> [--wav scripts/count.wav] [--relay ws://localhost:8787] [--secret dev] [--name Injector]
+// Sends as a bot user. First run per relay: POST /users creates it; {id, token} and a {friend code -> user id} map
+// are saved in server/.data/inject-bot.json, keyed by http(s) relay URL (local and VPS relays have different users).
+// --code is added with POST /friends; the response's id is the `to` target and is cached in the file. On 409
+// already_friends the cached id is used (GET /friends has no codes), so a code added outside this script's file
+// cannot be resolved: re-run with a fresh code or delete that relay's entry in the file.
 // count.wav was generated with: espeak-ng -s 140 -w /tmp/c.wav "one, two, three, four, five, six"
 //   && ffmpeg -i /tmp/c.wav -ac 1 -ar 16000 -sample_fmt s16 scripts/count.wav
 import { parseArgs } from "node:util";
+import { mkdirSync } from "node:fs";
 import { encodeFrame } from "../src/protocol";
 
 const { values: a } = parseArgs({
   options: {
-    to: { type: "string" },
+    code: { type: "string" },
     wav: { type: "string", default: `${import.meta.dir}/count.wav` },
     relay: { type: "string", default: process.env.RELAY ?? "ws://localhost:8787" },
     secret: { type: "string", default: process.env.TALKIE_SECRET ?? "dev" },
     name: { type: "string", default: "Injector" },
-    from: { type: "string", default: "inject" },
   },
 });
-if (!a.to) {
-  console.error("--to <deviceId> is required");
+if (!a.code) {
+  console.error("--code <friend code> is required");
   process.exit(1);
 }
 
@@ -56,8 +61,63 @@ try {
 
 const FRAME_BYTES = 640; // 20 ms @ 16 kHz mono PCM16
 const httpBase = a.relay!.replace(/^ws/, "http");
+
+// Bot identity, per relay URL.
+type Bot = { id: string; token: string; friends: Record<string, string> };
+const botFile = `${import.meta.dir}/../.data/inject-bot.json`;
+const bots: Record<string, Bot> = (await Bun.file(botFile).exists()) ? await Bun.file(botFile).json() : {};
+const save = async () => {
+  mkdirSync(`${import.meta.dir}/../.data`, { recursive: true });
+  await Bun.write(botFile, JSON.stringify(bots, null, 2));
+};
+const post = (path: string, body: unknown, token?: string) =>
+  fetch(`${httpBase}${path}`, {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      "x-talkie-secret": a.secret!,
+      ...(token ? { authorization: `Bearer ${token}` } : {}),
+    },
+    body: JSON.stringify(body),
+  });
+
+let bot = bots[httpBase];
+if (!bot) {
+  const r = await post("/users", { name: a.name, color: "#c9b39a", eyes: "dots", shape: "round" });
+  if (r.status !== 201) {
+    console.error(`POST /users failed: ${r.status} ${await r.text()}`);
+    process.exit(1);
+  }
+  const u = (await r.json()) as { id: string; token: string };
+  bot = bots[httpBase] = { id: u.id, token: u.token, friends: {} };
+  await save();
+  console.log(`[inject] created bot ${bot.id}`);
+}
+
+const fr = await post("/friends", { code: a.code }, bot.token);
+if (fr.status === 201) {
+  bot.friends[a.code!] = ((await fr.json()) as { id: string }).id;
+  await save();
+} else if (fr.status !== 409) {
+  console.error(`POST /friends failed: ${fr.status} ${await fr.text()}`);
+  process.exit(1);
+}
+const target = bot.friends[a.code!];
+if (!target) {
+  console.error(`Already friends with ${a.code}, but its user id is not cached in ${botFile}; use a different code or remove the bot entry.`);
+  process.exit(1);
+}
+
 const msgId = crypto.randomUUID();
-const ws = new WebSocket(`${a.relay}/tx?deviceId=${encodeURIComponent(a.from!)}&secret=${encodeURIComponent(a.secret!)}`);
+const ws = new WebSocket(
+  `${a.relay}/tx?deviceId=${encodeURIComponent(bot.id)}&secret=${encodeURIComponent(a.secret!)}&token=${encodeURIComponent(bot.token)}`,
+);
+ws.onclose = (e) => {
+  if (e.code === 4403) {
+    console.error("[inject] relay refused: not friends");
+    process.exit(1);
+  }
+};
 await new Promise<void>((res, rej) => {
   ws.onopen = () => res();
   ws.onerror = () => rej(new Error(`cannot connect to ${a.relay}`));
@@ -73,9 +133,9 @@ const rttMs = await new Promise<number>((res) => {
 });
 
 ws.send(
-  JSON.stringify({ type: "start", msgId, from: a.from, to: a.to, codec: "pcm16/16000", clientPressAt: Date.now(), senderName: a.name }),
+  JSON.stringify({ type: "start", msgId, from: bot.id, to: target, codec: "pcm16/16000", clientPressAt: Date.now(), senderName: a.name }),
 );
-console.log(`[inject] ${msgId} → ${a.to} (${(pcm.length / 32000).toFixed(1)} s, rtt ${rttMs.toFixed(0)} ms)`);
+console.log(`[inject] ${msgId} → ${target} (${(pcm.length / 32000).toFixed(1)} s, rtt ${rttMs.toFixed(0)} ms)`);
 
 const t0 = performance.now();
 let seq = 0;
