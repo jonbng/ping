@@ -1,4 +1,4 @@
-// "You" state: your code (tap to share), "edit my blob" / "add a friend", and the playback-safety settings
+// "You" state: your code (tap to share), "edit my blob" / "edit my sound" / "add a friend", and the playback-safety settings
 // as quiet rows (out loud · loudness · home).
 import { useEffect, useState } from "react";
 import { Share, StyleSheet, Text, View } from "react-native";
@@ -12,6 +12,7 @@ type Props = {
   code: string;
   top: number;
   onEdit: () => void;
+  onEditSound: () => void;
   onAdd: () => void;
   /** Playback safety (spec §6.6–§6.8): the override in force, e.g. "loud OK · 42 min"; tap cycles it. */
   overrideText: string;
@@ -68,7 +69,7 @@ function useLoudness(): [Walkie.Loudness, () => void] {
   return [level, next];
 }
 
-export function MeCard({ visible, code, top, onEdit, onAdd, overrideText, onOverride, onSetHome }: Props) {
+export function MeCard({ visible, code, top, onEdit, onEditSound, onAdd, overrideText, onOverride, onSetHome }: Props) {
   const [loudness, nextLoudness] = useLoudness();
   const share = () => {
     Share.share({ message: code }).catch(() => {});
@@ -88,6 +89,7 @@ export function MeCard({ visible, code, top, onEdit, onAdd, overrideText, onOver
 
       <Rise visible={visible} i={1} style={styles.buttons}>
         <Button label="edit my blob" light onPress={onEdit} />
+        <Button label="edit my sound" light onPress={onEditSound} />
         <Button label="add a friend" onPress={onAdd} />
       </Rise>
 
@@ -105,7 +107,7 @@ const styles = StyleSheet.create({
   center: { alignItems: "center" },
   code: { marginTop: 8, marginBottom: 8, paddingVertical: 10, paddingHorizontal: 22, borderRadius: 99, backgroundColor: SOFT },
   codeText: { fontSize: 20, fontWeight: "600", letterSpacing: 2.5, color: INK, fontVariant: ["tabular-nums"] },
-  buttons: { flexDirection: "row", gap: 8, marginTop: 20 },
+  buttons: { flexDirection: "row", flexWrap: "wrap", justifyContent: "center", gap: 8, marginTop: 20, paddingHorizontal: 16 },
   list: { marginTop: 18, width: 264, borderRadius: 18, borderWidth: StyleSheet.hairlineWidth * 2, borderColor: LINE },
   rowItem: { flexDirection: "row", alignItems: "center", height: 46, paddingHorizontal: 16 },
   rowLine: { borderBottomWidth: StyleSheet.hairlineWidth * 2, borderBottomColor: LINE },

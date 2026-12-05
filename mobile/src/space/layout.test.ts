@@ -146,3 +146,11 @@ test("call: touching when both are locked in, apart otherwise; the one not locke
   expect(me.f.size).toBeLessThan(me[ME].size);
   expect(them[ME].size).toBeLessThan(them.f.size);
 });
+
+test("sound and editSound: me centered; friends hidden while onboarding, in the row when editing", () => {
+  const k = layout("sound", ["a"], null, { w: 320, h: 660 });
+  expect(Object.keys(k)).toEqual([ME]);
+  const e = layout("editSound", ["a", "b"], null, { w: 320, h: 660 });
+  expect(e[ME]).toEqual({ x: 160, y: 146, size: 120 });
+  expect(e.a?.y).toBe(610);
+});

@@ -36,3 +36,11 @@ test("errorCopy maps relay codes and network failures", () => {
   expect(errorCopy(new TypeError("Network request failed"))).toBe("couldn't reach Talkie");
   expect(errorCopy(new Error("boom"))).toBe("something went wrong");
 });
+
+test("profilePatch includes the sound only when it changed", () => {
+  const before = { name: "Mia", color: "#ff6b4a", eyes: "dots" as const, shape: "round" as const, sound: { v: 1 as const, voice: "bell" as const, motif: "up" as const, pitch: "low" as const } };
+  expect(profilePatch(before, { ...before, sound: { ...before.sound } })).toEqual({});
+  expect(profilePatch(before, { ...before, sound: { ...before.sound, pitch: "high" } })).toEqual({ sound: { ...before.sound, pitch: "high" } });
+  const { sound: _, ...noSound } = before;
+  expect(profilePatch(before, noSound)).toEqual({});
+});

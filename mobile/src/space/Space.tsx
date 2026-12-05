@@ -28,6 +28,10 @@ import { MeCard } from "./MeCard";
 import { NameStep } from "./NameStep";
 import { askBasics, offerAfterPermissions } from "./permissions";
 import { SafetySteps } from "./SafetySteps";
+import { SoundMaker } from "./SoundMaker";
+import { sameSound, soundJson, type Sound } from "../sound/catalog";
+import { draftSound, pickSound } from "../sound/draft";
+import { useSoundLevels } from "../sound/useSoundLevels";
 import { Lens } from "../photo/Lens";
 import { Pebbles } from "../photo/Pebbles";
 import { usePhoto } from "../photo/state";
@@ -61,7 +65,7 @@ const KEYBOARD_GAP = 16;
 const THREAD_TOP = 236;
 const THREAD_BOTTOM = 660 - 92;
 /** Modes that settle back into the field on back / tapping empty space. */
-const AWAY: readonly Mode[] = ["focus", "me", "edit", "add", "lens"];
+const AWAY: readonly Mode[] = ["focus", "me", "edit", "editSound", "add", "lens"];
 
 function toField() {
   useStore.setState({ mode: "field", focusedId: null });
@@ -137,6 +141,9 @@ export function Space() {
   const [busy, setBusy] = useState(false);
   const [gate] = useState(() => createBusyGate(setBusy));
   const making = mode === "make" || mode === "edit";
+  // Make your sound (sound IDs spec §5.1): null follows the blob's default until the first pick.
+  const [pickedSound, setPickedSound] = useState<Sound | null>(null);
+  const soundMaking = mode === "sound" || mode === "editSound";
   useTalkEvents();
 
   // The thread keeps showing the last focused friend while it fades out.
@@ -212,11 +219,10 @@ export function Space() {
 
   // 380 ms wobble as feedback for each pick (the blob's `level`: wobble above 0.02).
   const level = useSharedValue(0);
+  useSoundLevels(level);
   const wobble = () => {
-    level.value = withSequence(
-      withTiming(0.8, { duration: 60 }),
-      withTiming(0.8, { duration: 200 }),
-      withTiming(0, { duration: 120 }),
+    level.set(
+      withSequence(withTiming(0.8, { duration: 60 }), withTiming(0.8, { duration: 200 }), withTiming(0, { duration: 120 })),
     );
   };
 
@@ -286,6 +292,11 @@ export function Space() {
           useStore.getState().setMode("name");
           return true;
         }
+        if (m === "sound") {
+          if (gate.isBusy()) return true;
+          useStore.getState().setMode("make");
+          return true;
+        }
         if (!AWAY.includes(m)) return false;
         toField();
         return true;
@@ -312,19 +323,38 @@ export function Space() {
       if (name) showStatus(`saved to your history with ${name}`, 2200);
       return;
     }
+    // Your own sound: tap yourself to hear it while making it, and on You.
+    if (soundMaking) return playSound(draftSound(pickedSound, draft));
+    if (mode === "me" && me?.sound) return playSound(me.sound);
     if (mode === "field" || mode === "focus") useStore.setState({ mode: "me", focusedId: null });
+  };
+  const playSound = (sound: Sound) => {
+    Walkie.playSoundId(soundJson(sound), { moment: "maker" }).catch((e) => console.warn("sound failed", e));
   };
 
   // ---- name → make → field (state 1–3) ----
   const onName = (name: string) => {
     setDraftName(name);
     setDraft(FIRST_BLOB);
+    setPickedSound(null);
     useStore.getState().setMode("make");
   };
 
   const onPick = (patch: Partial<Avatar>) => {
     setDraft((d) => ({ ...d, ...patch }));
     wobble();
+  };
+
+  // "that's me" on the blob: on to your sound. You're created when the sound is done too.
+  const toSound = () => {
+    if (!cleanName(draftName)) return;
+    useStore.getState().setMode("sound");
+  };
+
+  const onPickSound = (patch: Partial<Omit<Sound, "v">>) => {
+    const next = pickSound(pickedSound, draft, patch);
+    setPickedSound(next);
+    playSound(next);
   };
 
   const finishMake = () => {
@@ -334,7 +364,7 @@ export function Space() {
       // Nothing is kept unless both the relay user and the stored identity exist.
       let created;
       try {
-        created = await api.createUser({ name, ...draft });
+        created = await api.createUser({ name, ...draft, sound: draftSound(pickedSound, draft) });
         await saveIdentity({ id: created.id, token: created.token });
       } catch (e) {
         showStatus(errorCopy(e));
@@ -372,6 +402,32 @@ export function Space() {
       };
       // Playback safety (spec §6.6): right after the microphone and notifications.
       useStore.setState({ mode: "safety", focusedId: null });
+    });
+  };
+
+  // ---- edit my sound ----
+  const onEditSound = () => {
+    if (!me) return;
+    setDraft({ color: me.color, eyes: me.eyes, shape: me.shape });
+    setPickedSound(me.sound ?? null);
+    useStore.getState().setMode("editSound");
+  };
+
+  const finishEditSound = () => {
+    if (!me || gate.isBusy()) return;
+    const sound = draftSound(pickedSound, draft);
+    if (sameSound(me.sound, sound)) {
+      useStore.getState().setMode("me");
+      return;
+    }
+    void gate.run(async () => {
+      try {
+        useStore.getState().setMe(await api.updateMe({ sound }));
+      } catch (e) {
+        showStatus(errorCopy(e));
+        return;
+      }
+      if (useStore.getState().mode === "editSound") useStore.getState().setMode("me");
     });
   };
 
@@ -493,7 +549,7 @@ export function Space() {
         })}
 
         <FriendBlob
-          avatar={making ? draft : (me ?? PLACEHOLDER)}
+          avatar={making || soundMaking ? draft : (me ?? PLACEHOLDER)}
           spot={meSpot}
           base={base}
           z={20}
@@ -569,7 +625,16 @@ export function Space() {
           busy={busy}
           onName={setDraftName}
           onPick={onPick}
-          onDone={mode === "edit" ? finishEdit : finishMake}
+          onDone={mode === "edit" ? finishEdit : toSound}
+        />
+
+        <SoundMaker
+          visible={soundMaking}
+          top={y(222)}
+          sound={draftSound(pickedSound, draft)}
+          busy={busy}
+          onPick={onPickSound}
+          onDone={mode === "editSound" ? finishEditSound : finishMake}
         />
 
         <SafetySteps visible={mode === "safety"} titleTop={y(250)} formTop={y(330)} onDone={onSafetyDone} />
@@ -579,6 +644,7 @@ export function Space() {
           code={me?.code ?? ""}
           top={y(300)}
           onEdit={onEdit}
+          onEditSound={onEditSound}
           onAdd={() => useStore.getState().setMode("add")}
           overrideText={overrideLabel(safety?.override ?? null, now)}
           onOverride={onOverride}
