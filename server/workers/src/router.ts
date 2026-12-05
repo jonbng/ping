@@ -56,7 +56,7 @@ const body = async (req: Request): Promise<Record<string, unknown>> => {
   }
 };
 
-export async function route(req: Request, env: Env): Promise<Response> {
+export async function route(req: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
   const url = new URL(req.url);
   if (url.pathname === "/health") return new Response("ok");
   const given = te.encode(req.headers.get("x-ping-secret") ?? url.searchParams.get("secret") ?? "");
@@ -66,11 +66,13 @@ export async function route(req: Request, env: Env): Promise<Response> {
   const me = await bearerUser(users, req, url);
   const unauthorized = () => jerr(401, "unauthorized");
   const userStub = (id: string) => env.USER_DO.get(env.USER_DO.idFromName(id));
+  /** Fire-and-forget RPC that must outlive the response: workerd cancels pending work otherwise. */
+  const fire = (p: Promise<unknown>) => ctx.waitUntil(p.catch(() => {}));
 
   /** Events reach the user's Durable Object by RPC (the Bun shell's twin is the in-process EventHub). */
   const rpcHub = {
     emit(userId: string, e: ServerEvent): void {
-      void userStub(userId).emit(e).catch(() => {});
+      fire(userStub(userId).emit(e));
     },
   };
 
@@ -135,17 +137,19 @@ export async function route(req: Request, env: Env): Promise<Response> {
       if (!me) return unauthorized();
       if (!str(b.deviceId) || !str(b.msgId)) return jerr(400, "bad_request");
       if (b.deviceId !== me.id) return jerr(403, "forbidden");
-      // The queue's onPlayed ack lands with the UserDO (Task 6); nothing queues before that exists.
+      // The queue's played ack lives in the receiver's Durable Object.
+      fire(userStub(b.deviceId).onPlayed(b.deviceId, b.msgId));
       if (await messages.markHeard(b.msgId, b.deviceId)) {
         const row = await messages.get(b.msgId);
         if (row) rpcHub.emit(b.deviceId, { type: "heard", msgId: row.id, from: row.from });
       }
       return new Response(null, { status: 204 });
     case "/held":
-      // Held bookkeeping is the delivery queue's (Task 6). Accept it now so the phone never retries.
       if (!me) return unauthorized();
       if (!str(b.deviceId) || !str(b.msgId)) return jerr(400, "bad_request");
       if (b.deviceId !== me.id) return jerr(403, "forbidden");
+      // The full held bookkeeping (ack, grace cancel, held event) is the receiver DO's.
+      await userStub(b.deviceId).onHeld(b.deviceId, b.msgId);
       return new Response(null, { status: 204 });
     case "/metrics":
       if (!str(b.msgId) || (b.role !== "sender" && b.role !== "receiver") || typeof b.marks !== "object") return jerr(400, "bad_request");
