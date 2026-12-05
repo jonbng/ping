@@ -99,6 +99,19 @@ describe("PushRouter", () => {
     expect(res.status).toBe(200);
   });
 
+  test("a token FCM reports as unregistered is removed from the registry", async () => {
+    const reg = new Registry();
+    reg.upsert({ deviceId: "B", platform: "android", token: "stale" });
+    const fn = (async (url: string | URL) =>
+      String(url).includes("oauth2")
+        ? Response.json({ access_token: "tok", expires_in: 3600 })
+        : Response.json({ error: { status: "NOT_FOUND", details: [{ errorCode: "UNREGISTERED" }] } }, { status: 404 })) as unknown as typeof fetch;
+    const fcm = new FcmSender({ serviceAccount: { client_email: "x@y", private_key: privateKey, project_id: "p" }, fetch: fn });
+    const r = new PushRouter({ registry: reg, fcm, relayUrl: "wss://relay" });
+    expect((await r.wake("B", msg)).via).toBe("fcm");
+    expect(reg.get("B")).toBeUndefined();
+  });
+
   test("unregistered device gets via none", async () => {
     const r = new PushRouter({ registry: new Registry(), relayUrl: "wss://relay" });
     expect((await r.wake("Z", msg)).via).toBe("none");

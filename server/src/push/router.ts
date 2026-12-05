@@ -38,6 +38,8 @@ export class PushRouter {
       relayUrl: this.opts.relayUrl,
       serverSentAt,
     });
+    // FCM says the token is dead (app uninstalled / data cleared): forget it until the device re-registers.
+    if (r.status === 404 || r.error?.includes("UNREGISTERED")) this.opts.registry.remove(receiverId);
     return { via: "fcm", sentAt: Date.now(), status: r.status, error: r.error };
   }
 }

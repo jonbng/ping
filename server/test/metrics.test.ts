@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { computeBreakdown, formatLine } from "../src/metrics";
+import { computeBreakdown, formatLine, MetricsBook } from "../src/metrics";
 
 describe("computeBreakdown", () => {
   const server = { relayStart: 10_000, pushSent: 10_050, pushVia: "fcm", rxAccepted: 10_600 };
@@ -35,5 +35,23 @@ describe("computeBreakdown", () => {
   test("formatLine flags a missing RTT, which makes the anchoring unreliable", () => {
     const b = computeBreakdown(server, sender, { ...receiver, rttMs: 0 });
     expect(formatLine("m1", b, "fcm")).toContain("RTT-MISSING");
+  });
+
+  test("formatLine shows sub-millisecond RTTs instead of rounding them to 0", () => {
+    const b = computeBreakdown(server, { ...sender, rttMs: 0.6 }, receiver);
+    expect(formatLine("m1", b, "fcm")).toContain("rtt tx=0.6 rx=60");
+  });
+});
+
+describe("MetricsBook", () => {
+  test("sweep drops entries older than maxAgeMs, including never-completed ones", () => {
+    let now = 0;
+    const book = new MetricsBook(undefined, () => {}, () => now);
+    book.server("old", { relayStart: 1 });
+    now = 1_000;
+    book.server("new", { relayStart: 2 });
+    now = 600_500;
+    book.sweep(600_000);
+    expect(book.size).toBe(1);
   });
 });

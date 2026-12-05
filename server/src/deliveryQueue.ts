@@ -22,7 +22,8 @@ interface Current {
 export class DeliveryQueue {
   private readonly queues = new Map<string, string[]>();
   private readonly currents = new Map<string, Current>();
-  private readonly transmitting = new Set<string>();
+  // Count, not a flag: a fast re-press opens a new /tx before the previous socket's end is processed.
+  private readonly transmitting = new Map<string, number>();
   private readonly receiverOf = new Map<string, string>();
   private readonly ended = new Set<string>();
   private readonly setTimer: (fn: () => void, ms: number) => Timer;
@@ -55,9 +56,9 @@ export class DeliveryQueue {
   }
 
   onMessageEnded(msgId: string): void {
-    this.ended.add(msgId);
     const receiverId = this.receiverOf.get(msgId);
-    if (receiverId === undefined) return;
+    if (receiverId === undefined) return; // already finished (e.g. connect timeout): nothing to remember
+    this.ended.add(msgId);
     const cur = this.currents.get(receiverId);
     if (cur?.msgId === msgId && cur.connected) this.armEndFallback(receiverId, cur);
   }
@@ -68,12 +69,23 @@ export class DeliveryQueue {
     this.finish(receiverId);
   }
 
+  /** The wake could not be sent at all (no registration, FCM error): don't make the queue wait 30 s. */
+  onUndeliverable(receiverId: string, msgId: string): void {
+    if (this.currents.get(receiverId)?.msgId === msgId) this.finish(receiverId);
+  }
+
   setTransmitting(deviceId: string, on: boolean): void {
-    if (on) this.transmitting.add(deviceId);
+    const n = (this.transmitting.get(deviceId) ?? 0) + (on ? 1 : -1);
+    if (n > 0) this.transmitting.set(deviceId, n);
     else {
       this.transmitting.delete(deviceId);
       this.pump(deviceId);
     }
+  }
+
+  /** Messages the queue still holds state for (for leak tests). */
+  trackedMessageCount(): number {
+    return this.receiverOf.size + [...this.ended].filter((m) => !this.receiverOf.has(m)).length;
   }
 
   current(receiverId: string): string | undefined {

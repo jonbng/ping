@@ -20,10 +20,17 @@ export class Registry {
 
   upsert(r: Omit<Registration, "updatedAt">): void {
     this.regs.set(r.deviceId, { ...r, updatedAt: Date.now() });
-    if (this.file) {
-      mkdirSync(dirname(this.file), { recursive: true });
-      writeFileSync(this.file, JSON.stringify([...this.regs.values()], null, 2));
-    }
+    this.persist();
+  }
+
+  private persist(): void {
+    if (!this.file) return;
+    mkdirSync(dirname(this.file), { recursive: true });
+    writeFileSync(this.file, JSON.stringify([...this.regs.values()], null, 2));
+  }
+
+  remove(deviceId: string): void {
+    if (this.regs.delete(deviceId)) this.persist();
   }
 
   get(deviceId: string): Registration | undefined {

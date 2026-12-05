@@ -105,6 +105,30 @@ describe("DeliveryQueue", () => {
     expect(delivered).toEqual(["B:m1"]);
   });
 
+  test("transmitting is counted per socket: a fast re-press keeps the hold", () => {
+    q.setTransmitting("B", true); // first press
+    q.setTransmitting("B", true); // second press before the first socket closed
+    q.enqueue("B", "m1");
+    q.setTransmitting("B", false); // first socket closes
+    expect(delivered).toEqual([]);
+    q.setTransmitting("B", false);
+    expect(delivered).toEqual(["B:m1"]);
+  });
+
+  test("an undeliverable wake frees the queue immediately instead of after 30 s", () => {
+    q.enqueue("B", "m1");
+    q.enqueue("B", "m2");
+    q.onUndeliverable("B", "m1");
+    expect(delivered).toEqual(["B:m1", "B:m2"]);
+  });
+
+  test("an end arriving after the connect timeout gave up is not remembered", () => {
+    q.enqueue("B", "m1");
+    t.advance(30_000);
+    q.onMessageEnded("m1");
+    expect(q.trackedMessageCount()).toBe(0);
+  });
+
   test("queues are independent per receiver", () => {
     q.enqueue("B", "m1");
     q.enqueue("C", "m2");
