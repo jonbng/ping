@@ -77,6 +77,16 @@ export type ServerEvent =
   /** An utterance of an open stretch: its text so far while it's said ("pending"), then its final state. */
   | { type: "utterance"; stretchId: string; utterance: Utterance };
 
+/**
+ * True when the relay couldn't be reached at all (no HTTP status). React Native's fetch rejects with
+ * a TypeError ("Network request failed"); expo/fetch, which Expo installs as the global fetch,
+ * rejects with a FetchError whose message starts with "fetch failed".
+ */
+export function isNetworkError(e: unknown): boolean {
+  if (e instanceof TypeError) return true;
+  return e instanceof Error && e.message.startsWith("fetch failed");
+}
+
 export class ApiError extends Error {
   constructor(
     public status: number,

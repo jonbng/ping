@@ -4,6 +4,8 @@ import { isRetryableBootError } from "./retry";
 
 test("network failures (fetch TypeError) are retried", () => {
   expect(isRetryableBootError(new TypeError("Network request failed"))).toBe(true);
+  // expo/fetch (the global fetch under Expo) rejects with a FetchError instead.
+  expect(isRetryableBootError(new Error("fetch failed: Unable to resolve host"))).toBe(true);
 });
 
 test("relay HTTP errors are not retried", () => {
