@@ -33,8 +33,40 @@ export function createApi(deps: ApiDeps): (req: Request, url: URL, me: User | un
       return Response.json({ id: user.id, code: user.code, token, user: users.toPublic(user) }, { status: 201 });
     }
 
-    if (!["GET /me", "PATCH /me", "POST /friends", "GET /friends"].includes(route)) return null;
+    const msgRoute = url.pathname.match(/^\/messages\/([^/]+)\/(audio|heard)$/);
+    const isMsg =
+      !!deps.messages &&
+      (route === "GET /messages" ||
+        (msgRoute !== null && ((msgRoute[2] === "audio" && req.method === "GET") || (msgRoute[2] === "heard" && req.method === "POST"))));
+    if (!isMsg && !["GET /me", "PATCH /me", "POST /friends", "GET /friends"].includes(route)) return null;
     if (!me) return err(401, "unauthorized");
+
+    if (isMsg) {
+      const messages = deps.messages!;
+      if (route === "GET /messages") {
+        const other = url.searchParams.get("with");
+        if (!other) return err(400, "bad_request");
+        if (!users.areFriends(me.id, other)) return err(403, "not_friends");
+        const num = (k: string) => {
+          const raw = url.searchParams.get(k);
+          if (raw === null || raw === "") return undefined;
+          const n = Number(raw);
+          return Number.isFinite(n) ? n : undefined;
+        };
+        return Response.json(messages.page(me.id, other, num("before"), num("limit")));
+      }
+      const id = decodeURIComponent(msgRoute![1]);
+      const row = messages.get(id);
+      if (msgRoute![2] === "audio") {
+        if (!row || (row.from !== me.id && row.to !== me.id)) return err(404, "not_found");
+        const path = messages.audioPath(id);
+        if (!path || !(await Bun.file(path).exists())) return err(404, "not_found");
+        return new Response(Bun.file(path), { headers: { "content-type": "audio/wav" } });
+      }
+      if (!row || row.to !== me.id) return err(404, "not_found");
+      if (messages.markHeard(id, me.id)) hub.emit(me.id, { type: "heard", msgId: id, from: row.from });
+      return new Response(null, { status: 204 });
+    }
 
     switch (route) {
       case "GET /me":
