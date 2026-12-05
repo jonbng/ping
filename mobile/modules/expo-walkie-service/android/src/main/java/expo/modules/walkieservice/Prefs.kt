@@ -17,6 +17,11 @@ data class WalkieConfig(
 /** Where home is (Task 4). [bssids] are the home Wi-Fi access points. */
 data class Home(val lat: Double, val lon: Double, val radiusM: Float, val bssids: Set<String>)
 
+/** Last home-geofence verdict and when it arrived. [atHome] null = never reported. */
+data class GeofenceState(val atHome: Boolean?, val atMs: Long) {
+  companion object { val NONE = GeofenceState(null, 0L) }
+}
+
 /** What the user said a Bluetooth device is. Absent = never asked (the gate treats it as unconfirmed). */
 enum class BtKind { HEADPHONES, CAR, SPEAKER }
 
@@ -94,6 +99,8 @@ class Prefs(private val store: KeyValueStore) {
     get() = store.getString("safety.bold") == "1"
     set(v) = store.putString("safety.bold", if (v) "1" else null)
 
+  /** BSSIDs are stored lowercase. An invalid home (non-finite or out-of-range coordinates, radius <= 0)
+   *  reads as null; setting one writes nothing and is logged (never throws: called from receivers). */
   var home: Home?
     get() = readJson("safety.home") { o ->
       val arr = o.getJSONArray("bssids")
@@ -101,26 +108,35 @@ class Prefs(private val store: KeyValueStore) {
         lat = o.getDouble("lat"),
         lon = o.getDouble("lon"),
         radiusM = o.getDouble("radiusM").toFloat(),
-        bssids = (0 until arr.length()).map { arr.getString(it) }.toSet(),
-      )
+        bssids = (0 until arr.length()).map { normBssid(arr.getString(it)) }.toSet(),
+      ).takeIf(::isValidHome)
     }
-    set(v) = store.putString("safety.home", v?.let {
-      JSONObject()
-        .put("lat", it.lat)
-        .put("lon", it.lon)
-        .put("radiusM", it.radiusM.toDouble())
-        .put("bssids", JSONArray(it.bssids.toList()))
-        .toString()
-    })
+    set(v) {
+      if (v != null && !isValidHome(v)) {
+        WalkieLog.i("prefs", "rejected invalid home (lat=${v.lat}, lon=${v.lon}, radiusM=${v.radiusM})")
+        return
+      }
+      store.putString("safety.home", v?.let {
+        JSONObject()
+          .put("lat", it.lat)
+          .put("lon", it.lon)
+          .put("radiusM", it.radiusM.toDouble())
+          .put("bssids", JSONArray(it.bssids.map(::normBssid).distinct()))
+          .toString()
+      })
+    }
 
-  /** Last geofence verdict (written by the geofence receiver). null = never reported. */
-  var atHomeGeofence: Boolean?
-    get() = when (store.getString("safety.atHomeGeofence")) { "1" -> true; "0" -> false; else -> null }
-    set(v) = store.putString("safety.atHomeGeofence", v?.let { if (it) "1" else "0" })
+  /** Last geofence verdict and its time, stored together so a reader never sees one without the other. */
+  val atHomeGeofenceState: GeofenceState
+    get() = readJson("safety.geofence") { o ->
+      val at = if (o.isNull("atHome")) null else o.getBoolean("atHome")
+      GeofenceState(at, o.getLong("atMs"))
+    } ?: GeofenceState.NONE
 
-  var atHomeUpdatedMs: Long
-    get() = store.getString("safety.atHomeUpdatedMs")?.toLongOrNull() ?: 0L
-    set(v) = store.putString("safety.atHomeUpdatedMs", v.toString())
+  fun setAtHomeGeofence(value: Boolean?, atMs: Long) = store.putString(
+    "safety.geofence",
+    JSONObject().put("atHome", value ?: JSONObject.NULL).put("atMs", atMs).toString(),
+  )
 
   fun btKind(address: String): BtKind? =
     store.getString("safety.btKind.$address")?.let { s -> BtKind.entries.firstOrNull { it.name == s } }
@@ -161,13 +177,16 @@ class Prefs(private val store: KeyValueStore) {
   /** Records that [bssid] was seen during the night [nightKey]. Keeps the last 7 distinct nights. */
   fun nightBssidSeen(bssid: String, nightKey: String) {
     val nights = readNights(bssid).filter { it != nightKey } + nightKey
-    store.putString("safety.nights.$bssid", JSONArray(nights.takeLast(MAX_NIGHTS)).toString())
+    store.putString("safety.nights.${normBssid(bssid)}", JSONArray(nights.takeLast(MAX_NIGHTS)).toString())
   }
 
   /** Distinct nights (of the last 7 kept) on which [bssid] was seen. */
   fun nightsSeen(bssid: String): Int = readNights(bssid).size
 
-  private fun readNights(bssid: String): List<String> = readJson("safety.nights.$bssid", ::JSONArray) { a ->
+  /** The nights kept for [bssid], oldest first. */
+  fun nights(bssid: String): List<String> = readNights(bssid)
+
+  private fun readNights(bssid: String): List<String> = readJson("safety.nights.${normBssid(bssid)}", ::JSONArray) { a ->
     (0 until a.length()).map { a.getString(it) }.distinct()
   } ?: emptyList()
 
@@ -186,6 +205,13 @@ class Prefs(private val store: KeyValueStore) {
       require(w.startMin in 0..1439 && w.endMin in 0..1439) { "sleep window minutes must be in 0..1439: $w" }
       require(w.startMin != w.endMin) { "sleep window start == end: $w" }
     }
+
+    /** BSSIDs compare case-insensitively: Android reports them lowercase, but not every source does. */
+    fun normBssid(b: String): String = b.lowercase()
+
+    private fun isValidHome(h: Home) =
+      h.lat.isFinite() && h.lon.isFinite() && h.lat in -90.0..90.0 && h.lon in -180.0..180.0 &&
+        h.radiusM.isFinite() && h.radiusM > 0f
 
     private fun windowJson(w: Window) = JSONObject().put("startMin", w.startMin).put("endMin", w.endMin)
 
