@@ -2,7 +2,7 @@
 // the DO topology, plus the platform cases: hello caps on every reconnect (handoff #4), presence
 // across eviction, the warm-ctl wake, an actual mid-queue eviction (plan Review Focus 3), and the
 // tx socket's rolled starts, frame stash and idle alarm.
-import { applyD1Migrations, env, evictDurableObject, reset, runDurableObjectAlarm, SELF } from "cloudflare:test";
+import { applyD1Migrations, env, evictDurableObject, reset, runDurableObjectAlarm, runInDurableObject, SELF } from "cloudflare:test";
 import { beforeEach, expect, test } from "vitest";
 import { decodeFrame, encodeFrame } from "../../src/protocol";
 import { D1MessageLog } from "../src/stores/d1Messages";
@@ -174,6 +174,60 @@ test("an attached ctl socket carries the wake (warm mode), here or not; FCM-less
   await userStub(b.id).enqueue(b.id, "w4");
   const c2 = await ctl(b.id, b.token);
   await until(() => c2.texts.some((m) => (m as { msgId?: string }).msgId === "w4"));
+});
+
+test("a listed ctl socket with a stale ping is not here, so a closed android phone is pushed", async () => {
+  const { a, b } = await pair();
+  const c = await ctl(b.id, b.token);
+  c.w.send(JSON.stringify({ type: "here", on: true, streams: true }));
+  await until(async () => await userStub(b.id).isHere());
+  // The edge still lists this socket after the process is gone. Backdate the ping it stored.
+  // Presence.set only accepts the sink from attach(); a fresh sink object would leave them here.
+  await runInDurableObject(userStub(b.id), async (_instance, state) => {
+    for (const ws of state.getWebSockets("ctl")) {
+      const att = ws.deserializeAttachment() as Record<string, unknown>;
+      ws.serializeAttachment({ ...att, lastSeen: Date.now() - 60_000 });
+    }
+  });
+  expect(await userStub(b.id).isHere()).toBe(false);
+
+  await runInDurableObject(userStub(b.id), async (instance, state) => {
+    (instance as unknown as { fcm: unknown }).fcm = {
+      send: async (_token: string, p: { msgId: string }) => {
+        await state.storage.put("testPush", p.msgId);
+        return { ok: true, status: 200 };
+      },
+    };
+  });
+  await new D1Registry(env.DB).upsert({ deviceId: b.id, platform: "android", token: "closed-phone" });
+  await userStub(b.id).forgetRegistry();
+  await seedMessage("z1", a.id, b.id);
+  await userStub(b.id).enqueue(b.id, "z1");
+  await until(async () => (await runInDurableObject(userStub(b.id), (_i, state) => state.storage.get("testPush"))) === "z1");
+  // A warm process also gets the socket message and drops the duplicate. A dead one needs the push.
+  expect(c.texts.some((m) => (m as { msgId?: string }).msgId === "z1")).toBe(true);
+});
+
+test("a phone that is here is woken on the ctl socket and not pushed", async () => {
+  const { a, b } = await pair();
+  const c = await ctl(b.id, b.token);
+  c.w.send(JSON.stringify({ type: "here", on: true, streams: true }));
+  await until(async () => await userStub(b.id).isHere());
+  await runInDurableObject(userStub(b.id), async (instance, state) => {
+    (instance as unknown as { fcm: unknown }).fcm = {
+      send: async (_token: string, p: { msgId: string }) => {
+        await state.storage.put("testPush", p.msgId);
+        return { ok: true, status: 200 };
+      },
+    };
+  });
+  await new D1Registry(env.DB).upsert({ deviceId: b.id, platform: "android", token: "open-phone" });
+  await userStub(b.id).forgetRegistry();
+  await seedMessage("z2", a.id, b.id);
+  await userStub(b.id).enqueue(b.id, "z2");
+  await until(() => c.texts.some((m) => (m as { msgId?: string }).msgId === "z2"));
+  await sleep(80);
+  expect(await runInDurableObject(userStub(b.id), (_i, state) => state.storage.get("testPush"))).toBeUndefined();
 });
 
 test("/played over REST: markHeard in D1, a heard event on /events, the queue frees", async () => {
