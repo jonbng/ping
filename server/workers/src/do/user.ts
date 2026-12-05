@@ -10,8 +10,10 @@
 // Live-ctl handoff invariants kept here: hello caps on EVERY (re)connect (#4); incoming → frames →
 // streamEnd all traverse this one object on the receiver's ctl socket, in order (#1); stream
 // numbers never reuse across eviction (#2); the tx idle timer arms only while a message is in
-// flight (#3). Warm wakes use the ctl socket whenever one is attached — here or not — exactly as
-// the VPS relay's warm mode does.
+// flight (#3). A phone that is here is woken on its ctl socket. A listed socket is not proof of
+// that: the edge keeps the TCP connection after the app is gone, and ws.send still succeeds.
+// The VPS saw that drop and then pushed. A phone that is not here gets FCM even if the write
+// succeeded. iOS still needs APNs; this worker has no APNs sender.
 import { DurableObject } from "cloudflare:workers";
 import { DeliveryQueue, type QueueSnapshot, type FinishReason } from "../../../src/deliveryQueue";
 import type { ServerEvent } from "../../../src/events";
@@ -39,6 +41,23 @@ interface UserBookkeeping {
 
 const HELD_IDS_CAP = 1000;
 const STASH_CAP = 250;
+/** One live-forward RPC carries at most this many 20 ms frames (160 ms). Larger bursts yield between RPCs. */
+const TX_BATCH_FRAMES = 8;
+
+/**
+ * Frames waiting to be forwarded for one in-flight message. The mic socket only pushes; a single
+ * pump drains, so a slow pair RPC cannot hold up the next frame (that was the live-audio chop:
+ * each frame awaited two Durable Object hops inside webSocketMessage, the player underran, and
+ * the saved recording was still complete because every frame was stored).
+ */
+interface TxQueue {
+  to: string;
+  frames: Uint8Array[];
+  job?: Promise<void>;
+  /** endTx: send what's left and stop. No further frames will arrive. */
+  closed: boolean;
+  wake?: () => void;
+}
 
 export class RelayUser extends DurableObject<Env> {
   private init?: Promise<void>;
@@ -61,8 +80,14 @@ export class RelayUser extends DurableObject<Env> {
   /** msgId → receiver, for the append/idle path. */
   /** msgId → where it's going and the socket that carries it (per-press, several may be live). */
   private txTo = new Map<string, { to: string; ws: WebSocket }>();
-  /** Append RPCs to the pair, chained so audio frames can never reorder. */
-  private appendChain: Promise<void> = Promise.resolve();
+  /** Per message: the mic socket enqueues, one pump forwards in order. */
+  private txQueues = new Map<string, TxQueue>();
+  /**
+   * Idle deadline for the press in flight. Set synchronously on each frame, before the storage
+   * put. maybeAlarm cannot push a deadline later, so an alarm already queued for the previous
+   * window re-reads this instead of truncating a sender whose frame has already arrived.
+   */
+  private txIdleLive?: { msgId: string; dueAt: number };
   private nextAlarm?: number;
 
   constructor(ctx: DurableObjectState, env: Env) {
@@ -176,12 +201,7 @@ export class RelayUser extends DurableObject<Env> {
   }
 
   private checkPresenceStale(deviceId: string, timeoutMs: number): void {
-    const ws = this.currentCtl();
-    if (!ws) return;
-    const a = ws.deserializeAttachment() as CtlAttachment;
-    if (a.kind === "ctl" && a.deviceId === deviceId && Date.now() - a.lastSeen > timeoutMs) {
-      this.presence.set(deviceId, this.sinkFor(ws), false);
-    }
+    this.demoteIfStale(deviceId, timeoutMs);
   }
 
   /** The ctl socket live audio, pings, and presence follow. Highest gen wins; ties take the last. */
@@ -228,15 +248,73 @@ export class RelayUser extends DurableObject<Env> {
       if (dueAt <= now) void this.graceFired(msgId);
       else this.maybeAlarm(dueAt);
     }
-    const idle = await this.ctx.storage.get<{ msgId: string; dueAt: number }>("txIdle");
-    if (idle) {
-      if (idle.dueAt <= now) {
-        await this.ctx.storage.delete("txIdle");
-        await this.endTx(idle.msgId, true);
-      } else {
-        this.maybeAlarm(idle.dueAt);
-      }
+    await this.fireTxIdleIfDue();
+    this.expireStaleHere();
+  }
+
+  /**
+   * A ctl socket on this edge outlives the process. "Here" is the last ping, not the socket
+   * still being listed. The in-memory timer dies if the object hibernates; the alarm and isHere()
+   * re-check the timestamp the socket itself stores.
+   */
+  private expireStaleHere(): void {
+    const ws = this.currentCtl();
+    if (!ws) return;
+    const a = ws.deserializeAttachment() as CtlAttachment;
+    if (a.kind !== "ctl") return;
+    this.demoteIfStale(a.deviceId, num(this.env.PRESENCE_TIMEOUT_MS, 10_000));
+  }
+
+  /**
+   * Presence.set ignores a sink it does not already hold. sinkFor() builds a new object, so a
+   * demotion has to use the sink attach() stored or the phone stays "here" with a dead socket.
+   */
+  private demoteIfStale(deviceId: string, timeoutMs: number): void {
+    const ws = this.currentCtl();
+    if (!ws || !this.presence.isHere(deviceId)) return;
+    const a = ws.deserializeAttachment() as CtlAttachment;
+    if (a.kind !== "ctl" || a.deviceId !== deviceId || Date.now() - a.lastSeen <= timeoutMs) return;
+    const sink = this.ctlSinks.get(deviceId);
+    if (sink) this.presence.set(deviceId, sink, false);
+  }
+
+  /**
+   * Storage can still hold the previous window: the put is not on the mic path, and this read
+   * yields. While the object is warm, txIdleLive is the deadline a frame just set.
+   */
+  private async fireTxIdleIfDue(): Promise<void> {
+    const stored = await this.ctx.storage.get<{ msgId: string; dueAt: number }>("txIdle");
+    const idle = this.effectiveTxIdle(stored);
+    if (!idle) return;
+    if (idle.dueAt > Date.now()) {
+      this.maybeAlarm(idle.dueAt);
+      return;
     }
+    // A frame during the read moved the window. Do not truncate that sender.
+    const moved = this.txIdleLive;
+    if (moved && moved.dueAt > Date.now()) {
+      this.maybeAlarm(moved.dueAt);
+      return;
+    }
+    const msgId = moved?.msgId ?? idle.msgId;
+    if (this.txIdleLive?.msgId === msgId) this.txIdleLive = undefined;
+    await this.ctx.storage.delete("txIdle");
+    const kept = this.txIdleLive;
+    if (kept && kept.dueAt > Date.now()) {
+      void this.ctx.storage.put("txIdle", kept).catch(() => {});
+      this.maybeAlarm(kept.dueAt);
+      return;
+    }
+    await this.endTx(msgId, true);
+  }
+
+  /** The later deadline wins for one message. A different in-memory message is the live press. */
+  private effectiveTxIdle(
+    stored: { msgId: string; dueAt: number } | undefined,
+  ): { msgId: string; dueAt: number } | undefined {
+    const live = this.txIdleLive;
+    if (live && stored && live.msgId === stored.msgId) return live.dueAt >= stored.dueAt ? live : stored;
+    return live ?? stored;
   }
 
   // ─── persistence ───────────────────────────────────────────────────────────────────────────
@@ -284,7 +362,8 @@ export class RelayUser extends DurableObject<Env> {
     if (a.kind === "events") return;
     if (typeof raw !== "string") {
       // Binary on a ctl socket is inbound live audio — the PairDO sends it, never the phone.
-      if (a.kind === "tx") await this.onTxFrame(ws, a, new Uint8Array(raw));
+      // Queue and return. Awaiting the forward here delivered live audio slower than the mic.
+      if (a.kind === "tx") this.onTxFrame(ws, a, new Uint8Array(raw));
       return;
     }
     let c;
@@ -441,12 +520,12 @@ export class RelayUser extends DurableObject<Env> {
     // this message's last activity: the idle timer runs from here.
     const stash = this.txStash.get(ws);
     this.txStash.delete(ws);
-    for (const b of stash?.bytes ?? []) await this.appendFrame(c.msgId, c.to, b);
+    if (stash?.bytes.length) this.enqueueTx(c.msgId, c.to, stash.bytes);
     if (stash?.end) await this.endTx(c.msgId, false);
     else if (stash) this.armTxIdle(c.msgId);
   }
 
-  private async onTxFrame(ws: WebSocket, a: TxAttachment, bytes: Uint8Array): Promise<void> {
+  private onTxFrame(ws: WebSocket, a: TxAttachment, bytes: Uint8Array): void {
     if (a.ended) return;
     // A start is still in flight: stash the frame raw until the pair accepted it (Review Focus 1).
     if (a.starting) {
@@ -455,32 +534,80 @@ export class RelayUser extends DurableObject<Env> {
       return;
     }
     if (!a.msgId) return; // frames before any start are dropped, as they always were
-    this.setTx(ws, { ...a, lastFrameAt: Date.now() });
     const to = this.txTo.get(a.msgId)?.to;
     if (to === undefined) return;
-    await this.appendFrame(a.msgId, to, bytes);
-    this.armTxIdle(a.msgId);
+    this.enqueueTx(a.msgId, to, [bytes]);
   }
 
-  private async appendFrame(msgId: string, to: string, bytes: Uint8Array): Promise<void> {
-    // Chained so audio frames can never reorder across concurrent fire-and-forget RPCs.
-    this.appendChain = this.appendChain
-      .then(() => this.pairStub(this.userId(), to).append(msgId, bytes))
-      .catch(() => {});
-    await this.appendChain;
+  /** Copy is the caller's. Pushes in order and wakes the one pump for this message. */
+  private enqueueTx(msgId: string, to: string, frames: Uint8Array[]): void {
+    // Before the pump yields. An alarm in that gap used to see the previous deadline and
+    // truncate a sender whose frame had already arrived.
+    this.armTxIdle(msgId);
+    let q = this.txQueues.get(msgId);
+    if (!q) {
+      q = { to, frames: [], closed: false };
+      this.txQueues.set(msgId, q);
+    }
+    if (q.closed) return;
+    q.frames.push(...frames);
+    q.wake?.();
+    if (!q.job) this.startTxPump(msgId, q);
   }
 
-  /** The end rides the same chain as the appends: an end RPC that jumps the queue would delete the
-   *  in-flight state while buffered frames are still arriving, and they'd never be forwarded. */
-  private async chainEnd(msgId: string, to: string, truncated: boolean): Promise<void> {
-    this.appendChain = this.appendChain
-      .then(() => this.pairStub(this.userId(), to).end(msgId, truncated))
-      .catch(() => {});
-    await this.appendChain;
+  /** One pump per message, started on the event that enqueued the first frame and held with
+   *  waitUntil for the whole utterance. Restarting it later would need a fresh waitUntil, and
+   *  that throws once the opening event has finished. */
+  private startTxPump(msgId: string, q: TxQueue): void {
+    let resolve!: () => void;
+    const job = new Promise<void>((r) => { resolve = r; });
+    q.job = job;
+    this.ctx.waitUntil(job);
+    void this.drainTx(msgId, q).finally(() => {
+      if (q.job === job) q.job = undefined;
+      resolve();
+    });
+  }
+
+  private async drainTx(msgId: string, q: TxQueue): Promise<void> {
+    while (this.txQueues.get(msgId) === q) {
+      if (q.frames.length === 0) {
+        if (q.closed) return;
+        await new Promise<void>((resolve) => {
+          q.wake = () => {
+            q.wake = undefined;
+            resolve();
+          };
+        });
+        continue;
+      }
+      const batch = q.frames.splice(0, TX_BATCH_FRAMES);
+      try {
+        await this.pairStub(this.userId(), q.to).appendFrames(msgId, batch);
+        // The idle window runs from when the relay accepted the audio, not from when it was
+        // queued. A deadline set only at queue time expires while this RPC is still in flight.
+        if (!q.closed) this.armTxIdle(msgId);
+      } catch (e) {
+        console.log(`[tx] ${msgId} forward FAILED ${e}`);
+      }
+    }
+  }
+
+  /** Blocks until every queued frame has been handed to the pair. end() must not run first:
+   *  it would drop a frame the mic already sent. */
+  private async flushTx(msgId: string): Promise<void> {
+    const q = this.txQueues.get(msgId);
+    if (!q) return;
+    q.closed = true;
+    q.wake?.();
+    const job = q.job;
+    if (job) await job;
+    if (this.txQueues.get(msgId) === q) this.txQueues.delete(msgId);
   }
 
   private armTxIdle(msgId: string): void {
     const dueAt = Date.now() + num(this.env.TX_IDLE_MS, 5_000);
+    this.txIdleLive = { msgId, dueAt };
     this.maybeAlarm(dueAt);
     void this.ctx.storage.put("txIdle", { msgId, dueAt }).catch(() => {});
   }
@@ -488,6 +615,7 @@ export class RelayUser extends DurableObject<Env> {
   private async endTx(msgId: string, truncated: boolean): Promise<void> {
     const entry = this.txTo.get(msgId);
     this.txTo.delete(msgId);
+    if (this.txIdleLive?.msgId === msgId) this.txIdleLive = undefined;
     if (entry) this.txStash.delete(entry.ws);
     await this.ctx.storage.delete("tx").catch(() => {});
     await this.ctx.storage.delete("txIdle").catch(() => {});
@@ -496,7 +624,10 @@ export class RelayUser extends DurableObject<Env> {
       const a = ws.deserializeAttachment() as TxAttachment;
       if (a.msgId === msgId) this.setTx(ws, { ...a, ended: true });
     }
-    if (entry !== undefined) await this.chainEnd(msgId, entry.to, truncated);
+    if (entry !== undefined) {
+      await this.flushTx(msgId);
+      await this.pairStub(this.userId(), entry.to).end(msgId, truncated).catch(() => {});
+    }
     this.queue.setTransmitting(this.userId(), false);
     await this.persist(); // the hold's release must survive an eviction too
   }
@@ -513,10 +644,22 @@ export class RelayUser extends DurableObject<Env> {
     const from = row?.from ?? receiverId;
     const sender = await new D1UserStore(this.env.DB).byId(from);
     const senderName = sender?.name ?? from;
-    // Warm mode: an attached ctl socket carries the wake — here or not, as the VPS relay does.
-    if (await this.ctlSend({ type: "incoming", msgId, from, senderName, serverSentAt })) return { via: "control", sentAt: Date.now() };
+    this.expireStaleHere();
+    // The socket write is cheap and wakes a process that is actually suspended in the background.
+    // It is not proof the phone is alive: the edge holds the TCP connection after the app is
+    // swiped away, and ws.send still succeeds. The VPS saw that TCP drop and then used FCM.
+    // Push unless the phone is here. A warm-mode process also gets the socket message; the
+    // phone drops the duplicate.
+    const onSocket = await this.ctlSend({ type: "incoming", msgId, from, senderName, serverSentAt });
+    if (onSocket && this.presence.isHere(receiverId)) return { via: "control", sentAt: Date.now() };
     const reg = await this.registry(receiverId);
-    if (!reg || reg.platform !== "android" || !this.fcm) return { via: "none", sentAt: Date.now() };
+    if (!reg || reg.platform !== "android" || !this.fcm) {
+      if (onSocket) return { via: "control", sentAt: Date.now() };
+      return { via: "none", sentAt: Date.now() };
+    }
+    // The write above can succeed into a socket the phone will never read. Do not report that
+    // as delivery: a failed push has to stay a failure or the queue waits on a dead process.
+    if (onSocket) console.log(`[wake] ${msgId} ${receiverId} socket listed, not here; pushing`);
     const r = await this.fcm.send(reg.token, { msgId, from, senderName, relayUrl: this.env.PUBLIC_RELAY_URL, serverSentAt });
     // FCM says the token is dead: forget it until the device re-registers.
     if (r.status === 404 || r.error?.includes("UNREGISTERED")) {
@@ -629,6 +772,7 @@ export class RelayUser extends DurableObject<Env> {
 
   async isHere(): Promise<boolean> {
     await this.ensure();
+    this.expireStaleHere();
     return this.presence.isHere(this.userId());
   }
 
@@ -652,11 +796,17 @@ export class RelayUser extends DurableObject<Env> {
 
   /** Live audio over the current ctl socket — same write path as incoming and streamEnd, so ordered. */
   async ctlBytes(b: Uint8Array): Promise<boolean> {
+    return this.ctlBytesMany([b]);
+  }
+
+  /** Several live frames in one RPC. One cross-DO hop per 20 ms frame cannot keep up with the mic. */
+  async ctlBytesMany(frames: Uint8Array[]): Promise<boolean> {
     await this.ensure();
     const ws = this.currentCtl();
     if (!ws) return false;
     try {
-      ws.send(b);
+      // Copy: ws.send can keep the buffer, and the RPC memory may be reused for the next batch.
+      for (const b of frames) ws.send(new Uint8Array(b));
       return true;
     } catch {
       return false;
@@ -667,6 +817,9 @@ export class RelayUser extends DurableObject<Env> {
    *  `sent` is false when there is no ctl socket at all — the caller falls back to the cold path. */
   async liveIncoming(m: { msgId: string; from: string; senderName: string; serverSentAt: number }): Promise<{ stream: number | null; sent: boolean }> {
     await this.ensure();
+    // A stale "here" would take live audio into a socket nobody is reading, and skip the queue.
+    this.expireStaleHere();
+    if (!this.presence.isHere(this.userId())) return { stream: null, sent: false };
     this.liveStreams.set(m.msgId, m.from);
     const stream = this.presence.canStream(this.userId()) ? await this.nextStream() : null;
     const sent = await this.ctlSend({

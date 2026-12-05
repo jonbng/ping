@@ -14,54 +14,115 @@ export function asHttp(url: string): string {
   return url;
 }
 
+const isThenable = (v: unknown): v is Promise<unknown> =>
+  typeof (v as { then?: unknown } | null)?.then === "function";
+
+/**
+ * The fetch has to be the promise passed to waitUntil. A separate sentinel keeps the invocation
+ * alive, and workerd still cancels the upgrade when the handler returns — live text never starts.
+ * Message handlers run inside this same task, so a partial emit returned from onmessage stays alive
+ * too. A fresh waitUntil from that callback is after the RPC has finished, and workerd drops it.
+ */
 export function connectOutbound(url: string, headers: Record<string, string>, waitUntil?: WaitUntil): SocketLike {
   let ws: WebSocket | null = null;
   let closed = false;
-  let settled = false;
   const queued: string[] = [];
   const on = {
-    message: null as ((ev: { data: unknown }) => void) | null,
+    message: null as ((ev: { data: unknown }) => void | Promise<void>) | null,
     close: null as ((ev: { code?: number; reason?: string }) => void) | null,
     error: null as ((ev: unknown) => void) | null,
   };
-  // The fetch is still in flight when PairDO.start returns. Without this, workerd cancels it
-  // and live transcription never starts. The promise resolves when the socket closes.
-  let finish = () => {};
-  const lifetime = new Promise<void>((resolve) => {
-    finish = () => {
-      if (settled) return;
-      settled = true;
-      resolve();
-    };
+  const ac = new AbortController();
+  let wakeClose: () => void = () => {};
+  const untilClose = new Promise<void>((resolve) => {
+    wakeClose = () => resolve();
   });
-  waitUntil?.(lifetime);
-  void fetch(asHttp(url), { headers: { ...headers, Upgrade: "websocket" } })
-    .then((res) => {
-      const w = res.webSocket;
-      if (!w) throw new Error(`outbound connect failed: HTTP ${res.status}`);
-      w.accept();
-      ws = w;
-      w.addEventListener("message", (ev) => on.message?.(ev as { data: unknown }));
-      w.addEventListener("close", (ev) => {
-        on.close?.(ev as { code?: number; reason?: string });
-        finish();
+
+  const lifetime = (async () => {
+    const pending = fetch(asHttp(url), {
+      headers: { ...headers, Upgrade: "websocket" },
+      signal: ac.signal,
+    });
+    // A close before the upgrade must not leave the fetch rejection unhandled.
+    const guarded = pending.then(
+      (res) => ({ ok: true as const, res }),
+      (e: unknown) => ({ ok: false as const, e }),
+    );
+    const winner = await Promise.race([guarded, untilClose.then(() => ({ ok: "aborted" as const }))]);
+    if (winner.ok === "aborted") return;
+    if (!winner.ok) {
+      if (!closed) {
+        console.log(`[stream] outbound connect failed: ${winner.e}`);
+        on.error?.(winner.e);
+        on.close?.({});
+      }
+      return;
+    }
+    const w = winner.res.webSocket;
+    if (!w) {
+      await winner.res.body?.cancel().catch(() => {});
+      if (!closed) {
+        const err = new Error(`outbound connect failed: HTTP ${winner.res.status}`);
+        console.log(`[stream] ${err.message}`);
+        on.error?.(err);
+        on.close?.({});
+      }
+      return;
+    }
+    w.accept();
+    w.binaryType = "arraybuffer";
+    ws = w;
+
+    const inbox: unknown[] = [];
+    let wake: () => void = () => {};
+    const ping = () => {
+      const fn = wake;
+      wake = () => {};
+      fn();
+    };
+    const park = () =>
+      new Promise<void>((resolve) => {
+        wake = resolve;
       });
-      w.addEventListener("error", (ev) => on.error?.(ev));
-      for (const m of queued.splice(0)) w.send(m);
-      if (closed) {
+    let closeEv: { code?: number; reason?: string } | null = null;
+    w.addEventListener("message", (ev) => {
+      inbox.push((ev as { data: unknown }).data);
+      ping();
+    });
+    w.addEventListener("close", (ev) => {
+      closeEv = ev as { code?: number; reason?: string };
+      ping();
+    });
+    w.addEventListener("error", (ev) => on.error?.(ev));
+    for (const m of queued.splice(0)) w.send(m);
+    if (closed) {
+      try {
+        w.close();
+      } catch {
+        closeEv = {};
+      }
+    }
+    while (closeEv === null) {
+      while (inbox.length) {
+        const data = inbox.shift();
         try {
-          w.close();
-        } catch {
-          finish();
+          const ret = on.message?.({ data });
+          if (isThenable(ret)) await ret;
+        } catch (e) {
+          console.log(`[stream] outbound message FAILED ${e}`);
         }
       }
-    })
-    .catch((e) => {
-      // A failed connect surfaces as the socket error the session's fail() path handles.
-      on.error?.(e);
-      on.close?.({});
-      finish();
-    });
+      if (closeEv !== null) break;
+      if (inbox.length === 0) await park();
+    }
+    try {
+      on.close?.(closeEv ?? {});
+    } catch (e) {
+      console.log(`[stream] outbound close FAILED ${e}`);
+    }
+  })();
+
+  waitUntil?.(lifetime);
   return {
     send(data: string) {
       if (ws) ws.send(data);
@@ -69,11 +130,12 @@ export function connectOutbound(url: string, headers: Record<string, string>, wa
     },
     close() {
       closed = true;
+      ac.abort();
       try {
         ws?.close();
       } catch {}
-      // No socket yet: release the request. The in-flight fetch is cancelled with it.
-      if (!ws) finish();
+      // No socket yet: release the request. Abort cancels the upgrade.
+      if (!ws) wakeClose();
     },
     get onmessage() {
       return on.message;

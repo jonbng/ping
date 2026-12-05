@@ -48,8 +48,10 @@ export class FcmSender {
   constructor(
     private readonly opts: { serviceAccount: ServiceAccount; fetch?: typeof fetch; now?: () => number; log?: (line: string) => void },
   ) {
-    this.fetch = opts.fetch ?? fetch;
-    this.now = opts.now ?? Date.now;
+    // workerd throws "Illegal invocation" if the global fetch is later called as a method
+    // (this.fetch()). A wrapper keeps the call bare. Bun does not care, which is why the VPS woke.
+    this.fetch = opts.fetch ?? ((...args: Parameters<typeof fetch>) => fetch(...args));
+    this.now = opts.now ?? (() => Date.now());
     this.log = opts.log ?? console.log;
   }
 

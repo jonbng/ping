@@ -16,15 +16,16 @@ export interface LiveTranscript {
 }
 
 export interface StreamingTranscriber {
-  /** `onText` gets the whole text so far, trimmed, each time it grows. */
-  open(onText: (soFar: string) => void, context?: SpeechContext): LiveTranscript;
+  /** `onText` gets the whole text so far, trimmed, each time it grows. A returned promise is awaited on the socket. */
+  open(onText: (soFar: string) => void | Promise<void>, context?: SpeechContext): LiveTranscript;
 }
 
 /** The subset of WebSocket the session uses, so tests can fake it. */
 export interface SocketLike {
   send(data: string): void;
   close(): void;
-  onmessage: ((ev: { data: unknown }) => void) | null;
+  /** A returned promise is part of the socket's lifetime (the Workers upgrade awaits it). */
+  onmessage: ((ev: { data: unknown }) => void | Promise<void>) | null;
   onclose: ((ev: { code?: number; reason?: string }) => void) | null;
   onerror: ((ev: unknown) => void) | null;
 }
@@ -104,10 +105,10 @@ class RealtimeSession implements LiveTranscript {
     /** Rides the first audio chunk, so the model knows what the recording is. */
     private readonly prompt: string | undefined,
     private readonly finalTimeoutMs: number,
-    private readonly onText: (soFar: string) => void,
+    private readonly onText: (soFar: string) => void | Promise<void>,
   ) {
     ws.onmessage = (ev) => this.onEvent(ev.data);
-    ws.onerror = () => this.fail(new Error("realtime socket error"));
+    ws.onerror = (ev) => this.fail(new Error(socketError(ev)));
     ws.onclose = (ev) => this.fail(new Error(`realtime socket closed ${ev.code ?? ""} ${ev.reason ?? ""}`.trim()));
   }
 
@@ -161,10 +162,20 @@ class RealtimeSession implements LiveTranscript {
     this.ws.send(JSON.stringify(msg));
   }
 
-  private onEvent(raw: unknown): void {
+  private onEvent(raw: unknown): void | Promise<void> {
+    if (typeof raw === "string") return this.dispatch(raw);
+    // workerd's default binaryType is "blob". String(blob) is "[object Blob]", which is not JSON,
+    // so a partial would be dropped and the session would never start.
+    const text = eventText(raw);
+    if (text === undefined) return;
+    if (typeof text === "string") return this.dispatch(text);
+    return text.then((s) => this.dispatch(s));
+  }
+
+  private dispatch(raw: string): void | Promise<void> {
     let e: { message_type?: string; text?: unknown; error?: unknown };
     try {
-      e = JSON.parse(String(raw));
+      e = JSON.parse(raw);
     } catch {
       return;
     }
@@ -180,7 +191,7 @@ class RealtimeSession implements LiveTranscript {
         if (this.failure) return;
         // Later partials replace earlier ones, and can repeat as keepalives; empty means no speech yet.
         const t = typeof e.text === "string" ? e.text.trim() : "";
-        if (t) this.onText(join(this.committed, t));
+        if (t) return this.onText(join(this.committed, t));
         return;
       }
       case "committed_transcript": {
@@ -224,3 +235,22 @@ class RealtimeSession implements LiveTranscript {
 }
 
 const join = (a: string, b: string): string => (a ? (b ? `${a} ${b}` : a) : b);
+
+/** Text, or a promise of text, for a websocket frame. Undefined if it isn't text. */
+function eventText(raw: unknown): string | Promise<string> | undefined {
+  if (typeof raw === "string") return raw;
+  if (raw instanceof ArrayBuffer) return new TextDecoder().decode(raw);
+  if (ArrayBuffer.isView(raw)) return new TextDecoder().decode(raw);
+  if (typeof (raw as { text?: unknown } | null)?.text === "function") return (raw as Blob).text();
+  return undefined;
+}
+
+function socketError(ev: unknown): string {
+  const detail =
+    ev instanceof Error
+      ? ev.message
+      : ev && typeof ev === "object" && "message" in ev && typeof (ev as { message: unknown }).message === "string"
+        ? (ev as { message: string }).message
+        : "";
+  return detail ? `realtime socket error: ${detail}` : "realtime socket error";
+}

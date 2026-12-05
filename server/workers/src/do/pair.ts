@@ -345,8 +345,14 @@ export class RelayPair extends DurableObject<Env> {
           const e: ServerEvent = d.stretchId
             ? { type: "utterance", stretchId: d.stretchId, utterance: { id: m.msgId, speaker: m.from, startedAt, endedAt: Date.now(), text, status: "pending" } }
             : { type: "transcript", msgId: m.msgId, status: "partial", text };
-          // The socket callback returns before the RPC does. waitUntil keeps the emit alive.
-          this.ctx.waitUntil(this.emitBoth(m.from, m.to, e));
+          // The socket task awaits this. waitUntil as well, for a callback that isn't on that task.
+          const p = this.emitBoth(m.from, m.to, e).catch((err) => console.log(`[stream] partial ${m.msgId} FAILED ${err}`));
+          try {
+            this.ctx.waitUntil(p);
+          } catch {
+            // The invocation that opened the socket has finished. The socket lifetime is awaiting p.
+          }
+          return p;
         },
         ctx,
       );
@@ -372,15 +378,25 @@ export class RelayPair extends DurableObject<Env> {
   }
 
   async append(msgId: string, bytes: Uint8Array): Promise<void> {
+    await this.appendFrames(msgId, [bytes]);
+  }
+
+  /**
+   * Store every frame (the recording, and any /rx subscriber), then forward the whole batch to the
+   * receiver in one ctl RPC. A batch that crosses the steady-sample frame still marks it once.
+   */
+  async appendFrames(msgId: string, list: Uint8Array[]): Promise<void> {
+    if (list.length === 0) return;
     await this.ensure();
     this.holdSockets();
-    // Copy: an RPC-transferred buffer can be detached once this event ends, and the store keeps
-    // these bytes for every later replay — they must be ours.
-    const owned = new Uint8Array(bytes);
     const d = this.inFlight.get(msgId);
-    this.store.append(msgId, owned); // local /rx subscribers get it from the store
-    if (d) {
-      // Feed the live transcript in seq order; the phone's seq is monotonic per message.
+    const wire: Uint8Array[] = [];
+    for (const bytes of list) {
+      // Copy: an RPC-transferred buffer can be detached once this event ends, and the store keeps
+      // these bytes for every later replay — they must be ours.
+      const owned = new Uint8Array(bytes);
+      this.store.append(msgId, owned); // local /rx subscribers get it from the store
+      if (!d) continue;
       if (d.transcript) {
         const f = decodeFrame(owned);
         if (f.seq > (d.lastSeq ?? -1)) {
@@ -388,17 +404,18 @@ export class RelayPair extends DurableObject<Env> {
           d.transcript.push(f.payload);
         }
       }
-      if (d.streamNo === undefined) return;
-      // Streaming over the receiver's /ctl: forward as it arrives (the store already buffered it).
-      const sent = await this.ctlWrite(d.to, () => this.userStub(d.to).ctlBytes(encodeStreamFrame(d.streamNo!, owned)));
-      if (!sent) {
-        await this.fallBackToCold(msgId, d);
-        return;
-      }
-      d.framesIn += 1;
-      if (d.framesIn === STEADY_SAMPLE_FRAME) {
-        this.mark(msgId, { steadyFrameAt: Date.now() });
-      }
+      if (d.streamNo !== undefined) wire.push(encodeStreamFrame(d.streamNo, owned));
+    }
+    if (!d || d.streamNo === undefined || wire.length === 0) return;
+    const sent = await this.ctlWrite(d.to, () => this.userStub(d.to).ctlBytesMany(wire));
+    if (!sent) {
+      await this.fallBackToCold(msgId, d);
+      return;
+    }
+    const before = d.framesIn;
+    d.framesIn += wire.length;
+    if (before < STEADY_SAMPLE_FRAME && d.framesIn >= STEADY_SAMPLE_FRAME) {
+      this.mark(msgId, { steadyFrameAt: Date.now() });
     }
   }
 

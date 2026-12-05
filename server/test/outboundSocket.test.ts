@@ -38,3 +38,98 @@ test("connectOutbound holds the caller until the upgrade fails", async () => {
     globalThis.fetch = original;
   }
 });
+
+/** A socket the upgrade can resolve with. close() fires the close listener, like workerd. */
+class FakeUpgrade {
+  accepted = false;
+  binaryType = "blob";
+  sent: string[] = [];
+  private listeners: Record<string, ((ev: unknown) => void)[]> = {};
+  accept() {
+    this.accepted = true;
+  }
+  send(data: string) {
+    this.sent.push(data);
+  }
+  addEventListener(type: string, fn: (ev: unknown) => void) {
+    (this.listeners[type] ??= []).push(fn);
+  }
+  close() {
+    for (const fn of this.listeners.close ?? []) fn({ code: 1000, reason: "" });
+  }
+  emit(data: unknown) {
+    for (const fn of this.listeners.message ?? []) fn({ data });
+  }
+}
+
+test("the held promise is the upgrade, and it stays open until the socket closes", async () => {
+  const original = globalThis.fetch;
+  const ws = new FakeUpgrade();
+  let resolveFetch: (res: Response) => void = () => {};
+  let headers: Record<string, string> = {};
+  globalThis.fetch = ((input: string | URL | Request, init?: RequestInit) => {
+    expect(String(input)).toBe("https://example.test/realtime");
+    headers = { ...(init?.headers as Record<string, string>) };
+    return new Promise<Response>((resolve) => {
+      resolveFetch = resolve;
+    });
+  }) as typeof fetch;
+  try {
+    const held: Promise<unknown>[] = [];
+    const sock = connectOutbound("wss://example.test/realtime", { "xi-api-key": "k" }, (p) => held.push(p));
+    sock.send('{"message_type":"input_audio_chunk"}');
+    let settled = false;
+    void held[0].then(() => {
+      settled = true;
+    });
+    resolveFetch({ status: 101, webSocket: ws } as unknown as Response);
+    await new Promise((r) => setTimeout(r, 0));
+    expect(ws.accepted).toBe(true);
+    expect(ws.binaryType).toBe("arraybuffer");
+    expect(ws.sent).toEqual(['{"message_type":"input_audio_chunk"}']);
+    expect(headers.Upgrade).toBe("websocket");
+    expect(headers["xi-api-key"]).toBe("k");
+    expect(settled).toBe(false); // the upgrade completing is not the end of the hold
+
+    let release: () => void = () => {};
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const got: unknown[] = [];
+    sock.onmessage = (ev) => {
+      got.push(ev.data);
+      return gate;
+    };
+    ws.emit("partial");
+    await new Promise((r) => setTimeout(r, 0));
+    expect(got).toEqual(["partial"]);
+    ws.close();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(settled).toBe(false); // the in-flight handler is part of the hold
+    release();
+    await held[0];
+    expect(settled).toBe(true);
+  } finally {
+    globalThis.fetch = original;
+  }
+});
+
+test("a refused upgrade fails the socket and releases the hold", async () => {
+  const original = globalThis.fetch;
+  globalThis.fetch = (() => Promise.reject(new Error("Fetch API cannot load"))) as typeof fetch;
+  try {
+    const held: Promise<unknown>[] = [];
+    const sock = connectOutbound("wss://api.elevenlabs.io/v1/speech-to-text/realtime", { "xi-api-key": "k" }, (p) => held.push(p));
+    const errors: unknown[] = [];
+    let closed = false;
+    sock.onerror = (e) => errors.push(e);
+    sock.onclose = () => {
+      closed = true;
+    };
+    await held[0];
+    expect(closed).toBe(true);
+    expect(String((errors[0] as Error).message ?? errors[0])).toContain("Fetch API cannot load");
+  } finally {
+    globalThis.fetch = original;
+  }
+});

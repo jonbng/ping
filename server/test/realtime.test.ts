@@ -111,6 +111,15 @@ describe("ElevenLabsRealtimeTranscriber", () => {
     expect(await done).toBe("first part second part");
   });
 
+  test("a partial delivered as bytes or a blob still streams", async () => {
+    const { sock, texts } = realtime();
+    const started = new TextEncoder().encode(JSON.stringify({ message_type: "session_started" }));
+    sock.onmessage?.({ data: started });
+    const partial = new Blob([JSON.stringify({ message_type: "partial_transcript", text: " Hej" })]);
+    await sock.onmessage?.({ data: partial });
+    expect(texts).toEqual(["Hej"]);
+  });
+
   test("an error, a dropped socket or no committed transcript rejects finish()", async () => {
     const a = realtime();
     a.sock.emit({ message_type: "error", error: "nope" });
