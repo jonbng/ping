@@ -1,0 +1,28 @@
+{
+  "cli": {
+    "appVersionSource": "remote"
+  },
+  "build": {
+    "testflight": {
+      "distribution": "store",
+      "environment": "production",
+      "autoIncrement": true,
+      "ios": {
+        "image": "auto",
+        "buildConfiguration": "Release",
+        "simulator": false
+      },
+      "env": {
+        "PING_APNS_ENVIRONMENT": "production"
+      }
+    }
+  },
+  "submit": {
+    "testflight": {
+      "ios": {
+        "ascAppId": "6843381930",
+        "appleTeamId": "5L74RXWG44"
+      }
+    }
+  }
+}

@@ -1,0 +1,13 @@
+{
+  "platforms": [
+    "ios"
+  ],
+  "apple": {
+    "modules": [
+      "WalkieModule"
+    ],
+    "appDelegateSubscribers": [
+      "WalkieAppDelegate"
+    ]
+  }
+}

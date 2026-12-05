@@ -9,3 +9,7 @@ node_modules/
 ios/
 dist/
 expo-env.d.ts
+
+# Authored native modules are source, unlike the generated root ios project.
+!native-modules/**/ios/
+!native-modules/**/ios/**
