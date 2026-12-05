@@ -1,0 +1,235 @@
+import { afterEach, describe, expect, test } from "bun:test";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { decodeFrame, encodeFrame } from "../src/protocol";
+import { startRelay, type Relay } from "../src/server";
+
+const SECRET = "s3cret";
+let relay: Relay | undefined;
+const sockets: WebSocket[] = [];
+afterEach(() => {
+  for (const s of sockets.splice(0)) s.close();
+  relay?.stop();
+  relay = undefined;
+});
+
+function boot(extra: Partial<Parameters<typeof startRelay>[0]> = {}) {
+  const wakes: string[] = [];
+  relay = startRelay({
+    port: 0,
+    secret: SECRET,
+    waitForStartMs: 200,
+    audioDir: mkdtempSync(join(tmpdir(), "live-srv-")),
+    router: {
+      wake: async (r, m) => {
+        wakes.push(`${r}:${m.msgId}`);
+        return { via: "none", sentAt: Date.now() };
+      },
+      notifyMissed: async () => {},
+      attachControl: () => () => {},
+    },
+    ...extra,
+  });
+  const a = relay.users.create({ name: "Ann", color: "#ff6b4a", eyes: "dots", shape: "round" });
+  const b = relay.users.create({ name: "Bo", color: "#4aa8ff", eyes: "wide", shape: "bean" });
+  relay.users.addFriendship(a.user.id, b.user.id);
+  const q = (id: string, t: string) => `deviceId=${id}&token=${t}&secret=${SECRET}`;
+  return {
+    wakes,
+    ws: `ws://localhost:${relay.port}`,
+    http: `http://localhost:${relay.port}`,
+    A: a.user.id,
+    B: b.user.id,
+    tA: a.token,
+    tB: b.token,
+    qA: q(a.user.id, a.token),
+    qB: q(b.user.id, b.token),
+  };
+}
+
+type Conn = { ws: WebSocket; texts: any[]; frames: number[]; closed: Promise<number> };
+
+function open(url: string): Promise<Conn> {
+  return new Promise((resolve, reject) => {
+    const ws = new WebSocket(url);
+    ws.binaryType = "arraybuffer";
+    sockets.push(ws);
+    const c: Conn = { ws, texts: [], frames: [], closed: new Promise((res) => (ws.onclose = (e) => res(e.code))) };
+    ws.onmessage = (e) => {
+      if (typeof e.data === "string") c.texts.push(JSON.parse(e.data));
+      else c.frames.push(decodeFrame(new Uint8Array(e.data as ArrayBuffer)).seq);
+    };
+    ws.onopen = () => resolve(c);
+    ws.onerror = () => reject(new Error("ws error"));
+  });
+}
+
+const send = (c: Conn, m: unknown) => c.ws.send(JSON.stringify(m));
+const start = (msgId: string, from: string, to: string, mode?: "live" | "message") =>
+  ({ type: "start", msgId, from, to, codec: "pcm16/16000", clientPressAt: 0, ...(mode ? { mode } : {}) });
+const frame = (seq: number) => encodeFrame({ seq, captureOffsetMs: seq * 20, payload: new Uint8Array(640) });
+const tick = (ms = 30) => Bun.sleep(ms);
+
+async function here(ws: string, q: string): Promise<Conn> {
+  const c = await open(`${ws}/ctl?${q}`);
+  send(c, { type: "here", on: true });
+  await tick();
+  return c;
+}
+
+async function friends(http: string, token: string) {
+  const r = await fetch(`${http}/friends?secret=${SECRET}&token=${token}`);
+  return (await r.json()) as any[];
+}
+
+describe("live talk relay", () => {
+  test("presence: /friends shows here; events go to friends; closing the socket drops it", async () => {
+    const t = boot();
+    const evB = await open(`${t.ws}/events?secret=${SECRET}&token=${t.tB}`);
+    const ctlA = await here(t.ws, t.qA);
+    expect((await friends(t.http, t.tB))[0].here).toBe(true);
+    ctlA.ws.close();
+    await tick();
+    expect((await friends(t.http, t.tB))[0].here).toBe(false);
+    expect(evB.texts.filter((e) => e.type === "presence").map((e) => e.here)).toEqual([true, false]);
+  });
+
+  test("presence times out without pings", async () => {
+    const t = boot({ presenceTimeoutMs: 60 });
+    await here(t.ws, t.qA);
+    expect(relay!.presence.isHere(t.A)).toBe(true);
+    await tick(120);
+    expect(relay!.presence.isHere(t.A)).toBe(false);
+  });
+
+  test("latch is rejected unless the friend is here; accepted latches reach both", async () => {
+    const t = boot();
+    const ctlA = await here(t.ws, t.qA);
+    send(ctlA, { type: "latch", with: t.B, on: true });
+    await tick();
+    expect(ctlA.texts.at(-1)).toMatchObject({ type: "latch", on: false, rejected: "friend_not_here" });
+    const ctlB = await here(t.ws, t.qB);
+    send(ctlA, { type: "latch", with: t.B, on: true });
+    await tick();
+    expect(ctlB.texts.at(-1)).toMatchObject({ type: "latch", by: t.A, with: t.B, on: true });
+    expect((await friends(t.http, t.tB))[0]).toMatchObject({ here: true, theirLatch: true, myLatch: false });
+    expect(relay!.live.stretchBetween(t.A, t.B)).toBeString();
+  });
+
+  test("held talk to someone here skips the queue and the wake, and keeps its audio", async () => {
+    const t = boot();
+    await here(t.ws, t.qA);
+    const ctlB = await here(t.ws, t.qB);
+    const tx = await open(`${t.ws}/tx?${t.qA}`);
+    send(tx, start("h1", t.A, t.B));
+    await tick();
+    expect(ctlB.texts.at(-1)).toMatchObject({ type: "incoming", msgId: "h1", from: t.A, senderName: "Ann", live: true });
+    expect(t.wakes).toEqual([]);
+    const rx = await open(`${t.ws}/rx/h1?${t.qB}`);
+    tx.ws.send(frame(0));
+    tx.ws.send(frame(1));
+    send(tx, { type: "end" });
+    expect(await rx.closed).toBe(1000);
+    expect(rx.frames).toEqual([0, 1]);
+    await tick(50);
+    expect(relay!.messages.get("h1")?.durationMs).toBe(40);
+  });
+
+  test("you can talk back while your friend is talking (no queue between you)", async () => {
+    const t = boot();
+    const ctlA = await here(t.ws, t.qA);
+    const ctlB = await here(t.ws, t.qB);
+    const txA = await open(`${t.ws}/tx?${t.qA}`);
+    send(txA, start("a1", t.A, t.B));
+    const txB = await open(`${t.ws}/tx?${t.qB}`);
+    send(txB, start("b1", t.B, t.A));
+    await tick();
+    expect(ctlB.texts.some((m) => m.msgId === "a1")).toBe(true);
+    expect(ctlA.texts.some((m) => m.msgId === "b1")).toBe(true);
+  });
+
+  test("latched talk is a transcript-only utterance; a long stretch gets a summary", async () => {
+    const said: string[] = [];
+    const t = boot({
+      liveGraceMs: 20,
+      transcriber: { transcribe: async () => (said.length ? "and you?" : (said.push("x"), "hello there")) },
+      summarizer: { summarize: async (text) => `SUMMARY(${text})` },
+    });
+    const ctlA = await here(t.ws, t.qA);
+    const ctlB = await here(t.ws, t.qB);
+    const evA = await open(`${t.ws}/events?secret=${SECRET}&token=${t.tA}`);
+    send(ctlA, { type: "latch", with: t.B, on: true });
+    await tick();
+    const stretchId = relay!.live.stretchBetween(t.A, t.B)!;
+    // Make it count as long: pretend it started 3 minutes ago.
+    (relay as any).liveLog["db"].query("UPDATE live_stretches SET started_at = started_at - 180000 WHERE id = ?").run(stretchId);
+    for (const [id, from, to, q] of [["u1", t.A, t.B, t.qA], ["u2", t.B, t.A, t.qB]] as const) {
+      const tx = await open(`${t.ws}/tx?${q}`);
+      send(tx, start(id, from, to, "live"));
+      tx.ws.send(frame(0));
+      send(tx, { type: "end" });
+      await tick();
+    }
+    expect(ctlB.texts.some((m) => m.type === "incoming" && m.msgId === "u1" && m.live)).toBe(true);
+    expect(relay!.messages.get("u1")).toBeUndefined(); // not a message
+    send(ctlA, { type: "latch", with: t.B, on: false });
+    await tick(80);
+    await relay!.liveIdle();
+    const s = relay!.liveLog.get(stretchId)!;
+    expect(s.status).toBe("done");
+    expect(s.utterances.map((u) => [u.speaker, u.text])).toEqual([[t.A, "hello there"], [t.B, "and you?"]]);
+    expect(s.summary).toBe("SUMMARY(Ann: hello there\nBo: and you?)");
+    expect(relay!.liveLog.utterancePath("u1")).toBeUndefined(); // audio deleted
+    const done = evA.texts.filter((e) => e.type === "live").at(-1);
+    expect(done.stretch.status).toBe("done");
+    const page = await (await fetch(`${t.http}/live?with=${t.A}&secret=${SECRET}&token=${t.tB}`)).json();
+    expect(page[0].id).toBe(stretchId);
+  });
+
+  test("a short stretch has no summary", async () => {
+    const t = boot({ liveGraceMs: 10, summarizer: { summarize: async () => "nope" } });
+    const ctlA = await here(t.ws, t.qA);
+    await here(t.ws, t.qB);
+    send(ctlA, { type: "latch", with: t.B, on: true });
+    await tick();
+    const id = relay!.live.stretchBetween(t.A, t.B)!;
+    send(ctlA, { type: "latch", with: t.B, on: false });
+    await tick(50);
+    await relay!.liveIdle();
+    expect(relay!.liveLog.get(id)).toMatchObject({ status: "done", summary: null });
+  });
+
+  test("the receiver leaving mid-utterance turns it into a normal message on the cold path", async () => {
+    const t = boot();
+    const ctlA = await here(t.ws, t.qA);
+    const ctlB = await here(t.ws, t.qB);
+    send(ctlA, { type: "latch", with: t.B, on: true });
+    await tick();
+    const tx = await open(`${t.ws}/tx?${t.qA}`);
+    send(tx, start("u9", t.A, t.B, "live"));
+    tx.ws.send(frame(0));
+    await tick();
+    send(ctlB, { type: "here", on: false });
+    await tick();
+    expect(relay!.live.latchedWith(t.A)).toBeUndefined(); // released
+    expect(t.wakes).toEqual([`${t.B}:u9`]);
+    expect(relay!.messages.get("u9")).toBeDefined();
+    tx.ws.send(frame(1));
+    send(tx, { type: "end" });
+    await tick(50);
+    expect(relay!.messages.get("u9")?.durationMs).toBe(40); // audio kept, from frame 0
+  });
+
+  test("live mode without an open stretch is just a message", async () => {
+    const t = boot();
+    await here(t.ws, t.qA);
+    await here(t.ws, t.qB);
+    const tx = await open(`${t.ws}/tx?${t.qA}`);
+    send(tx, start("m5", t.A, t.B, "live"));
+    tx.ws.send(frame(0));
+    send(tx, { type: "end" });
+    await tick(50);
+    expect(relay!.messages.get("m5")).toBeDefined();
+  });
+});

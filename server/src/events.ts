@@ -1,4 +1,5 @@
 // Per-user realtime event fan-out for the /events socket.
+import type { Stretch } from "./live";
 import type { FriendSummary, PublicUser } from "./users";
 
 export type ServerEvent =
@@ -7,7 +8,13 @@ export type ServerEvent =
   | { type: "friend"; friend: FriendSummary }
   | { type: "profile"; user: PublicUser }
   | { type: "heard"; msgId: string; from: string }
-  | { type: "held"; msgId: string; from: string; to: string };
+  | { type: "held"; msgId: string; from: string; to: string }
+  /** A friend opened or left the app (live talk spec §5.1). */
+  | { type: "presence"; friendId: string; here: boolean }
+  /** Someone in a pair you're part of latched or unlatched (spec §5.3). */
+  | { type: "latch"; by: string; with: string; on: boolean }
+  /** A live stretch started, ended, or got its transcript and summary (spec §5.4). */
+  | { type: "live"; stretch: Stretch };
 
 export class EventHub {
   private subs = new Map<string, Set<(e: ServerEvent) => void>>();

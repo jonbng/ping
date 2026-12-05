@@ -42,6 +42,27 @@ export function openDb(path: string): Database {
       missed_at INTEGER
     );
     CREATE INDEX IF NOT EXISTS messages_pair_time ON messages(from_id, to_id, started_at);
+    CREATE TABLE IF NOT EXISTS live_stretches (
+      id TEXT PRIMARY KEY,
+      a TEXT NOT NULL,
+      b TEXT NOT NULL,
+      started_at INTEGER NOT NULL,
+      ended_at INTEGER,
+      summary TEXT,
+      status TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS live_stretches_pair_time ON live_stretches(a, b, started_at);
+    CREATE TABLE IF NOT EXISTS live_utterances (
+      id TEXT PRIMARY KEY,
+      stretch_id TEXT NOT NULL,
+      speaker TEXT NOT NULL,
+      started_at INTEGER NOT NULL,
+      ended_at INTEGER NOT NULL,
+      audio_path TEXT,
+      text TEXT,
+      status TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS live_utterances_stretch ON live_utterances(stretch_id, started_at);
   `);
   return db;
 }

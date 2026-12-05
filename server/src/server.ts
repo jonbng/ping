@@ -16,6 +16,10 @@ import { FRAME_HEADER_BYTES, parseControl, type ServerControl } from "./protocol
 import type { ControlChannel, WakeResult } from "./push/router";
 import { Registry } from "./registry";
 import { TranscriptionQueue, type Transcriber } from "./transcribe";
+import { framesToPcm } from "./audio";
+import { LiveLog, LiveState, SUMMARY_MIN_MS, transcriptText } from "./live";
+import { Presence } from "./presence";
+import type { Summarizer } from "./summarize";
 
 export interface Waker {
   wake(receiverId: string, m: StoredMessage): Promise<WakeResult>;
@@ -45,6 +49,12 @@ export interface RelayOptions {
   audioDir?: string;
   /** Speech-to-text backend. Without one, transcripts are saved as "none". */
   transcriber?: Transcriber;
+  /** Summaries of long live stretches (live talk spec §6.3). Without one, stretches have no summary. */
+  summarizer?: Summarizer;
+  /** Presence drops after this long without a ping on /ctl. Default 10000. */
+  presenceTimeoutMs?: number;
+  /** A live stretch closes this long after its last latch is released. Default 5000. */
+  liveGraceMs?: number;
   log?: (line: string) => void;
 }
 
@@ -56,13 +66,29 @@ export interface Relay {
   hub: EventHub;
   messages: MessageLog;
   transcriptions: TranscriptionQueue;
+  presence: Presence;
+  live: LiveState;
+  liveLog: LiveLog;
+  liveTranscriptions: TranscriptionQueue;
+  /** Resolves when no stretch is being finished (tests). */
+  liveIdle(): Promise<void>;
   stop(): void;
 }
 
 type WsData =
-  | { kind: "tx"; deviceId: string; msgId?: string; ended?: boolean; idle?: ReturnType<typeof setTimeout> }
+  | {
+      kind: "tx";
+      deviceId: string;
+      msgId?: string;
+      ended?: boolean;
+      idle?: ReturnType<typeof setTimeout>;
+      /** Delivered straight to a receiver who is here, skipping the queue (live talk spec §6.2). */
+      live?: boolean;
+      /** Latched talk: an utterance of this stretch, kept as a transcript only. */
+      stretchId?: string;
+    }
   | { kind: "rx"; deviceId: string; msgId: string; unsubscribe?: () => void; closed?: boolean }
-  | { kind: "ctl"; deviceId: string; detach?: () => void }
+  | { kind: "ctl"; deviceId: string; detach?: () => void; sink?: { send(m: unknown): void } }
   | { kind: "events"; userId?: string; unsubscribe?: () => void };
 
 const jerr = (status: number, error: string) => Response.json({ error }, { status });
@@ -77,8 +103,18 @@ export function startRelay(opts: RelayOptions): Relay {
   const db = openDb(opts.dbPath ?? ":memory:");
   const users = new UserStore(db);
   const hub = new EventHub();
-  const messages = new MessageLog(db, opts.audioDir ?? mkdtempSync(join(tmpdir(), "talkie-audio-")));
-  const api = createApi({ users, hub, messages });
+  const audioDir = opts.audioDir ?? mkdtempSync(join(tmpdir(), "talkie-audio-"));
+  const messages = new MessageLog(db, audioDir);
+  const api = createApi({
+    users,
+    hub,
+    messages,
+    presenceOf: (me, friend) => ({
+      here: presence.isHere(friend),
+      theirLatch: live.latchedWith(friend) === me,
+      myLatch: live.latchedWith(me) === friend,
+    }),
+  });
   const transcriptions = new TranscriptionQueue({
     transcriber: opts.transcriber,
     log,
@@ -98,6 +134,89 @@ export function startRelay(opts: RelayOptions): Relay {
       hub.emit(row.to, e);
     },
   });
+  const liveLog = new LiveLog(db, audioDir);
+  const finishing = new Set<Promise<void>>();
+  const emitStretch = (id: string) => {
+    const s = liveLog.get(id);
+    if (!s) return;
+    hub.emit(s.a, { type: "live", stretch: s });
+    hub.emit(s.b, { type: "live", stretch: s });
+  };
+  // Once a stretch has ended and every utterance is transcribed: summarize long ones, then mark it done.
+  const maybeFinish = (id: string) => {
+    if (!liveLog.readyToFinish(id)) return;
+    const s = liveLog.get(id)!;
+    liveLog.finish(id, null); // claim it, so a second caller doesn't summarize twice
+    const long = s.endedAt !== null && s.endedAt - s.startedAt >= SUMMARY_MIN_MS;
+    const text = transcriptText(s, (u) => users.byId(u)?.name ?? "Someone");
+    if (!long || !opts.summarizer || !text) return emitStretch(id);
+    const job = opts.summarizer
+      .summarize(text)
+      .catch((e) => {
+        log(`[summary] ${id} FAILED ${e}`);
+        return null;
+      })
+      .then((summary) => {
+        liveLog.finish(id, summary);
+        emitStretch(id);
+      })
+      .finally(() => finishing.delete(job));
+    finishing.add(job);
+  };
+  const liveTranscriptions = new TranscriptionQueue({
+    transcriber: opts.transcriber,
+    log,
+    load: async (id) => {
+      const path = liveLog.utterancePath(id);
+      if (!path) return undefined;
+      const f = Bun.file(path);
+      if (!(await f.exists())) return undefined;
+      return { bytes: await f.bytes(), mime: "audio/wav" };
+    },
+    save: (id, status, text) => {
+      const stretchId = liveLog.setUtterance(id, status, text);
+      if (stretchId) maybeFinish(stretchId);
+    },
+  });
+
+  // Live deliveries still streaming, by msgId: if the receiver leaves, they fall back to the cold path.
+  const liveInFlight = new Map<string, Extract<WsData, { kind: "tx" }>>();
+  const presence: Presence = new Presence({
+    timeoutMs: opts.presenceTimeoutMs,
+    onChange: (id, here) => {
+      log(`[presence] ${id} ${here ? "here" : "gone"}`);
+      for (const f of users.friendsOf(id)) hub.emit(f.id, { type: "presence", friendId: id, here });
+      if (here) return;
+      live.release(id);
+      for (const d of [...liveInFlight.values()]) {
+        const m = d.msgId ? store.get(d.msgId) : undefined;
+        if (m && m.to === id) fallBackToCold(d);
+      }
+    },
+  });
+  const live: LiveState = new LiveState({
+    graceMs: opts.liveGraceMs,
+    onLatch: (by, w, on) => {
+      const e: ServerEvent = { type: "latch", by, with: w, on };
+      for (const u of [by, w]) {
+        hub.emit(u, e);
+        presence.send(u, { type: "latch", by, with: w, on });
+      }
+    },
+    onOpened: (a, b, at) => {
+      const id = liveLog.open(a, b, at);
+      log(`[live] stretch ${id} ${a} ↔ ${b} open`);
+      emitStretch(id);
+      return id;
+    },
+    onClosed: (id, _a, _b, at) => {
+      liveLog.close(id, at);
+      log(`[live] stretch ${id} closed`);
+      emitStretch(id);
+      maybeFinish(id);
+    },
+  });
+
   const registry = opts.registry ?? new Registry();
   const metrics = new MetricsBook(opts.metricsFile, log);
 
@@ -178,12 +297,23 @@ export function startRelay(opts: RelayOptions): Relay {
     if (!data.msgId || data.ended) return;
     data.ended = true;
     const msgId = data.msgId;
+    liveInFlight.delete(msgId);
     store.end(msgId, truncated);
     queue.onMessageEnded(msgId);
-    queue.setTransmitting(data.deviceId, false);
+    if (!data.stretchId) queue.setTransmitting(data.deviceId, false);
     const m = store.get(msgId);
-    log(`[tx] ${msgId} end${truncated ? " (truncated)" : ""} frames=${m?.frames.length}`);
+    log(`[tx] ${msgId} end${truncated ? " (truncated)" : ""} frames=${m?.frames.length}${data.stretchId ? " (live)" : ""}`);
     if (!m) return;
+    if (data.stretchId) {
+      // Latched talk: a transcript-only utterance of the stretch (live talk spec §6.3).
+      if (m.frames.length === 0 || m.codec !== "pcm16/16000") return;
+      const stretchId = data.stretchId;
+      liveLog
+        .addUtterance({ id: msgId, stretchId, speaker: m.from, startedAt: m.startedAt, endedAt: m.endedAt ?? Date.now(), pcm: framesToPcm(m.frames) })
+        .then(() => liveTranscriptions.enqueue(msgId))
+        .catch((err) => log(`[live] utterance ${msgId} FAILED ${err}`));
+      return;
+    }
     // Persisting is async; the delivery queue above must not wait for it.
     messages
       .ended(m)
@@ -210,6 +340,25 @@ export function startRelay(opts: RelayOptions): Relay {
       log(`[tx] ${data.msgId} no frames for ${txIdleMs} ms`);
       endTx(data, true);
     }, txIdleMs);
+  };
+
+  // The receiver left while live audio was streaming to it (live talk spec §5.3, §6.2): deliver the rest the
+  // cold way. The relay buffered it from frame 0, so the whole utterance arrives (words heard live may repeat).
+  const fallBackToCold = (d: Extract<WsData, { kind: "tx" }>) => {
+    const m = d.msgId ? store.get(d.msgId) : undefined;
+    if (!m || !d.live) return;
+    liveInFlight.delete(m.msgId);
+    d.live = false;
+    if (d.stretchId) {
+      d.stretchId = undefined; // it becomes a normal message, with its audio kept
+      messages.started({ msgId: m.msgId, from: m.from, to: m.to, codec: m.codec, startedAt: m.startedAt });
+      const started: ServerEvent = { type: "message", phase: "started", msgId: m.msgId, from: m.from, to: m.to, at: Date.now() };
+      hub.emit(m.from, started);
+      hub.emit(m.to, started);
+    }
+    log(`[live] ${m.msgId}: ${m.to} left; falling back to the cold path`);
+    queue.enqueue(m.to, m.msgId);
+    if (m.endedAt !== undefined) queue.onMessageEnded(m.msgId);
   };
 
   const expected = Buffer.from(opts.secret);
@@ -321,6 +470,16 @@ export function startRelay(opts: RelayOptions): Relay {
         return srv.upgrade(req, { data }) ? undefined : jerr(400, "upgrade_failed");
       }
 
+      if (req.method === "GET" && url.pathname === "/live") {
+        if (!me) return unauthorized();
+        const other = url.searchParams.get("with");
+        if (!other) return jerr(400, "bad_request");
+        if (!users.areFriends(me.id, other)) return jerr(403, "not_friends");
+        const before = Number(url.searchParams.get("before") ?? "");
+        const limit = Number(url.searchParams.get("limit") ?? "");
+        return Response.json(liveLog.page(me.id, other, Number.isFinite(before) && before > 0 ? before : undefined, limit || 20));
+      }
+
       const apiRes = await api(req, url, me);
       if (apiRes) return apiRes;
 
@@ -391,8 +550,15 @@ export function startRelay(opts: RelayOptions): Relay {
           if (!d.userId) return ws.close(4401);
           d.unsubscribe = hub.subscribe(d.userId, (e) => ws.send(JSON.stringify(e)));
         } else if (d.kind === "ctl") {
-          d.detach = opts.router.attachControl(d.deviceId, { send: (m) => sendJson(ws, m) });
-          log(`[ctl] ${d.deviceId} attached (warm)`);
+          const sink = { send: (m: unknown) => ws.send(JSON.stringify(m)) };
+          d.sink = sink;
+          const detachRouter = opts.router.attachControl(d.deviceId, { send: (m) => sendJson(ws, m) });
+          const detachPresence = presence.attach(d.deviceId, sink);
+          d.detach = () => {
+            detachRouter();
+            detachPresence();
+          };
+          log(`[ctl] ${d.deviceId} attached`);
         } else if (d.kind === "rx") {
           store
             .subscribe(
@@ -447,6 +613,23 @@ export function startRelay(opts: RelayOptions): Relay {
           sendJson(ws, { type: "error", code: "bad_request", message: String(e) });
           return;
         }
+        if (d.kind === "ctl" && d.sink) {
+          const sink = d.sink;
+          presence.ping(d.deviceId, sink);
+          if (c.type === "here") return presence.set(d.deviceId, sink, c.on);
+          if (c.type === "latch") {
+            if (!c.on) return live.latch(d.deviceId, c.with, false);
+            const why = !users.areFriends(d.deviceId, c.with)
+              ? "not_friends"
+              : !presence.isHere(d.deviceId)
+                ? "not_here"
+                : !presence.isHere(c.with)
+                  ? "friend_not_here"
+                  : null;
+            if (why) return sink.send({ type: "latch", by: d.deviceId, with: c.with, on: false, rejected: why });
+            return live.latch(d.deviceId, c.with, true);
+          }
+        }
         if (c.type === "ping") return sendJson(ws, { type: "pong", t: c.t, serverTime: Date.now() });
         if (d.kind !== "tx") return;
         if (c.type === "start") {
@@ -472,13 +655,33 @@ export function startRelay(opts: RelayOptions): Relay {
           d.msgId = c.msgId;
           armTxIdle(d);
           metrics.server(c.msgId, { relayStart: Date.now() });
-          log(`[tx] ${c.msgId} start ${c.from} → ${c.to}`);
-          messages.started({ msgId: c.msgId, from: c.from, to: c.to, codec: c.codec, startedAt: Date.now() });
-          queue.setTransmitting(c.from, true);
-          queue.enqueue(c.to, c.msgId);
-          const started: ServerEvent = { type: "message", phase: "started", msgId: c.msgId, from: c.from, to: c.to, at: Date.now() };
-          hub.emit(c.from, started);
-          hub.emit(c.to, started);
+          // Both here: live, straight over the receiver's /ctl (live talk spec §6.2). Latched talk is an
+          // utterance of the pair's open stretch; without one (the latch was just released) it's a message.
+          d.live = presence.isHere(c.from) && presence.isHere(c.to);
+          d.stretchId = d.live && c.mode === "live" ? live.stretchBetween(c.from, c.to) : undefined;
+          log(`[tx] ${c.msgId} start ${c.from} → ${c.to}${d.live ? (d.stretchId ? " (live, latched)" : " (live)") : ""}`);
+          if (!d.stretchId) {
+            messages.started({ msgId: c.msgId, from: c.from, to: c.to, codec: c.codec, startedAt: Date.now() });
+            queue.setTransmitting(c.from, true);
+            const started: ServerEvent = { type: "message", phase: "started", msgId: c.msgId, from: c.from, to: c.to, at: Date.now() };
+            hub.emit(c.from, started);
+            hub.emit(c.to, started);
+          }
+          if (d.live) {
+            liveInFlight.set(c.msgId, d);
+            const sent = presence.send(c.to, {
+              type: "incoming",
+              msgId: c.msgId,
+              from: c.from,
+              senderName: users.byId(c.from)?.name ?? c.senderName ?? c.from,
+              serverSentAt: Date.now(),
+              live: true,
+            });
+            metrics.server(c.msgId, { pushSent: Date.now(), pushVia: "live" });
+            if (!sent) fallBackToCold(d);
+          } else {
+            queue.enqueue(c.to, c.msgId);
+          }
         } else if (c.type === "end") {
           endTx(d, false);
         }
@@ -504,6 +707,11 @@ export function startRelay(opts: RelayOptions): Relay {
     metrics.sweep(600_000);
   }, 60_000);
   for (const id of messages.pendingTranscripts()) transcriptions.enqueue(id);
+  liveLog.closeAbandoned();
+  void liveLog.pendingUtterances().then((ids) => {
+    for (const id of ids) liveTranscriptions.enqueue(id);
+    for (const id of liveLog.pendingStretches()) maybeFinish(id);
+  });
   return {
     port: server.port!,
     store,
@@ -512,7 +720,16 @@ export function startRelay(opts: RelayOptions): Relay {
     hub,
     messages,
     transcriptions,
+    presence,
+    live,
+    liveLog,
+    liveTranscriptions,
+    async liveIdle() {
+      await liveTranscriptions.idle();
+      while (finishing.size) await Promise.all([...finishing]);
+    },
     stop() {
+      live.stop();
       clearInterval(sweeper);
       for (const t of graceTimers.values()) clearTimeout(t);
       graceTimers.clear();
