@@ -8,7 +8,6 @@ import android.os.Build
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
-import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import kotlin.math.PI
@@ -27,7 +26,7 @@ private fun idHash(id: String): Int {
   return h
 }
 
-/** The knock's pitch for a friend: stable, 440–880 Hz (spec §6.4, until sound IDs ship). */
+/** The knock's pitch for a friend: stable, 440–880 Hz. The fallback when a friend has no usable sound ID. */
 fun knockPitchHz(friendId: String): Int = 440 + Math.floorMod(idHash(friendId), 441)
 
 /**
@@ -96,60 +95,8 @@ fun pcm16Wav(samples: ShortArray, sampleRate: Int): ByteArray {
   return b.array()
 }
 
-/** The samples of a PCM16 mono WAV at [sampleRate], or null if it's anything else. */
-fun parsePcm16MonoWav(bytes: ByteArray, sampleRate: Int): ShortArray? {
-  if (bytes.size < 12) return null
-  val b = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
-  fun tag(at: Int) = String(bytes, at, 4, Charsets.US_ASCII)
-  if (tag(0) != "RIFF" || tag(8) != "WAVE") return null
-  var pos = 12
-  var fmtOk = false
-  while (pos + 8 <= bytes.size) {
-    val id = tag(pos)
-    val len = b.getInt(pos + 4)
-    val body = pos + 8
-    if (len < 0 || len > bytes.size - body) return null
-    when (id) {
-      "fmt " -> {
-        if (len < 16) return null
-        fmtOk = b.getShort(body).toInt() == 1 && b.getShort(body + 2).toInt() == 1 &&
-          b.getInt(body + 4) == sampleRate && b.getShort(body + 14).toInt() == 16
-        if (!fmtOk) return null
-      }
-      "data" -> {
-        if (!fmtOk || len % 2 != 0) return null
-        val out = ShortArray(len / 2)
-        for (i in out.indices) out[i] = b.getShort(body + i * 2)
-        return out
-      }
-    }
-    pos = body + len + (len and 1)
-  }
-  return null
-}
-
-const val MAX_SOUND_ID_BYTES = 256 * 1024
 /** The loudest sample a sound ID may have: half of full scale. */
 const val SOUND_ID_PEAK = Short.MAX_VALUE / 2
-
-/**
- * A cached sound ID ready to play, or null if it's unusable: over [MAX_SOUND_ID_BYTES], not PCM16 mono at
- * [sampleRate], malformed, or silent. Truncated to 1 s, peak scaled down to at most half of full scale
- * (never up), with 30 ms edge fades.
- */
-fun loadSoundId(bytes: ByteArray, sampleRate: Int): ShortArray? {
-  if (bytes.size > MAX_SOUND_ID_BYTES) return null
-  val all = parsePcm16MonoWav(bytes, sampleRate) ?: return null
-  val pcm = if (all.size > sampleRate) all.copyOf(sampleRate) else all
-  val peak = pcm.maxOfOrNull { abs(it.toInt()) } ?: 0
-  if (peak == 0) return null
-  if (peak > SOUND_ID_PEAK) {
-    val k = SOUND_ID_PEAK.toDouble() / peak
-    for (i in pcm.indices) pcm[i] = (pcm[i] * k).toInt().toShort() // truncates toward 0: stays within the cap
-  }
-  fadeEdges(pcm, 0, pcm.size, sampleRate * KNOCK_FADE_MS / 1000)
-  return pcm
-}
 
 /**
  * Runs [play] under a volume lease, only if the lease is ok (fail closed: if Talkie couldn't confirm its
@@ -166,7 +113,32 @@ fun playIfVolumeOk(acquire: () -> VolumeArbiter.Lease, play: () -> Unit): Boolea
   }
 }
 
-/** The Sound ID knock and the Buzz for a held message (spec §6.4). */
+/** A friend's sound: their sound ID from its recipe, or the knock if there's no usable recipe. */
+fun soundPcm(recipeJson: String?, friendId: String, sampleRate: Int = 16_000): ShortArray =
+  parseSoundRecipe(recipeJson)?.let { renderSoundId(it, sampleRate) } ?: knockPcm(knockPitchHz(friendId), sampleRate)
+
+/** Loudness (0..1, the LevelMeter curve) of each 50 ms of [pcm], for the blob's wobble while a sound plays. */
+fun soundLevels(pcm: ShortArray, sampleRate: Int = 16_000): FloatArray {
+  val win = sampleRate / 20
+  val meter = mutableListOf<Float>()
+  var i = 0
+  while (i < pcm.size) {
+    val end = min(pcm.size, i + win)
+    val bytes = ByteArray((end - i) * 2)
+    for (j in i until end) {
+      bytes[2 * (j - i)] = (pcm[j].toInt() and 0xFF).toByte()
+      bytes[2 * (j - i) + 1] = (pcm[j].toInt() shr 8).toByte()
+    }
+    meter.add(min(1f, kotlin.math.sqrt(Pcm.rms(bytes)) * 1.6f))
+    i = end
+  }
+  return meter.toFloatArray()
+}
+
+/** The fixed sound for onboarding's "here's what you'll hear" step: nobody's in particular. */
+val SAMPLE_SOUND = SoundRecipe("marimba", "updown", "mid")
+
+/** Sound IDs, the knock fallback and the Buzz for a held or missed message (safety spec §6.4, sound IDs spec §7). */
 object Knock {
   private const val SAMPLE_RATE = 16_000
   private val inFlight = mutableSetOf<String>()
@@ -187,7 +159,7 @@ object Knock {
   }
 
   /**
-   * SOUND_ID → the cached sound ID or the knock; BUZZ → the friend's vibration; otherwise nothing. Doesn't
+   * SOUND_ID → the friend's sound ID, or the knock without a usable one; BUZZ → the friend's vibration; otherwise nothing. Doesn't
    * block. [onStarted] runs once the sound or vibration has started; [onDone] always runs once it's over.
    */
   fun play(ctx: Context, friendId: String, level: Level, onStarted: () -> Unit = {}, onDone: () -> Unit = {}) {
@@ -203,21 +175,37 @@ object Knock {
     }
   }
 
-  private fun soundFor(ctx: Context, friendId: String): ShortArray {
-    // Only ever a local read: sound IDs are cached at friend sync, never fetched at wake.
-    val f = File(File(ctx.filesDir, "sounds"), "$friendId.wav")
-    if (!friendId.contains('/') && f.isFile && f.length() in 45..MAX_SOUND_ID_BYTES) {
-      try {
-        loadSoundId(f.readBytes(), SAMPLE_RATE)?.let { return it }
-        WalkieLog.i("knock", "unusable sound for $friendId; using the knock")
-      } catch (e: Exception) {
-        WalkieLog.i("knock", "sound read failed: ${e.message}")
+  /** Only ever a local read: recipes are synced from JS into Prefs, never fetched at wake. */
+  private fun soundFor(ctx: Context, friendId: String): ShortArray =
+    soundPcm(try { Prefs.of(ctx).friendSound(friendId) } catch (e: Exception) { null }, friendId, SAMPLE_RATE)
+
+  /**
+   * Plays a recipe at the Sound ID level (maker previews and in-app moments). Blocks until it's done; call it
+   * off the main thread. [onLevel] gets the loudness every 50 ms while it plays. Returns whether it played.
+   */
+  fun playRecipe(ctx: Context, recipe: SoundRecipe, onLevel: (Float) -> Unit = {}): Boolean {
+    val pcm = renderSoundId(recipe, SAMPLE_RATE)
+    val levels = soundLevels(pcm, SAMPLE_RATE)
+    var started = false
+    var last = -1
+    playPcmAtSoundLevel(ctx.applicationContext, pcm, { started = true }) { head ->
+      val i = min(levels.size - 1, head / (SAMPLE_RATE / 20))
+      if (i != last) {
+        last = i
+        onLevel(levels[i])
       }
     }
-    return knockPcm(knockPitchHz(friendId), SAMPLE_RATE)
+    onLevel(0f)
+    return started
   }
 
-  private fun playSound(ctx: Context, friendId: String, onStarted: () -> Unit) {
+  private fun playSound(ctx: Context, friendId: String, onStarted: () -> Unit) =
+    playPcmAtSoundLevel(ctx, null, onStarted, friendId = friendId) {}
+
+  /** [pcm], or the friend's sound when null, at the Sound ID level on the current route. */
+  private fun playPcmAtSoundLevel(
+    ctx: Context, pcm: ShortArray?, onStarted: () -> Unit, friendId: String? = null, onHead: (Int) -> Unit,
+  ) {
     // Never raises the system volume: on the speaker the loudener makes it loud; in-ear, a track gain caps it.
     val prefs = Prefs.of(ctx)
     val route = try { InputsReader(ctx, prefs).currentRoute() } catch (_: Exception) { null }
@@ -226,14 +214,14 @@ object Knock {
     val played = playIfVolumeOk({
       if (inEar) VolumeSession.inEar(ctx, route).let { (lease, g) -> gain *= g; lease } else VolumeSession.observe(ctx)
     }) {
-      val pcm = soundFor(ctx, friendId)
-      if (route == Route.SPEAKER) prefs.loudness.loudener().process(pcm)
-      playPcm(pcm, gain, onStarted)
+      val out = pcm?.copyOf() ?: soundFor(ctx, friendId!!)
+      if (route == Route.SPEAKER) prefs.loudness.loudener().process(out)
+      playPcm(out, gain, onStarted, onHead)
     }
-    if (!played) WalkieLog.i("knock", "volume not confirmed; knock skipped for $friendId")
+    if (!played) WalkieLog.i("knock", "volume not confirmed; sound skipped for ${friendId ?: "a preview"}")
   }
 
-  private fun playPcm(pcm: ShortArray, gain: Float, onStarted: () -> Unit) {
+  private fun playPcm(pcm: ShortArray, gain: Float, onStarted: () -> Unit, onHead: (Int) -> Unit = {}) {
     var track: AudioTrack? = null
     try {
       track = AudioTrack.Builder()
@@ -259,7 +247,10 @@ object Knock {
       track.play()
       onStarted()
       val deadline = System.currentTimeMillis() + pcm.size * 1000L / SAMPLE_RATE + 500
-      while (track.playbackHeadPosition < pcm.size && System.currentTimeMillis() < deadline) Thread.sleep(10)
+      while (track.playbackHeadPosition < pcm.size && System.currentTimeMillis() < deadline) {
+        onHead(track.playbackHeadPosition)
+        Thread.sleep(10)
+      }
     } catch (e: Exception) {
       WalkieLog.i("knock", "play failed: ${e.message}")
     } finally {

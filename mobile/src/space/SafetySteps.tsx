@@ -33,7 +33,7 @@ export function SafetySteps({ visible, titleTop, formTop, onDone }: Props) {
 
   // The knock plays by itself when its step comes up.
   useEffect(() => {
-    if (visible && step === 2) Walkie.playSampleKnock().catch((e) => console.warn("sample knock failed", e));
+    if (visible && step === 2) Walkie.playSampleSound().catch((e) => console.warn("sample knock failed", e));
   }, [visible, step]);
 
   const run = async (fn: () => Promise<void>) => {
@@ -106,7 +106,7 @@ export function SafetySteps({ visible, titleTop, formTop, onDone }: Props) {
         sub="you'll hear it when a message waits for later">
         <View style={styles.row}>
           <Go label="again" light busy={busy}
-            onPress={() => void Walkie.playSampleKnock().catch((e) => console.warn("sample knock failed", e))} />
+            onPress={() => void Walkie.playSampleSound().catch((e) => console.warn("sample knock failed", e))} />
           <Go label="done" busy={busy} onPress={onFinish} />
         </View>
       </Step>

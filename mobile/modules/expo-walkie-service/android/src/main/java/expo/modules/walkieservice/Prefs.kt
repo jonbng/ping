@@ -234,6 +234,25 @@ class Prefs(private val store: KeyValueStore) {
   fun setHeldCount(friendId: String, n: Int) =
     store.putString("safety.heldCount.$friendId", if (n == 0) null else n.toString())
 
+  /** A friend's sound ID recipe (JSON), synced from JS (sound IDs spec §7.2); null if unknown. */
+  fun friendSound(friendId: String): String? = try {
+    store.getString("sound.friends")?.let { JSONObject(it).optString(friendId).ifEmpty { null } }
+  } catch (e: Exception) {
+    null
+  }
+
+  /** Replaces every friend's recipe: friends missing from [map] are forgotten. */
+  fun setFriendSounds(map: Map<String, String>) {
+    val o = JSONObject()
+    for ((id, json) in map) o.put(id, json)
+    store.putString("sound.friends", o.toString())
+  }
+
+  /** When a friend's arrive sound last played (sound IDs spec §5.3), 0 if never. */
+  fun lastArriveSoundMs(friendId: String): Long = store.getString("sound.arriveMs.$friendId")?.toLongOrNull() ?: 0L
+
+  fun setLastArriveSoundMs(friendId: String, ms: Long) = store.putString("sound.arriveMs.$friendId", ms.toString())
+
   var safetyOnboarded: Boolean
     get() = store.getString("safety.onboarded") == "1"
     set(v) = store.putString("safety.onboarded", if (v) "1" else null)

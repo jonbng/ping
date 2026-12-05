@@ -317,8 +317,21 @@ class WalkieModule : Module() {
       OverrideTile.requestUpdate(ctx)
     }
 
-    AsyncFunction("playSampleKnock") {
-      Knock.play(ctx, "sample", Level.SOUND_ID)
+    // Sound IDs (spec 2026-12-05-sound-ids-design.md §7.3).
+    AsyncFunction("setFriendSounds") { map: Map<String, String> ->
+      Prefs.of(ctx).setFriendSounds(map)
+    }
+
+    // Resolves whether it played. Runs on its own thread: a sound takes up to a second.
+    AsyncFunction("playSoundId") { recipeJson: String, opts: Map<String, Any?>?, promise: Promise ->
+      val recipe = parseSoundRecipe(recipeJson) ?: return@AsyncFunction promise.resolve(false)
+      val friendId = opts?.get("friendId") as? String
+      val moment = opts?.get("moment") as? String ?: "maker"
+      playSoundAsync(recipe, friendId, moment, promise)
+    }
+
+    AsyncFunction("playSampleSound") { promise: Promise ->
+      playSoundAsync(SAMPLE_SOUND, null, "maker", promise)
     }
 
     AsyncFunction("getRecentDecisions") { n: Int ->
@@ -359,6 +372,26 @@ class WalkieModule : Module() {
 
     AsyncFunction("openBatteryOptimizationSettings") {
       BatteryOptimization.openSettings(ctx)
+    }
+  }
+
+  /** Plays [recipe] off the module queue, wobbling [friendId]'s blob through onLevel events. */
+  private fun playSoundAsync(recipe: SoundRecipe, friendId: String?, moment: String, promise: Promise) {
+    val ctx = appContext.reactContext?.applicationContext ?: return promise.resolve(false)
+    try {
+      Thread({
+        val played = try {
+          Knock.playRecipe(ctx, recipe) { level ->
+            WalkieBus.emit("onLevel", mapOf("msgId" to "", "role" to "sound", "friendId" to (friendId ?: ""), "level" to level.toDouble()))
+          }
+        } catch (e: Exception) {
+          WalkieLog.i("sound", "play failed ($moment): ${e.message}")
+          false
+        }
+        promise.resolve(played)
+      }, "walkie-sound").start()
+    } catch (e: Exception) {
+      promise.resolve(false)
     }
   }
 }

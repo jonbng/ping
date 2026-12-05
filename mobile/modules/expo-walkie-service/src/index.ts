@@ -6,6 +6,7 @@ import type {
   OverrideKind,
   SafetyState,
   SleepWindows,
+  SoundMoment,
   WalkieConfig,
   WalkieEvents,
 } from "./types";
@@ -56,8 +57,16 @@ declare class ExpoWalkieServiceModule extends NativeModule<WalkieEvents> {
    * else rejects with E_BAD_ARG. "quietUntilHome" rejects with E_NO_HOME when no home is saved.
    */
   setOverride(kind: OverrideKind | null, minutes?: number): Promise<void>;
-  /** Plays the Sound ID knock once (onboarding sample). */
-  playSampleKnock(): Promise<void>;
+  /** Replaces the friends' sound ID recipes (JSON by friend id) the phone plays for held and missed messages. */
+  setFriendSounds(map: Record<string, string>): Promise<void>;
+  /**
+   * Plays a sound ID recipe at the Sound ID level; resolves whether it played. While it plays, onLevel events
+   * come with role "sound" and the friendId (empty for your own). "maker" is you asking to hear it; the other
+   * moments stay quiet when the phone shouldn't make sound (sound IDs spec §5.3).
+   */
+  playSoundId(recipeJson: string, opts?: { friendId?: string; moment?: SoundMoment }): Promise<boolean>;
+  /** Plays the fixed onboarding sample sound ("here's what you'll hear when a message waits"). */
+  playSampleSound(): Promise<boolean>;
   /** The last n decision records (JSON strings), newest first. */
   getRecentDecisions(n: number): Promise<string[]>;
   /** The user opened this friend: clears the held notification and its count. */
@@ -90,7 +99,10 @@ export const setBold = (bold: boolean) => Walkie.setBold(bold);
 export const setSafetyOnboarded = (done: boolean) => Walkie.setSafetyOnboarded(done);
 export const markHomeHere = () => Walkie.markHomeHere();
 export const setOverride = (kind: OverrideKind | null, minutes?: number) => Walkie.setOverride(kind, minutes);
-export const playSampleKnock = () => Walkie.playSampleKnock();
+export const playSampleSound = () => Walkie.playSampleSound();
+export const setFriendSounds = (map: Record<string, string>) => Walkie.setFriendSounds(map);
+export const playSoundId = (recipeJson: string, opts?: { friendId?: string; moment?: SoundMoment }) =>
+  Walkie.playSoundId(recipeJson, opts);
 export const getRecentDecisions = (n: number) => Walkie.getRecentDecisions(n);
 export const clearHeld = (friendId: string) => Walkie.clearHeld(friendId);
 export const setReplayVolume = (on: boolean) => Walkie.setReplayVolume(on);
