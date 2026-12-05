@@ -5,6 +5,7 @@ Voice-first walkie-talkie messaging. Design: [docs/superpowers/specs/2026-12-05-
 ```
 server/   Bun relay: buffers each message from the button press, queues per receiver, wakes via FCM or warm socket
 mobile/   Expo app (SDK 58) + local native module mobile/modules/expo-walkie-service (Android, Kotlin)
+website/  Next.js 16 one-pager: logo, name, tagline
 ```
 
 ## Milestone 1a: Android PoC
