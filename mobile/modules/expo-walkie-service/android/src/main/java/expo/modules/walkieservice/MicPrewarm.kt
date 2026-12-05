@@ -31,6 +31,9 @@ object MicPrewarm {
   /** Rebuild after a message ends, a permission grant or a mic-source change. */
   fun refresh() = slot.replace()
 
+  /** Touch-down: rebuild only if no usable constructed AudioRecord is held. Never starts recording. */
+  fun ensure() = slot.ensure()
+
   /** A ready AudioRecord for [source], or null (the caller constructs one). Call [refresh] when done talking. */
   fun take(source: Int): AudioRecord? {
     val (s, rec) = slot.take() ?: return null
