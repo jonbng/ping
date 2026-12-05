@@ -54,4 +54,20 @@ describe("MetricsBook", () => {
     book.sweep(600_000);
     expect(book.size).toBe(1);
   });
+
+  test("recent returns completed entries oldest first, capped", () => {
+    const book = new MetricsBook(undefined, () => {});
+    const complete = (id: string) => {
+      book.server(id, { relayStart: 10_000, pushSent: 10_050, pushVia: "fcm", rxAccepted: 10_600 });
+      book.report(id, "sender", { rttMs: 40, marks: { press: 0, startSent: 5, mic: 180 } });
+      book.report(id, "receiver", { rttMs: 60, marks: { woken: 0, rxConnected: 200, firstAudioOut: 450 } });
+    };
+    complete("a");
+    complete("b");
+    book.server("incomplete", { relayStart: 1, pushSent: 2, pushVia: "fcm" });
+    complete("c");
+    expect(book.recent(10).map((e) => e.msgId)).toEqual(["a", "b", "c"]);
+    expect(book.recent(2).map((e) => e.msgId)).toEqual(["b", "c"]);
+    for (const e of book.recent(10)) expect(typeof e.breakdown.total).toBe("number");
+  });
 });

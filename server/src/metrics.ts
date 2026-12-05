@@ -66,12 +66,25 @@ export function formatLine(msgId: string, b: Breakdown, via: string): string {
   );
 }
 
+export interface MetricsEntry {
+  msgId: string;
+  at: string;
+  createdAt: number;
+  server: ServerMarks;
+  sender: DeviceReport;
+  receiver: DeviceReport;
+  breakdown: Breakdown;
+}
+
+const RECENT_CAP = 200;
+
 /** Collects server marks + both device reports per message; logs once all three are in. */
 export class MetricsBook {
   private readonly entries = new Map<
     string,
     { createdAt: number; server?: ServerMarks; sender?: DeviceReport; receiver?: DeviceReport; done?: boolean }
   >();
+  private readonly completed: MetricsEntry[] = [];
 
   constructor(
     private readonly file?: string,
@@ -87,6 +100,11 @@ export class MetricsBook {
   sweep(maxAgeMs: number): void {
     const t = this.now();
     for (const [id, e] of this.entries) if (t - e.createdAt > maxAgeMs) this.entries.delete(id);
+  }
+
+  /** The last min(n, 200) completed entries, oldest first (read by the bench script). */
+  recent(n: number): MetricsEntry[] {
+    return this.completed.slice(-Math.max(0, Math.min(n, RECENT_CAP)));
   }
 
   server(msgId: string, patch: Partial<ServerMarks>) {
@@ -112,9 +130,20 @@ export class MetricsBook {
     e.done = true;
     const b = computeBreakdown(e.server, e.sender, e.receiver);
     this.log(formatLine(msgId, b, e.server.pushVia));
+    const entry: MetricsEntry = {
+      msgId,
+      at: new Date().toISOString(),
+      createdAt: e.createdAt,
+      server: e.server,
+      sender: e.sender,
+      receiver: e.receiver,
+      breakdown: b,
+    };
+    this.completed.push(entry);
+    if (this.completed.length > RECENT_CAP) this.completed.shift();
     if (this.file) {
       mkdirSync(dirname(this.file), { recursive: true });
-      appendFileSync(this.file, JSON.stringify({ msgId, at: new Date().toISOString(), ...e, breakdown: b }) + "\n");
+      appendFileSync(this.file, JSON.stringify(entry) + "\n");
     }
   }
 }

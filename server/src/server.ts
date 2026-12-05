@@ -124,6 +124,8 @@ export function startRelay(opts: RelayOptions): Relay {
         return srv.upgrade(req, { data }) ? undefined : new Response("upgrade failed", { status: 400 });
       }
 
+      if (req.method === "GET" && url.pathname === "/metrics/recent")
+        return Response.json(metrics.recent(Number(url.searchParams.get("n") ?? 20) || 20));
       if (req.method !== "POST") return new Response("not found", { status: 404 });
       const b = await body(req);
       switch (url.pathname) {
