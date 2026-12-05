@@ -33,7 +33,7 @@ export type ServerEvent =
   | { type: "transcript"; msgId: string; status: "done" | "failed" | "none"; text?: string }
   | { type: "friend"; friend: FriendSummary }
   | { type: "profile"; user: PublicUser }
-  | { type: "heard"; msgId: string };
+  | { type: "heard"; msgId: string; from: string };
 
 export class ApiError extends Error {
   constructor(

@@ -55,17 +55,42 @@ test("valid identity → configure called with token, ready", async () => {
   expect(useStore.getState().friends[0].id).toBe("u2");
 });
 
-test("applyEvent: ended bumps order; heard recounts unheard", () => {
+const unheard = (id: string) => useStore.getState().friends.find((f) => f.id === id)!.unheard;
+function seed() {
   const s = useStore.getState();
   s.setMe(me);
-  s.setFriends([friend, { ...friend, id: "u3", lastMessageAt: 9 }]);
+  s.setFriends([{ ...friend, unheard: 0 }, { ...friend, id: "u3", lastMessageAt: 9, unheard: 0 }]);
+  return s;
+}
+
+test("ended to me increments unheard and bumps order with no thread loaded", () => {
+  const s = seed();
+  s.applyEvent({ type: "message", phase: "ended", msgId: "m2", from: "u2", to: "u1", at: 20, durationMs: 5 });
+  expect(unheard("u2")).toBe(1);
+  expect(useStore.getState().order[0]).toBe("u2");
+});
+
+test("ended from me does not change unheard", () => {
+  const s = seed();
+  s.applyEvent({ type: "message", phase: "ended", msgId: "m3", from: "u1", to: "u2", at: 20 });
+  expect(unheard("u2")).toBe(0);
+});
+
+test("heard decrements with no thread loaded, floor 0", () => {
+  const s = seed();
+  s.applyEvent({ type: "message", phase: "ended", msgId: "m2", from: "u2", to: "u1", at: 20 });
+  s.applyEvent({ type: "heard", msgId: "m2", from: "u2" });
+  expect(unheard("u2")).toBe(0);
+  s.applyEvent({ type: "heard", msgId: "m2", from: "u2" });
+  expect(unheard("u2")).toBe(0);
+});
+
+test("heard marks loaded row heard", () => {
+  const s = seed();
   s.setThread("u2", [
     { id: "m1", from: "u2", to: "u1", startedAt: 1, endedAt: 2, durationMs: 1, truncated: false,
       transcript: null, transcriptStatus: "none", heard: false, levels: "" },
   ]);
-  s.applyEvent({ type: "message", phase: "ended", msgId: "m2", from: "u2", to: "u1", at: 20, durationMs: 5 });
-  expect(useStore.getState().order[0]).toBe("u2");
-  expect(useStore.getState().friends.find((f) => f.id === "u2")!.unheard).toBe(2);
-  s.applyEvent({ type: "heard", msgId: "m1" });
-  expect(useStore.getState().friends.find((f) => f.id === "u2")!.unheard).toBe(1);
+  s.applyEvent({ type: "heard", msgId: "m1", from: "u2" });
+  expect(useStore.getState().threads["u2"][0].heard).toBe(true);
 });
