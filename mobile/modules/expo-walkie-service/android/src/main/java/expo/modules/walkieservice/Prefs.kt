@@ -138,10 +138,21 @@ class Prefs(private val store: KeyValueStore) {
     JSONObject().put("atHome", value ?: JSONObject.NULL).put("atMs", atMs).toString(),
   )
 
+  /** Addresses are keyed uppercase. */
   fun btKind(address: String): BtKind? =
-    store.getString("safety.btKind.$address")?.let { s -> BtKind.entries.firstOrNull { it.name == s } }
+    store.getString("safety.btKind.${normBtAddress(address)}")?.let { s -> BtKind.entries.firstOrNull { it.name == s } }
 
-  fun setBtKind(address: String, kind: BtKind) = store.putString("safety.btKind.$address", kind.name)
+  fun setBtKind(address: String, kind: BtKind) = store.putString("safety.btKind.${normBtAddress(address)}", kind.name)
+
+  /** Whether the "headphones, car or speaker?" question was already posted for [address] (asked once). */
+  fun btAsked(address: String): Boolean = store.getString("safety.btAsked.${normBtAddress(address)}") == "1"
+
+  fun markBtAsked(address: String) = store.putString("safety.btAsked.${normBtAddress(address)}", "1")
+
+  /** The user answered "No" to "Is this home?" on this Wi-Fi: never ask about it again. */
+  fun homeDeclined(bssid: String): Boolean = store.getString("safety.homeDeclined.${normBssid(bssid)}") == "1"
+
+  fun declineHome(bssid: String) = store.putString("safety.homeDeclined.${normBssid(bssid)}", "1")
 
   var override: Override?
     get() = readJson("safety.override") { o ->

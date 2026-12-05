@@ -42,6 +42,13 @@ class WalkieModule : Module() {
       AppVisibility.foreground = appContext.currentActivity != null
       SpareTx.setForeground(appContext.currentActivity != null)
       MicPrewarm.setForeground(ctx, appContext.currentActivity != null)
+      // Play services forgets geofences on reboot/update; the boot receiver covers most cases, app open the rest.
+      try {
+        HomeSetup.reregister(ctx)
+        NightCheck.schedule(ctx)
+      } catch (e: Exception) {
+        WalkieLog.i("module", "home setup failed: ${e.message}")
+      }
       val cm = ctx.getSystemService(ConnectivityManager::class.java)
       val cb = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) = SpareTx.onNetworkChanged()

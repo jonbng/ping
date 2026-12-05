@@ -129,7 +129,7 @@ fun minutesUntilSleep(now: LocalDateTime, s: SleepWindows): Int {
 /** A night belongs to the evening it starts on; Friday and Saturday nights use the weekend window.
  *  A zero-length window is invalid data, not "no sleep": the matching default window is used.
  *  Returns [start, end) as absolute times. */
-private fun sleepInterval(night: LocalDate, s: SleepWindows): Pair<LocalDateTime, LocalDateTime> {
+internal fun sleepInterval(night: LocalDate, s: SleepWindows): Pair<LocalDateTime, LocalDateTime> {
   val weekend = night.dayOfWeek == DayOfWeek.FRIDAY || night.dayOfWeek == DayOfWeek.SATURDAY
   val set = if (weekend) s.weekend else s.weeknight
   val w = if (set.startMin != set.endMin) set
