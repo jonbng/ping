@@ -675,6 +675,8 @@ export function startRelay(opts: RelayOptions): Relay {
             },
           };
           d.sink = sink;
+          // What this relay can do, before the phone tries any of it (see protocol.ts).
+          sendJson(ws, { type: "hello", caps: { txRoll: true } });
           const detachRouter = opts.router.attachControl(d.deviceId, { send: (m) => sendJson(ws, m) });
           const detachPresence = presence.attach(d.deviceId, sink);
           d.detach = () => {

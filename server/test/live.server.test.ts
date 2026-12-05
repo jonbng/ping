@@ -266,6 +266,8 @@ describe("live audio over /ctl (streams)", () => {
     const t = boot();
     await here(t.ws, t.qA);
     const ctlB = await openCtl(`${t.ws}/ctl?${t.qB}`);
+    // The relay says what it can do as soon as the socket opens (tx roll: one send socket per call).
+    expect(ctlB.texts[0]).toEqual({ type: "hello", caps: { txRoll: true } });
     await hereStreams(ctlB);
     const tx = await open(`${t.ws}/tx?${t.qA}`);
     send(tx, start("s1", t.A, t.B));

@@ -83,7 +83,13 @@ export type ServerControl =
   /** A live stream sent over /ctl is over (its frames all sent). */
   | { type: "streamEnd"; stream: number; msgId: string; truncated?: boolean }
   | { type: "latch"; by: string; with: string; on: boolean; rejected?: string }
-  | { type: "error"; code: "unknown_msg" | "bad_auth" | "bad_request" | "forbidden"; message?: string };
+  | { type: "error"; code: "unknown_msg" | "bad_auth" | "bad_request" | "forbidden"; message?: string }
+  /**
+   * Once, when a /ctl socket opens: what this relay can do. A relay that never says it can roll /tx to the
+   * next utterance of a call gets a fresh socket per message, as before (an old relay would drop a rolled
+   * start's frames, so the phone must know before it tries).
+   */
+  | { type: "hello"; caps: { txRoll?: boolean } };
 
 /** Message ids become file names, so keep them to a safe alphabet. */
 export const MSG_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
