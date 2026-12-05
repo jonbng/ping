@@ -122,6 +122,9 @@ export class MetricsBook {
     private readonly file?: string,
     private readonly log: (line: string) => void = console.log,
     private readonly now: () => number = Date.now,
+    /** Called with each completed entry instead of (or alongside) the file append — the
+     *  TelemetryDO batches these to R2; the Bun relay writes its jsonl file as before. */
+    private readonly sink?: (entry: MetricsEntry) => void,
   ) {}
 
   get size(): number {
@@ -178,6 +181,7 @@ export class MetricsBook {
     };
     this.completed.push(entry);
     if (this.completed.length > RECENT_CAP) this.completed.shift();
+    if (this.sink) this.sink(entry);
     if (this.file) {
       mkdirSync(dirname(this.file), { recursive: true });
       appendFileSync(this.file, JSON.stringify(entry) + "\n");

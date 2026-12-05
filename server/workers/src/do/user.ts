@@ -55,9 +55,11 @@ export class RelayUser extends DurableObject<Env> {
   private ctlDetaches = new Map<string, () => void>();
   /** One sink per device, stable across messages: Presence matches sinks by identity. */
   private ctlSinks = new Map<string, ControlSink>();
-  private txStash: { msgId: string; to: string; bytes: Uint8Array[] } | undefined;
+  /** Per-socket frames stashed while that socket's "start" is in flight (presses are separate). */
+  private txStash = new Map<WebSocket, { msgId: string; to: string; bytes: Uint8Array[]; end?: boolean }>();
   /** msgId → receiver, for the append/idle path. */
-  private txTo = new Map<string, string>();
+  /** msgId → where it's going and the socket that carries it (per-press, several may be live). */
+  private txTo = new Map<string, { to: string; ws: WebSocket }>();
   /** Append RPCs to the pair, chained so audio frames can never reorder. */
   private appendChain: Promise<void> = Promise.resolve();
   private nextAlarm?: number;
@@ -93,9 +95,13 @@ export class RelayUser extends DurableObject<Env> {
     const snap = await this.ctx.storage.get<QueueSnapshot>("queue");
     this.book = (await this.ctx.storage.get<UserBookkeeping>("book")) ?? { missedCandidates: [], grace: [], heldIds: [] };
     this.streamCount = (await this.ctx.storage.get<number>("streamNo")) ?? 0;
-    // A press in flight when we were evicted: the pair still needs its appends and end.
+    // A press in flight when we were evicted: the pair still needs its end (the socket is gone,
+    // endTx handles a missing ws; the alarm's idle path ends it truncated).
     const tx = await this.ctx.storage.get<{ msgId: string; to: string }>("tx");
-    if (tx) this.txTo.set(tx.msgId, tx.to);
+    if (tx) {
+      const ws = [...this.ctx.getWebSockets("tx")].find((w) => (w.deserializeAttachment() as TxAttachment).msgId === tx.msgId);
+      if (ws) this.txTo.set(tx.msgId, { to: tx.to, ws });
+    }
 
     // The queue: the Bun relay's delivery semantics, restored from its snapshot if we were evicted.
     this.queue = new DeliveryQueue({
@@ -106,21 +112,23 @@ export class RelayUser extends DurableObject<Env> {
       endAckFallbackMs: num(env.END_ACK_FALLBACK_MS, 5_000),
       connectTimeoutMs: num(env.CONNECT_TIMEOUT_MS, 30_000),
       deliver: (receiverId, msgId) => {
-        void this.wake(receiverId, msgId).then(
-          (r) => {
-            this.ctx.waitUntil(
-              this.env.TELEMETRY_DO.get(this.env.TELEMETRY_DO.idFromName("global"))
-                .server(msgId, { pushSent: r.sentAt, pushVia: r.via })
-                .catch(() => {}),
-            );
-            const failed = r.via === "none" || (r.status !== undefined && (r.status < 200 || r.status >= 300));
-            if (failed) this.queue.onUndeliverable(receiverId, msgId);
-            log(`[wake] ${msgId} → ${receiverId} via=${r.via}${r.status ? ` status=${r.status}` : ""}${r.error ? ` error=${r.error}` : ""}`);
-          },
-          (e) => {
-            log(`[wake] ${msgId} → ${receiverId} FAILED ${e}`);
-            this.queue.onUndeliverable(receiverId, msgId);
-          },
+        this.ctx.waitUntil(
+          this.wake(receiverId, msgId).then(
+            (r) => {
+              this.ctx.waitUntil(
+                this.env.TELEMETRY_DO.get(this.env.TELEMETRY_DO.idFromName("global"))
+                  .server(msgId, { pushSent: r.sentAt, pushVia: r.via })
+                  .catch(() => {}),
+              );
+              const failed = r.via === "none" || (r.status !== undefined && (r.status < 200 || r.status >= 300));
+              if (failed) this.queue.onUndeliverable(receiverId, msgId);
+              log(`[wake] ${msgId} → ${receiverId} via=${r.via}${r.status ? ` status=${r.status}` : ""}${r.error ? ` error=${r.error}` : ""}`);
+            },
+            (e) => {
+              log(`[wake] ${msgId} → ${receiverId} FAILED ${e}`);
+              this.queue.onUndeliverable(receiverId, msgId);
+            },
+          ),
         );
       },
       onFinished: (receiverId, msgId, reason) => this.onFinished(receiverId, msgId, reason),
@@ -185,18 +193,24 @@ export class RelayUser extends DurableObject<Env> {
 
   async alarm(): Promise<void> {
     await this.ensure();
-    // Warm: the in-memory timers fire on their own. Evicted: ensure() above rebuilt them with
-    // their remaining time; fire what is already due directly, then let the next timer re-arm.
+    // In-memory timers fire on their own while warm. Evicted: ensure() rebuilt them with their
+    // remaining time. Fire what is already due directly, then RE-ARM whatever is left -- a pending
+    // txIdle or grace deadline that is not yet due must never be dropped by a passing alarm.
     const now = Date.now();
+    this.nextAlarm = undefined;
     for (const [msgId, dueAt] of [...this.book.grace]) {
       if (dueAt <= now) void this.graceFired(msgId);
+      else this.maybeAlarm(dueAt);
     }
     const idle = await this.ctx.storage.get<{ msgId: string; dueAt: number }>("txIdle");
-    if (idle && idle.dueAt <= now) {
-      await this.ctx.storage.delete("txIdle");
-      await this.endTx(idle.msgId, true);
+    if (idle) {
+      if (idle.dueAt <= now) {
+        await this.ctx.storage.delete("txIdle");
+        await this.endTx(idle.msgId, true);
+      } else {
+        this.maybeAlarm(idle.dueAt);
+      }
     }
-    this.nextAlarm = undefined;
   }
 
   // ─── persistence ───────────────────────────────────────────────────────────────────────────
@@ -243,18 +257,18 @@ export class RelayUser extends DurableObject<Env> {
     if (a.kind === "events") return;
     if (typeof raw !== "string") {
       // Binary on a ctl socket is inbound live audio — the PairDO sends it, never the phone.
-      if (a.kind === "tx") await this.onTxFrame(a, new Uint8Array(raw));
+      if (a.kind === "tx") await this.onTxFrame(ws, a, new Uint8Array(raw));
       return;
     }
     let c;
     try {
       c = parseControl(raw);
     } catch (e) {
-      this.sendToKind(a.kind, { type: "error", code: "bad_request", message: String(e) } satisfies ServerControl);
+      ws.send(JSON.stringify({ type: "error", code: "bad_request", message: String(e) } satisfies ServerControl));
       return;
     }
     if (a.kind === "ctl") return await this.onCtlControl(a, c);
-    return await this.onTxControl(a, c);
+    return await this.onTxControl(ws, a, c);
   }
 
   async webSocketClose(ws: WebSocket): Promise<void> {
@@ -320,35 +334,42 @@ export class RelayUser extends DurableObject<Env> {
     }
   }
 
-  // ─── /tx: the sender's socket, one per call ───────────────────────────────────────────────
+  // ─── /tx: the sender's sockets — one per press (a fast re-press opens another before the
+  // previous one closes), so all per-message state is per-SOCKET, never per-DO. ────────────────
 
-  private async onTxControl(a: TxAttachment, c: ReturnType<typeof parseControl>): Promise<void> {
+  private async onTxControl(ws: WebSocket, a: TxAttachment, c: ReturnType<typeof parseControl>): Promise<void> {
     const deviceId = a.deviceId;
-    if (c.type === "ping") return void this.sendToKind("tx", { type: "pong", t: c.t, serverTime: Date.now() });
+    if (c.type === "ping") return void ws.send(JSON.stringify({ type: "pong", t: c.t, serverTime: Date.now() }));
     if (c.type !== "start") {
-      if (c.type === "end" && a.msgId && !a.ended) return await this.endTx(a.msgId, false);
+      if (c.type === "end") {
+        // An end during the start's in-flight window is stashed, not dropped — the DO processes
+        // each socket message as its own event, so the Bun relay's synchronous ordering is gone.
+        const stash = this.txStash.get(ws);
+        if (a.starting && stash) stash.end = true;
+        else if (a.msgId && !a.ended) return await this.endTx(a.msgId, false);
+      }
       return;
     }
-    if ((a.msgId && !a.ended) || a.starting) return void this.sendToKind("tx", { type: "error", code: "bad_request", message: "already started" });
+    if ((a.msgId && !a.ended) || a.starting) return void ws.send(JSON.stringify({ type: "error", code: "bad_request", message: "already started" }));
     // A rolled start resets the socket's per-message state NOW, synchronously — frames arriving
     // during the in-flight window must stash, not get dropped on the previous message's ended flag.
     a.msgId = undefined;
     a.ended = false;
-    this.setTx(a);
+    this.setTx(ws, a);
     const refuse = (message: string) => {
       a.starting = false;
-      this.setTx(a);
-      this.txStash = undefined;
-      this.sendToKind("tx", { type: "error", code: "bad_request", message });
-      for (const ws of this.ctx.getWebSockets("tx")) ws.close(4403, "refused");
+      this.setTx(ws, a);
+      this.txStash.delete(ws);
+      ws.send(JSON.stringify({ type: "error", code: "bad_request", message }));
+      ws.close(4403, "refused");
     };
     if (c.from !== deviceId) return refuse("from must equal deviceId");
     // Frames can arrive while the friendship check and the pair RPC are in flight: stash them raw,
     // forward once the pair accepted (plan Review Focus 1). A refused start drops them, exactly
     // as a frame before any start is dropped.
     a.starting = true;
-    this.setTx(a);
-    this.txStash = { msgId: c.msgId, to: c.to, bytes: [] };
+    this.setTx(ws, a);
+    this.txStash.set(ws, { msgId: c.msgId, to: c.to, bytes: [] });
     const friends = await this.friendsOf(deviceId);
     if (c.to === c.from || !friends.includes(c.to)) return refuse("not_friends");
     const r = await this.pairStub(deviceId, c.to)
@@ -363,39 +384,44 @@ export class RelayUser extends DurableObject<Env> {
       })
       .catch((e): { error: string } => ({ error: String(e) }));
     if ("error" in r) {
-      this.sendToKind("tx", { type: "error", code: "bad_request", message: r.error });
+      ws.send(JSON.stringify({ type: "error", code: "bad_request", message: r.error }));
       a.starting = false;
-      this.setTx(a);
-      this.txStash = undefined;
-      for (const ws of this.ctx.getWebSockets("tx")) ws.close(4403, "refused");
+      this.setTx(ws, a);
+      this.txStash.delete(ws);
+      ws.close(4403, "refused");
       return;
     }
     a.msgId = c.msgId;
     a.ended = false;
     a.starting = false;
-    this.setTx(a);
-    this.txTo.set(c.msgId, c.to);
+    this.setTx(ws, a);
+    this.txTo.set(c.msgId, { to: c.to, ws });
     this.queue.setTransmitting(deviceId, true);
     await this.ctx.storage.put("tx", { msgId: c.msgId, to: c.to }).catch(() => {});
     await this.persist(); // the transmitting hold must survive an eviction mid-press
     this.armTxIdle(c.msgId);
     this.ctx.waitUntil(this.env.TELEMETRY_DO.get(this.env.TELEMETRY_DO.idFromName("global")).server(c.msgId, { relayStart: Date.now() }).catch(() => {}));
-    // Whatever arrived during the awaits goes in now, in order.
-    const stash = this.txStash;
-    this.txStash = undefined;
+    // Whatever arrived during the awaits goes in now, in order; a stashed end ends the message
+    // right after (the phone may pipeline end behind its last frame). The stash-flushed frames are
+    // this message's last activity: the idle timer runs from here.
+    const stash = this.txStash.get(ws);
+    this.txStash.delete(ws);
     for (const b of stash?.bytes ?? []) await this.appendFrame(c.msgId, c.to, b);
+    if (stash?.end) await this.endTx(c.msgId, false);
+    else if (stash) this.armTxIdle(c.msgId);
   }
 
-  private async onTxFrame(a: TxAttachment, bytes: Uint8Array): Promise<void> {
+  private async onTxFrame(ws: WebSocket, a: TxAttachment, bytes: Uint8Array): Promise<void> {
     if (a.ended) return;
     // A start is still in flight: stash the frame raw until the pair accepted it (Review Focus 1).
     if (a.starting) {
-      if (this.txStash && this.txStash.bytes.length < STASH_CAP) this.txStash.bytes.push(bytes);
+      const stash = this.txStash.get(ws);
+      if (stash && stash.bytes.length < STASH_CAP) stash.bytes.push(bytes);
       return;
     }
     if (!a.msgId) return; // frames before any start are dropped, as they always were
-    this.setTx({ ...a, lastFrameAt: Date.now() });
-    const to = this.txTo.get(a.msgId);
+    this.setTx(ws, { ...a, lastFrameAt: Date.now() });
+    const to = this.txTo.get(a.msgId)?.to;
     if (to === undefined) return;
     await this.appendFrame(a.msgId, to, bytes);
     this.armTxIdle(a.msgId);
@@ -409,6 +435,15 @@ export class RelayUser extends DurableObject<Env> {
     await this.appendChain;
   }
 
+  /** The end rides the same chain as the appends: an end RPC that jumps the queue would delete the
+   *  in-flight state while buffered frames are still arriving, and they'd never be forwarded. */
+  private async chainEnd(msgId: string, to: string, truncated: boolean): Promise<void> {
+    this.appendChain = this.appendChain
+      .then(() => this.pairStub(this.userId(), to).end(msgId, truncated))
+      .catch(() => {});
+    await this.appendChain;
+  }
+
   private armTxIdle(msgId: string): void {
     const dueAt = Date.now() + num(this.env.TX_IDLE_MS, 5_000);
     this.maybeAlarm(dueAt);
@@ -416,24 +451,23 @@ export class RelayUser extends DurableObject<Env> {
   }
 
   private async endTx(msgId: string, truncated: boolean): Promise<void> {
-    const to = this.txTo.get(msgId);
+    const entry = this.txTo.get(msgId);
     this.txTo.delete(msgId);
+    if (entry) this.txStash.delete(entry.ws);
     await this.ctx.storage.delete("tx").catch(() => {});
     await this.ctx.storage.delete("txIdle").catch(() => {});
-    const a = this.txAttachment();
-    if (a && a.msgId === msgId) this.setTx({ ...a, ended: true });
-    if (to !== undefined) await this.pairStub(this.userId(), to).end(msgId, truncated).catch(() => {});
+    const ws = entry?.ws;
+    if (ws) {
+      const a = ws.deserializeAttachment() as TxAttachment;
+      if (a.msgId === msgId) this.setTx(ws, { ...a, ended: true });
+    }
+    if (entry !== undefined) await this.chainEnd(msgId, entry.to, truncated);
     this.queue.setTransmitting(this.userId(), false);
     await this.persist(); // the hold's release must survive an eviction too
   }
 
-  private txAttachment(): TxAttachment | undefined {
-    for (const ws of this.ctx.getWebSockets("tx")) return ws.deserializeAttachment() as TxAttachment;
-    return undefined;
-  }
-
-  private setTx(a: TxAttachment): void {
-    for (const ws of this.ctx.getWebSockets("tx")) ws.serializeAttachment(a);
+  private setTx(ws: WebSocket, a: TxAttachment): void {
+    ws.serializeAttachment(a);
   }
 
   // ─── wake routing (the Bun relay's PushRouter, DO-local) ───────────────────────────────────

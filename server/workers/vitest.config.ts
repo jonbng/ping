@@ -23,7 +23,7 @@ export default defineConfig({
           END_ACK_FALLBACK_MS: "60",
           CONNECT_TIMEOUT_MS: "200",
           MISSED_GRACE_MS: "150",
-          PRESENCE_TIMEOUT_MS: "80",
+          PRESENCE_TIMEOUT_MS: "600",
           TX_IDLE_MS: "120",
           RX_WAIT_FOR_START_MS: "1000",
           LIVE_GRACE_MS: "30",

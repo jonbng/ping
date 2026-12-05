@@ -66,8 +66,50 @@ export async function route(req: Request, env: Env, ctx?: ExecutionContext): Pro
 
   const users = new D1UserStore(env.DB);
   const me = await bearerUser(users, req, url);
-  const unauthorized = () => jerr(401, "unauthorized");
+  // Spec §6.7: one record per wake, appended for later review and training — validated here,
+  // batched to R2 by the TelemetryDO. A chunked body has no Content-Length, so stream it and stop
+  // reading as soon as it passes the cap.
+  const DECISION_MAX_BYTES = 16 * 1024;
+  const decision = async (req: Request, me: NonNullable<User>): Promise<Response> => {
+    if (Number(req.headers.get("content-length") ?? 0) > DECISION_MAX_BYTES) return jerr(413, "too_large");
+    const chunks: Uint8Array[] = [];
+    let size = 0;
+    const reader = req.body?.getReader();
+    if (reader) {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        size += value.byteLength;
+        if (size > DECISION_MAX_BYTES) {
+          void reader.cancel().catch(() => {});
+          return jerr(413, "too_large");
+        }
+        chunks.push(value);
+      }
+    }
+    const raw = new Uint8Array(size);
+    let off = 0;
+    for (const c of chunks) {
+      raw.set(c, off);
+      off += c.byteLength;
+    }
+    let b: Record<string, unknown>;
+    try {
+      b = JSON.parse(new TextDecoder().decode(raw)) as Record<string, unknown>;
+    } catch {
+      return jerr(400, "bad_request");
+    }
+    const d = b?.decision;
+    if (!b || !str(b.deviceId) || !str(b.msgId) || typeof d !== "object" || d === null || Array.isArray(d)) {
+      return jerr(400, "bad_request");
+    }
+    if (b.deviceId !== me.id) return jerr(403, "forbidden");
+    await telemetry().decision({ deviceId: b.deviceId, msgId: b.msgId, decision: d as Record<string, unknown> });
+    return new Response(null, { status: 204 });
+  };
   const userStub = (id: string) => env.USER_DO.get(env.USER_DO.idFromName(id));
+  const telemetry = () => env.TELEMETRY_DO.get(env.TELEMETRY_DO.idFromName("global"));
+  const unauthorized = () => jerr(401, "unauthorized");
   /** Fire-and-forget RPC that must outlive the response: workerd cancels pending work otherwise.
    *  The entry always passes ctx; direct calls (tests) fall back to best-effort. */
   const fire = ctx ? (p: Promise<unknown>) => ctx.waitUntil(p.catch(() => {})) : (p: Promise<unknown>) => void p.catch(() => {});
@@ -132,11 +174,16 @@ export async function route(req: Request, env: Env, ctx?: ExecutionContext): Pro
   })(req, url, me);
   if (apiRes) return apiRes;
 
-  // TelemetryDO lands with Task 8; until then the marks are accepted and dropped, and the bench's
-  // read stays an honest empty list rather than a 404.
-  if (req.method === "GET" && url.pathname === "/metrics/recent") return Response.json([]);
+  // Telemetry: marks are accepted from anywhere the phones can reach them, batched to R2.
+  if (req.method === "GET" && url.pathname === "/metrics/recent") {
+    const n = Number(url.searchParams.get("n") ?? 20) || 20;
+    return Response.json(await telemetry().recent(n));
+  }
   if (req.method !== "POST") return jerr(404, "not_found");
-  if (url.pathname === "/metrics/decision") return new Response(null, { status: 204 });
+  if (url.pathname === "/metrics/decision") {
+    if (!me) return unauthorized();
+    return decision(req, me);
+  }
   const b = await body(req);
   switch (url.pathname) {
     case "/register":
@@ -165,7 +212,13 @@ export async function route(req: Request, env: Env, ctx?: ExecutionContext): Pro
       return new Response(null, { status: 204 });
     case "/metrics":
       if (!str(b.msgId) || (b.role !== "sender" && b.role !== "receiver") || typeof b.marks !== "object") return jerr(400, "bad_request");
-      return new Response(null, { status: 204 }); // TelemetryDO (Task 8) collects these
+      fire(
+        telemetry().report(b.msgId, b.role, {
+          rttMs: Number(b.rttMs ?? 0),
+          marks: b.marks as Record<string, number>,
+        }),
+      );
+      return new Response(null, { status: 204 });
     default:
       return jerr(404, "not_found");
   }

@@ -15,13 +15,16 @@ import { DurableObject } from "cloudflare:workers";
 import { ForbiddenError, MessageStore, type StoredMessage } from "../../../src/messageStore";
 import { LiveState, SUMMARY_MIN_MS, transcriptText, type LiveLog } from "../../../src/live";
 import type { ServerEvent } from "../../../src/events";
-import { encodeStreamFrame, MSG_ID_RE, type Codec } from "../../../src/protocol";
+import { decodeFrame, encodeStreamFrame, MSG_ID_RE, type Codec } from "../../../src/protocol";
 import { framesToPcm } from "../../../src/audio";
 import { OpenAiTranscriber, TranscriptionQueue, type SpeechContext } from "../../../src/transcribe";
 import { DeepInfraSummarizer } from "../../../src/summarize";
+import { ElevenLabsRealtimeTranscriber } from "../../../src/realtime";
 import { D1LiveLog } from "../stores/d1Live";
 import { D1MessageLog } from "../stores/d1Messages";
 import { D1UserStore } from "../stores/d1Users";
+import { connectOutbound } from "./outboundSocket";
+import type { LiveTranscript, StreamingTranscriber } from "../../../src/realtime";
 import type { Env } from "../index";
 
 const num = (v: string | undefined, d: number) => (v !== undefined && Number.isFinite(Number(v)) ? Number(v) : d);
@@ -35,6 +38,9 @@ interface InFlight {
   /** Latched talk: an utterance of the pair's open stretch, kept as a transcript only. */
   stretchId?: string;
   framesIn: number;
+  /** Being transcribed as it's said (fed frame by frame, in seq order). */
+  transcript?: LiveTranscript;
+  lastSeq?: number;
 }
 
 type RxAttachment = { kind: "rx"; deviceId: string; msgId: string; closed?: boolean };
@@ -50,6 +56,7 @@ export class RelayPair extends DurableObject<Env> {
   private messages!: D1MessageLog;
   private transcriptions!: TranscriptionQueue;
   private liveTranscriptions!: TranscriptionQueue;
+  private streaming?: StreamingTranscriber;
   private inFlight = new Map<string, InFlight>();
   /** The receiver's ctl write path, chained so incoming → frames → streamEnd can never reorder. */
   private ctlChain = new Map<string, Promise<void>>();
@@ -78,63 +85,24 @@ export class RelayPair extends DurableObject<Env> {
     this.liveLog = new D1LiveLog(env.DB, env.AUDIO);
     const languages = (env.TRANSCRIBE_LANGUAGES ?? "da,en").split(",").map((l) => l.trim()).filter(Boolean);
     const transcriber = env.OPENAI_API_KEY ? new OpenAiTranscriber(env.OPENAI_API_KEY, { languages }) : undefined;
+    this.streaming = env.ELEVENLABS_API_KEY
+      ? new ElevenLabsRealtimeTranscriber(env.ELEVENLABS_API_KEY, { languages, connect: connectOutbound })
+      : undefined;
 
-    /** Hints for the transcriber: who is talking to whom, and names they're likely to say. */
-    const speechContext = async (from: string, to: string, live: boolean): Promise<SpeechContext> => {
-      const users = new D1UserStore(env.DB);
-      const [ua, ub, fa, fb] = await Promise.all([users.byId(from), users.byId(to), users.friendsOf(from), users.friendsOf(to)]);
-      const a = ua?.name ?? "";
-      const b = ub?.name ?? "";
-      return {
-        prompt: live ? `A live voice conversation between two friends, ${a} and ${b}.` : `A voice message from ${a} to their friend ${b}.`,
-        keywords: [a, b, ...[...fa, ...fb].map((f) => f.name)],
-      };
-    };
-    const saveTranscript = async (id: string, status: "done" | "failed" | "none", text?: string) => {
-      await this.messages.setTranscript(id, status, text);
-      const row = await this.messages.get(id);
-      if (!row) return;
-      void this.emitBoth(row.from, row.to, { type: "transcript", msgId: id, status, text });
-    };
-
-    const messageJob = {
-      load: async (id: string) => this.loadR2Wav(await this.messages.audioPath(id)),
-      context: async (id: string) => {
-        const r = await this.messages.get(id);
-        return r ? speechContext(r.from, r.to, false) : undefined;
-      },
-      save: (id: string, status: "done" | "failed" | "none", text?: string) => saveTranscript(id, status, text),
-    };
-    const utteranceJob = {
-      load: async (id: string) => this.loadR2Wav(await this.liveLog.utterancePath(id)),
-      context: async (id: string) => {
-        const p = await this.liveLog.utteranceParties(id);
-        return p ? speechContext(p.speaker, p.other, true) : undefined;
-      },
-      save: async (id: string, status: "done" | "failed" | "none", text?: string) => {
-        const stretchId = await this.liveLog.setUtterance(id, status, text);
-        if (!stretchId) return;
-        const s = await this.liveLog.get(stretchId);
-        const utterance = s?.utterances.find((u) => u.id === id);
-        if (s && utterance) {
-          void this.emitBoth(s.a, s.b, { type: "utterance", stretchId, utterance });
-        }
-        this.maybeFinish(stretchId);
-      },
-    };
+    this.batchTranscriber = transcriber;
     this.transcriptions = new TranscriptionQueue({
       transcriber,
       log,
-      context: (id) => messageJob.context(id),
-      load: (id) => messageJob.load(id),
-      save: (id, status, text) => messageJob.save(id, status, text),
+      context: (id) => this.messageContext(id),
+      load: async (id) => this.loadR2Wav(await this.messages.audioPath(id)),
+      save: (id, status, text) => this.saveTranscript(id, status, text, "message"),
     });
     this.liveTranscriptions = new TranscriptionQueue({
       transcriber,
       log,
-      context: (id) => utteranceJob.context(id),
-      load: (id) => utteranceJob.load(id),
-      save: (id, status, text) => utteranceJob.save(id, status, text),
+      context: (id) => this.utteranceContext(id),
+      load: async (id) => this.loadR2Wav(await this.liveLog.utterancePath(id)),
+      save: (id, status, text) => this.saveTranscript(id, status, text, "utterance"),
     });
 
     this.live = new LiveState({
@@ -197,6 +165,11 @@ export class RelayPair extends DurableObject<Env> {
     }
   }
 
+  /** A telemetry mark must outlive the event that produced it. */
+  private mark(msgId: string, patch: Record<string, unknown>): void {
+    this.ctx.waitUntil(this.env.TELEMETRY_DO.get(this.env.TELEMETRY_DO.idFromName("global")).server(msgId, patch).catch(() => {}));
+  }
+
   async alarm(): Promise<void> {
     await this.ensure();
     this.store.sweep(); // 10-minute retention; one sweep per activity burst
@@ -246,7 +219,7 @@ export class RelayPair extends DurableObject<Env> {
           if (m.from !== deviceId && m.to !== deviceId) throw new ForbiddenError();
           if (m.to === deviceId) {
             void this.userStub(deviceId).onRxConnected(deviceId, msgId).catch(() => {});
-            void this.env.TELEMETRY_DO.get(this.env.TELEMETRY_DO.idFromName("global")).server(msgId, { rxAccepted: Date.now() }).catch(() => {});
+            this.mark(msgId, { rxAccepted: Date.now() });
           }
           return true;
         },
@@ -294,8 +267,6 @@ export class RelayPair extends DurableObject<Env> {
     } catch (e) {
       return { error: String(e) };
     }
-    // The row must exist before any wake goes out (design §8): old builds resolve /rx through it.
-    await this.messages.started({ msgId: m.msgId, from: m.from, to: m.to, codec: m.codec, startedAt: Date.now() });
     const toHere = await this.userStub(m.to).isHere().catch(() => false);
     const live = m.fromHere && toHere;
     const d: InFlight = { from: m.from, to: m.to, framesIn: 0 };
@@ -309,8 +280,32 @@ export class RelayPair extends DurableObject<Env> {
         d.streamNo = r.stream ?? undefined; // null stream: the receiver replays over /rx, as before
       }
     }
+    // Latched talk is transcript-only: no messages row (fallBackToCold inserts one if the
+    // receiver leaves mid-latch). Everything else must have its row before any wake (design §8).
+    if (!d.stretchId) {
+      await this.messages.started({ msgId: m.msgId, from: m.from, to: m.to, codec: m.codec, startedAt: Date.now() });
+    }
     this.inFlight.set(m.msgId, d);
+    if (live) {
+      // The live wake is its own segment mark (the queue's deliver path is skipped entirely).
+      this.mark(m.msgId, { pushSent: Date.now(), pushVia: "live" });
+    }
     console.log(`[tx] ${m.msgId} start ${m.from} → ${m.to}${live ? (d.stretchId ? " (live, latched)" : " (live)") : ""}`);
+    // The transcript session opens before any audio moves, so the text starts flowing with the
+    // first word (speech hints come from D1; the message path doesn't wait on them for delivery).
+    if (this.streaming && m.codec === "pcm16/16000") {
+      const ctx = await this.speechContextOf(m.from, m.to, d.stretchId !== undefined).catch(() => undefined);
+      d.transcript = this.streaming.open(
+        (text) => {
+          const startedAt = this.store.get(m.msgId)?.startedAt ?? Date.now();
+          const e: ServerEvent = d.stretchId
+            ? { type: "utterance", stretchId: d.stretchId, utterance: { id: m.msgId, speaker: m.from, startedAt, endedAt: Date.now(), text, status: "pending" } }
+            : { type: "transcript", msgId: m.msgId, status: "partial", text };
+          void this.emitBoth(m.from, m.to, e);
+        },
+        ctx,
+      );
+    }
     if (!d.stretchId) {
       const e: ServerEvent = { type: "message", phase: "started", msgId: m.msgId, from: m.from, to: m.to, at: Date.now() };
       void this.userStub(m.from).emit(e).catch(() => {});
@@ -328,13 +323,23 @@ export class RelayPair extends DurableObject<Env> {
     const owned = new Uint8Array(bytes);
     const d = this.inFlight.get(msgId);
     this.store.append(msgId, owned); // local /rx subscribers get it from the store
-    if (!d || d.streamNo === undefined) return;
-    // Streaming over the receiver's /ctl: forward as it arrives (the store already buffered it).
-    const sent = await this.ctlWrite(d.to, () => this.userStub(d.to).ctlBytes(encodeStreamFrame(d.streamNo!, owned)));
-    if (!sent) return void this.fallBackToCold(msgId, d);
-    d.framesIn += 1;
-    if (d.framesIn === STEADY_SAMPLE_FRAME) {
-      void this.env.TELEMETRY_DO.get(this.env.TELEMETRY_DO.idFromName("global")).server(msgId, { steadyFrameAt: Date.now() }).catch(() => {});
+    if (d) {
+      // Feed the live transcript in seq order; the phone's seq is monotonic per message.
+      if (d.transcript) {
+        const f = decodeFrame(owned);
+        if (f.seq > (d.lastSeq ?? -1)) {
+          d.lastSeq = f.seq;
+          d.transcript.push(f.payload);
+        }
+      }
+      if (d.streamNo === undefined) return;
+      // Streaming over the receiver's /ctl: forward as it arrives (the store already buffered it).
+      const sent = await this.ctlWrite(d.to, () => this.userStub(d.to).ctlBytes(encodeStreamFrame(d.streamNo!, owned)));
+      if (!sent) return void this.fallBackToCold(msgId, d);
+      d.framesIn += 1;
+      if (d.framesIn === STEADY_SAMPLE_FRAME) {
+        this.mark(msgId, { steadyFrameAt: Date.now() });
+      }
     }
   }
 
@@ -348,15 +353,23 @@ export class RelayPair extends DurableObject<Env> {
       await this.ctlWrite(d.to, () => this.userStub(d.to).streamEnd(d.streamNo!, msgId, truncated).then(() => true));
     }
     const m = this.store.get(msgId);
+    const transcript = d?.transcript;
+    if (d) d.transcript = undefined;
     console.log(`[tx] ${msgId} end${truncated ? " (truncated)" : ""} frames=${m?.frames.length}${d?.stretchId ? " (live)" : ""}`);
-    if (!m) return;
+    if (!m) return transcript?.abort();
     if (d?.stretchId) {
       // Latched talk: a transcript-only utterance of the stretch (live talk spec §6.3).
-      if (m.frames.length === 0 || m.codec !== "pcm16/16000") return;
+      if (m.frames.length === 0 || m.codec !== "pcm16/16000") return transcript?.abort();
+      const stretchId = d.stretchId;
       try {
-        await this.liveLog.addUtterance({ id: msgId, stretchId: d.stretchId, speaker: m.from, startedAt: m.startedAt, endedAt: m.endedAt ?? Date.now(), pcm: framesToPcm(m.frames) });
-        this.liveTranscriptions.enqueue(msgId);
+        await this.liveLog.addUtterance({ id: msgId, stretchId, speaker: m.from, startedAt: m.startedAt, endedAt: m.endedAt ?? Date.now(), pcm: framesToPcm(m.frames) });
+        if (transcript) this.ctx.waitUntil(this.settleStream(msgId, transcript, "utterance"));
+        else {
+          this.liveTranscriptions.enqueue(msgId);
+          this.ctx.waitUntil(this.liveTranscriptions.idle());
+        }
       } catch (e) {
+        transcript?.abort();
         console.log(`[live] utterance ${msgId} FAILED ${e}`);
       }
       return;
@@ -372,8 +385,90 @@ export class RelayPair extends DurableObject<Env> {
     if (kept) {
       void this.userStub(m.to).onKept(msgId).catch(() => {});
       const row = await this.messages.get(msgId);
-      if (row?.transcriptStatus === "pending") this.transcriptions.enqueue(msgId);
+      const pending = row?.transcriptStatus === "pending";
+      if (transcript && pending) this.ctx.waitUntil(this.settleStream(msgId, transcript, "message"));
+      else if (pending) {
+        // The queue's drain is async work started here; keep the event alive until it settles.
+        this.transcriptions.enqueue(msgId);
+        this.ctx.waitUntil(this.transcriptions.idle());
+      }
+      else if (transcript) transcript.abort();
+    } else {
+      transcript?.abort();
     }
+  }
+
+  /**
+   * Once the audio has ended: the streamed text was only for showing it live. The saved transcript
+   * comes from a final pass over the whole recording (more accurate: it hears every word in
+   * context), or the stream's final text if that pass fails. If the stream itself failed, the batch
+   * queue transcribes the saved audio. The settle outlives this event via waitUntil.
+   */
+  private async settleStream(msgId: string, transcript: LiveTranscript, kind: "message" | "utterance"): Promise<void> {
+    try {
+      const streamed = await transcript.finish();
+      const audio = kind === "message" ? await this.loadR2Wav(await this.messages.audioPath(msgId)) : await this.loadR2Wav(await this.liveLog.utterancePath(msgId));
+      const ctx = kind === "message" ? await this.messageContext(msgId) : await this.utteranceContext(msgId);
+      const transcriber = (await this.transcriber()) ?? undefined;
+      let final: string | undefined;
+      if (transcriber && audio) {
+        final = await transcriber.transcribe(audio.bytes, audio.mime, ctx).catch((err) => {
+          console.log(`[transcribe] ${msgId} final pass FAILED ${err}; keeping the streamed text`);
+          return undefined;
+        });
+      }
+      await this.saveTranscript(msgId, "done", final?.trim() || streamed, kind);
+    } catch (err) {
+      console.log(`[stream] ${msgId} FAILED ${err}; transcribing the saved audio instead`);
+      (kind === "message" ? this.transcriptions : this.liveTranscriptions).enqueue(msgId);
+    }
+  }
+
+  /** The batch transcriber, rebuilt on demand (it rides the OPENAI_API_KEY). */
+  private transcriber() {
+    return (this.init ?? this.initialize()).then(() => this.batchTranscriber);
+  }
+
+  private batchTranscriber?: import("../../../src/transcribe").Transcriber;
+
+  private async messageContext(id: string): Promise<SpeechContext | undefined> {
+    const r = await this.messages.get(id);
+    return r ? this.speechContextOf(r.from, r.to, false) : undefined;
+  }
+
+  private async utteranceContext(id: string): Promise<SpeechContext | undefined> {
+    const p = await this.liveLog.utteranceParties(id);
+    return p ? this.speechContextOf(p.speaker, p.other, true) : undefined;
+  }
+
+  private async speechContextOf(from: string, to: string, live: boolean): Promise<SpeechContext> {
+    const users = new D1UserStore(this.env.DB);
+    const [ua, ub, fa, fb] = await Promise.all([users.byId(from), users.byId(to), users.friendsOf(from), users.friendsOf(to)]);
+    const a = ua?.name ?? "";
+    const b = ub?.name ?? "";
+    return {
+      prompt: live ? `A live voice conversation between two friends, ${a} and ${b}.` : `A voice message from ${a} to their friend ${b}.`,
+      keywords: [a, b, ...[...fa, ...fb].map((f) => f.name)],
+    };
+  }
+
+  /** Saves a transcript and tells both people (the message and utterance event shapes). */
+  private async saveTranscript(id: string, status: "done" | "failed" | "none", text: string | undefined, kind: "message" | "utterance"): Promise<void> {
+    if (kind === "message") {
+      await this.messages.setTranscript(id, status, text);
+      const row = await this.messages.get(id);
+      if (!row) return;
+      void this.emitBoth(row.from, row.to, { type: "transcript", msgId: id, status, text });
+      return;
+    }
+    const stretchId = await this.liveLog.setUtterance(id, status, text);
+    if (!stretchId) return;
+    const s = await this.liveLog.get(stretchId);
+    const utterance = s?.utterances.find((u) => u.id === id);
+    if (s && utterance) {
+      void this.emitBoth(s.a, s.b, { type: "utterance", stretchId, utterance });
+    }
+    this.maybeFinish(stretchId);
   }
 
   /** A latch request; the caller's UserDO has already checked friendship and both sides here. */
