@@ -1,4 +1,5 @@
 // Dev-only visual check for <Blob> (not linked from anywhere; open /dev-blobs).
+import { Redirect } from "expo-router";
 import { useState } from "react";
 import { Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { cancelAnimation, useSharedValue, withRepeat, withTiming } from "react-native-reanimated";
@@ -16,7 +17,12 @@ function Toggle({ label, on, onPress }: { label: string; on: boolean; onPress: (
   );
 }
 
-export default function DevBlobs() {
+export default function DevBlobsRoute() {
+  if (!__DEV__) return <Redirect href="/" />;
+  return <DevBlobs />;
+}
+
+function DevBlobs() {
   const level = useSharedValue(0);
   const squeeze = useSharedValue(0);
   const [talking, setTalking] = useState(false);

@@ -11,23 +11,16 @@ import {
   type SkPath,
 } from "@shopify/react-native-skia";
 import { useMemo } from "react";
-import { useDerivedValue, useFrameCallback, useSharedValue, type SharedValue } from "react-native-reanimated";
+import { useDerivedValue, useSharedValue, type SharedValue } from "react-native-reanimated";
 import { SHAPES, type Avatar } from "./catalog";
+import { useBlobClock } from "./clock";
 import { eyeParts, inkFor, lighten, shapePath, type EyePart } from "./geometry";
-
-const BREATHE_S = 5; // scale 1 → 1.018 → 1
-const BREATHE_AMP = 0.018;
-const BLINK_EVERY_S = 7;
-const BLINK_AT_S = 0.97 * BLINK_EVERY_S; // the prototype's keyframe: closed at 97%
-const BLINK_HALF_S = 0.06; // ~120 ms closed-and-open
-const BLINK_MIN = 0.08;
-const WOBBLE_MIN = 0.02;
-const SQUEEZE_MAX = 0.06;
+import { blinkScaleY, bodyScale, WOBBLE_MIN } from "./motion";
 
 type Props = {
   avatar: Avatar;
   size: number;
-  /** Live loudness 0..1. Above 0.02 the outline wobbles and breathing pauses. */
+  /** Live loudness 0..1. Above 0.02 the outline wobbles; breathing fades out by 0.05. */
   level?: SharedValue<number>;
   /** Seconds to offset this blob's breathe/blink cycle (prototype: -i*1.7s delay). */
   phase?: number;
@@ -107,12 +100,8 @@ export function Blob({ avatar, size, level, phase = 0, squeeze }: Props) {
   const eyesY = useMemo(() => eyesCenterY(eyes), [eyes]);
   const gradient = useMemo(() => [lighten(avatar.color, 0.1), avatar.color], [avatar.color]);
 
-  // UI-thread clock in seconds; no JS-thread loop.
-  const clock = useSharedValue(0);
-  useFrameCallback(({ timeSinceFirstFrame }) => {
-    "worklet";
-    clock.value = timeSinceFirstFrame / 1000;
-  });
+  // Shared UI-thread clock in seconds; paused when no focused screen shows a blob or the app is backgrounded.
+  const clock = useBlobClock();
 
   const path = useDerivedValue(() => {
     const l = lv.value;
@@ -120,21 +109,8 @@ export function Blob({ avatar, size, level, phase = 0, squeeze }: Props) {
     return Skia.Path.MakeFromSVGString(shapePath(harmonics, clock.value, l)) ?? idlePath;
   });
 
-  const bodyTransform = useDerivedValue(() => {
-    let s = 1;
-    if (lv.value <= WOBBLE_MIN) {
-      const u = ((((clock.value + phase) % BREATHE_S) + BREATHE_S) % BREATHE_S) / BREATHE_S;
-      s += (BREATHE_AMP * (1 - Math.cos(2 * Math.PI * u))) / 2;
-    }
-    const q = Math.min(1, Math.max(0, sq.value));
-    return [{ scale: s * (1 - SQUEEZE_MAX * q) }];
-  });
-
-  const eyesTransform = useDerivedValue(() => {
-    const lt = (((clock.value + phase) % BLINK_EVERY_S) + BLINK_EVERY_S) % BLINK_EVERY_S;
-    const k = Math.max(0, 1 - Math.abs(lt - BLINK_AT_S) / BLINK_HALF_S);
-    return [{ scaleY: 1 - (1 - BLINK_MIN) * k }];
-  });
+  const bodyTransform = useDerivedValue(() => [{ scale: bodyScale(clock.value, phase, lv.value, sq.value) }]);
+  const eyesTransform = useDerivedValue(() => [{ scaleY: blinkScaleY(clock.value, phase) }]);
 
   const center = vec(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2);
 
