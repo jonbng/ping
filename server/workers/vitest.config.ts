@@ -25,6 +25,8 @@ export default defineConfig({
           MISSED_GRACE_MS: "150",
           PRESENCE_TIMEOUT_MS: "80",
           TX_IDLE_MS: "120",
+          RX_WAIT_FOR_START_MS: "1000",
+          LIVE_GRACE_MS: "30",
         },
       },
     }),

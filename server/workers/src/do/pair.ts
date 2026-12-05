@@ -323,11 +323,14 @@ export class RelayPair extends DurableObject<Env> {
 
   async append(msgId: string, bytes: Uint8Array): Promise<void> {
     await this.ensure();
+    // Copy: an RPC-transferred buffer can be detached once this event ends, and the store keeps
+    // these bytes for every later replay — they must be ours.
+    const owned = new Uint8Array(bytes);
     const d = this.inFlight.get(msgId);
-    this.store.append(msgId, bytes); // local /rx subscribers get it from the store
+    this.store.append(msgId, owned); // local /rx subscribers get it from the store
     if (!d || d.streamNo === undefined) return;
     // Streaming over the receiver's /ctl: forward as it arrives (the store already buffered it).
-    const sent = await this.ctlWrite(d.to, () => this.userStub(d.to).ctlBytes(encodeStreamFrame(d.streamNo!, bytes)));
+    const sent = await this.ctlWrite(d.to, () => this.userStub(d.to).ctlBytes(encodeStreamFrame(d.streamNo!, owned)));
     if (!sent) return void this.fallBackToCold(msgId, d);
     d.framesIn += 1;
     if (d.framesIn === STEADY_SAMPLE_FRAME) {

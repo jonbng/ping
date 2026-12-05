@@ -2,12 +2,11 @@
 // the DO topology, plus the platform cases: hello caps on every reconnect (handoff #4), presence
 // across eviction, the warm-ctl wake, an actual mid-queue eviction (plan Review Focus 3), and the
 // tx socket's rolled starts, frame stash and idle alarm.
-import { applyD1Migrations, env, evictDurableObject, reset, runDurableObjectAlarm, runInDurableObject, SELF } from "cloudflare:test";
+import { applyD1Migrations, env, evictDurableObject, reset, runDurableObjectAlarm, SELF } from "cloudflare:test";
 import { beforeEach, expect, test } from "vitest";
-import { encodeFrame } from "../../src/protocol";
+import { decodeFrame, encodeFrame } from "../../src/protocol";
 import { D1MessageLog } from "../src/stores/d1Messages";
 import { D1Registry } from "../src/stores/d1Registry";
-import type { RelayPair } from "../src/do/pair";
 
 const H = { "x-ping-secret": "test-secret", "content-type": "application/json" };
 const auth = (token: string) => ({ ...H, authorization: `Bearer ${token}` });
@@ -33,11 +32,32 @@ async function ws(url: string): Promise<{ w: WebSocket; texts: unknown[] }> {
   expect(res.status).toBe(101);
   const w = res.webSocket!;
   w.accept();
+  w.binaryType = "arraybuffer"; // binary arrives as Blob without this — the Bun tests set it too
   const texts: unknown[] = [];
   w.addEventListener("message", (e) => {
     if (typeof e.data === "string") texts.push(JSON.parse(e.data));
   });
   return { w, texts };
+}
+
+/** An open /rx socket with its frames decoded and close code collected. */
+async function rxWs(id: string, token: string, msgId: string, from?: string) {
+  const fromQ = from ? `&from=${from}` : ""; // new builds carry the sender id from the wake payload
+  const res = await SELF.fetch(`https://relay.test/rx/${msgId}?deviceId=${id}&token=${token}${fromQ}&secret=test-secret`, {
+    headers: { Upgrade: "websocket" },
+  });
+  expect(res.status).toBe(101);
+  const w = res.webSocket!;
+  w.accept();
+  w.binaryType = "arraybuffer"; // binary arrives as Blob without this
+  const frames: number[] = [];
+  const texts: unknown[] = [];
+  const closed = new Promise<number>((r) => w.addEventListener("close", (e) => r((e as CloseEvent).code)));
+  w.addEventListener("message", (e) => {
+    if (typeof e.data === "string") texts.push(JSON.parse(e.data));
+    else frames.push(decodeFrame(new Uint8Array(e.data as ArrayBuffer)).seq);
+  });
+  return { w, frames, texts, closed };
 }
 
 const ctl = (id: string, token: string) => ws(`/ctl?deviceId=${id}&token=${token}`);
@@ -242,19 +262,15 @@ test("the tx socket: refusals, a rolled start with the frame stash, the transmit
   await until(() => refused.texts.some((m) => (m as { message?: string }).message === "not_friends"));
 
   // A friend's start is accepted; frames sent while the start RPC is in flight are stashed and
-  // forwarded in order once it lands (Review Focus 1; the stub delays start by 10 ms).
+  // forwarded in order once it lands. The proof is b's /rx replaying them, seq 0 then 1.
   const c = await ctl(a.id, a.token); // a's own ctl: warm-wake target while transmitting
   const t = await tx(a.id, a.token); // a fresh socket, as the phone would after a refusal
+  const rx = await rxWs(b.id, b.token, "m1", a.id); // b may connect before any of this — replay covers it
   t.w.send(JSON.stringify({ type: "start", msgId: "m1", from: a.id, to: b.id, codec: "pcm16/16000", clientPressAt: 0 }));
   t.w.send(frame(0)); // arrives before the start RPC resolves
   t.w.send(frame(1));
-  await until(async () => (await runInDurableObject(pairStub(a.id, b.id), (i: RelayPair) => i.calls.length)) >= 3);
-  const calls = await runInDurableObject(pairStub(a.id, b.id), (i: RelayPair) => i.calls);
-  expect(calls[0]).toMatchObject({ kind: "start", m: { msgId: "m1" } });
-  expect(calls.slice(1, 3)).toEqual([
-    { kind: "append", msgId: "m1", bytes: frame(0).byteLength },
-    { kind: "append", msgId: "m1", bytes: frame(1).byteLength },
-  ]);
+  await until(() => rx.frames.length === 2, 2000);
+  expect(rx.frames).toEqual([0, 1]);
 
   // While a transmits, nothing is delivered to a (the transmitting hold, receiver-local). A frame
   // keeps the message alive — the idle alarm (120 ms in tests) must not truncate a live sender.
@@ -266,17 +282,23 @@ test("the tx socket: refusals, a rolled start with the frame stash, the transmit
   await sleep(120);
   expect(c.texts.some((m) => (m as { msgId?: string }).msgId === "hold1")).toBe(false);
 
-  // Rolled start on the same socket: the call's next utterance, no reconnect (txRoll).
+  // The end closes the live tail; the hold released hold1 the moment the utterance ended.
   t.w.send(JSON.stringify({ type: "end" }));
   await until(() => c.texts.some((m) => (m as { msgId?: string }).msgId === "hold1"));
+  const closeCode = await Promise.race([rx.closed, sleep(300).then(() => -1)]);
+  expect(closeCode).toBe(1000);
+  expect(rx.frames).toEqual([0, 1, 2, 3]);
+  expect((rx.texts.at(-1) as { type?: string; truncated?: boolean })).toEqual({ type: "end", truncated: false });
+
+  // Rolled start on the same socket: the call's next utterance, no reconnect (txRoll).
+  const rx2 = await rxWs(b.id, b.token, "m2", a.id);
   t.w.send(JSON.stringify({ type: "start", msgId: "m2", from: a.id, to: b.id, codec: "pcm16/16000", clientPressAt: 0 }));
   t.w.send(frame(0));
-  await until(async () => (await runInDurableObject(pairStub(a.id, b.id), (i: RelayPair) => i.calls.filter((x) => x.kind === "start").length)) === 2);
-  // The hold released: hold1 was delivered the moment the first utterance ended.
+  await until(() => rx2.frames.length === 1, 2000);
+  expect(rx2.frames).toEqual([0]);
 
   // Idle truncation: no frames, no end — the idle alarm ends it as truncated.
-  await until(async () =>
-    (await runInDurableObject(pairStub(a.id, b.id), (i: RelayPair) => i.calls.some((x) => x.kind === "end" && x.msgId === "m2" && x.truncated))),
-    1500,
-  );
+  const close2 = await Promise.race([rx2.closed, sleep(1500).then(() => -1)]);
+  expect(close2).toBe(1000);
+  expect((rx2.texts.at(-1) as { type?: string; truncated?: boolean })).toEqual({ type: "end", truncated: true });
 });

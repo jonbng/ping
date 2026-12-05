@@ -24,6 +24,9 @@ export interface Env {
   MISSED_GRACE_MS?: string;
   PRESENCE_TIMEOUT_MS?: string;
   TX_IDLE_MS?: string;
+  RX_WAIT_FOR_START_MS?: string;
+  LIVE_GRACE_MS?: string;
+  DEEPINFRA_SUMMARY_MODEL?: string;
   DB: D1Database;
   AUDIO: R2Bucket;
   TELEMETRY: R2Bucket;

@@ -330,6 +330,11 @@ export class RelayUser extends DurableObject<Env> {
       return;
     }
     if ((a.msgId && !a.ended) || a.starting) return void this.sendToKind("tx", { type: "error", code: "bad_request", message: "already started" });
+    // A rolled start resets the socket's per-message state NOW, synchronously — frames arriving
+    // during the in-flight window must stash, not get dropped on the previous message's ended flag.
+    a.msgId = undefined;
+    a.ended = false;
+    this.setTx(a);
     const refuse = (message: string) => {
       a.starting = false;
       this.setTx(a);

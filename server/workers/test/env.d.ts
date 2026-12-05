@@ -13,6 +13,8 @@ declare global {
       MISSED_GRACE_MS: string;
       PRESENCE_TIMEOUT_MS: string;
       TX_IDLE_MS: string;
+      RX_WAIT_FOR_START_MS: string;
+      LIVE_GRACE_MS: string;
     }
   }
 }

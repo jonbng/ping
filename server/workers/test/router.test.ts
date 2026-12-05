@@ -112,7 +112,9 @@ test("/rx pair resolution: ?from= skips the D1 read; without it the row decides;
   const fast = await SELF.fetch(`https://relay.test/rx/r1?token=${b.token}&deviceId=${b.id}&from=${a.id}&secret=test-secret`, {
     headers: { Upgrade: "websocket" },
   });
-  expect(fast.status).toBe(501); // reached the PairDO stub
+  expect(fast.status).toBe(101); // reached the PairDO, which owns the rx socket
+  fast.webSocket!.accept();
+  fast.webSocket!.close();
   // Old builds: one D1 read finds the pair — but only once the row exists.
   expect([404, { error: "not_found" }]).toEqual([
     (await SELF.fetch(`https://relay.test/rx/r1?token=${b.token}&deviceId=${b.id}&secret=test-secret`, { headers: { Upgrade: "websocket" } })).status,
@@ -122,7 +124,9 @@ test("/rx pair resolution: ?from= skips the D1 read; without it the row decides;
   const resolved = await SELF.fetch(`https://relay.test/rx/r1?token=${b.token}&deviceId=${b.id}&secret=test-secret`, {
     headers: { Upgrade: "websocket" },
   });
-  expect(resolved.status).toBe(501); // pair resolved from the row, forwarded to the PairDO
+  expect(resolved.status).toBe(101); // pair resolved from the row, forwarded to the PairDO
+  resolved.webSocket!.accept();
+  resolved.webSocket!.close();
 });
 
 test("GET /live is store-backed; metrics answer honestly until TelemetryDO lands", async () => {
