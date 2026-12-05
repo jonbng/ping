@@ -1,10 +1,10 @@
 # Photos — design (prototype)
 
-Status: prototype to try on device · 2026-12-02 · builds on the one-screen space (v0 §5.2) and hold to talk (§5.3)
+Status: prototype to try on device · 2026-12-05 · builds on the one-screen space (v0 §5.2) and hold to talk (§5.3)
 
 ## 1. Intent
 
-Send a photo the way you send your voice: with your blob, in the field, without leaving the screen. A photo goes on its own: having to talk over every photo felt unnatural (decided 2026-12-03). No system photo picker, no camera screen, no grid. This round is a prototype to find out whether it feels right. The numbers below are first guesses.
+Send a photo the way you send your voice: with your blob, in the field, without leaving the screen. A photo goes on its own: having to talk over every photo felt unnatural (decided 2026-12-05). No system photo picker, no camera screen, no grid. This round is a prototype to find out whether it feels right. The numbers below are first guesses.
 
 ## 2. The flow
 

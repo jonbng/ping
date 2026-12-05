@@ -8,7 +8,7 @@
 
 **Tech Stack:** Bun 1.4 (server, `bun test`), `jose` (FCM service-account JWT), Expo SDK 58 + Expo Router + `expo-dev-client` + `expo-build-properties`, Expo Modules API (Kotlin), OkHttp WebSocket, `AudioRecord`/`AudioTrack`, Firebase Messaging, JUnit 4 for pure-Kotlin tests.
 
-**Spec:** `docs/superpowers/specs/2026-11-30-talkie-v0-design.md` (§5 architecture + protocol, §6.1, §6.3, §6.4, §7, §8)
+**Spec:** `docs/superpowers/specs/2026-12-05-talkie-v0-design.md` (§5 architecture + protocol, §6.1, §6.3, §6.4, §7, §8)
 
 ## Global Constraints
 

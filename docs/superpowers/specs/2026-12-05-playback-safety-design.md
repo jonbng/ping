@@ -1,6 +1,6 @@
 # Playback safety — design
 
-Status: approved · 2026-12-01
+Status: approved · 2026-12-05
 
 ## 1. Intent
 
@@ -84,7 +84,7 @@ Evaluated top to bottom. The first match sets the most the level can be, still c
 4. **A learned place and time bucket** (part 2) → Loud, Sound ID or Buzz depending on its counts (§6.3).
 5. **Anything else** → **Buzz**.
 
-**Talkie open on screen** (Jonathan, 2026-12-01): when the app is in the foreground with the screen on, Talkie treats it as if the user has already picked up the phone. Over the phone's own speaker the message plays **Loud** at the capped volume, through the earpiece if the phone is held to the ear (part 2). Only §6.1 still applies: the Silent blockers, and the ringer cap. Face down and pocket can't be true while the screen is in use. A Bluetooth route keeps its own rule (rule 2): an open app doesn't make a speaker or unconfirmed earbuds Loud. *(Review call, 2026-12-01.)*
+**Talkie open on screen** (Jonathan, 2026-12-05): when the app is in the foreground with the screen on, Talkie treats it as if the user has already picked up the phone. Over the phone's own speaker the message plays **Loud** at the capped volume, through the earpiece if the phone is held to the ear (part 2). Only §6.1 still applies: the Silent blockers, and the ringer cap. Face down and pocket can't be true while the screen is in use. A Bluetooth route keeps its own rule (rule 2): an open app doesn't make a speaker or unconfirmed earbuds Loud. *(Review call, 2026-12-05.)*
 
 A missing signal (permission denied, sensor unavailable, stale summary) never raises the level. If the location summary is older than its freshness limit, treat the place as unknown.
 
@@ -104,7 +104,7 @@ A missing signal (permission denied, sensor unavailable, stale summary) never ra
 - *Weak negative:* after a Sound ID or Buzz, the user listens later instead, or listens with headphones.
 - *Explicit:* answers to the in-the-moment questions (§6.6) count as strong labels.
 
-**Sleep window.** One window for weeknights and one for weekends. It isn't asked (revised 2026-12-02): it starts from the defaults (23:30–07:30 on weeknights, 01:00–10:00 on weekends) and is learned from the phone's real nights. An inexact alarm samples the phone every half hour from 20:00 to 13:00, with no permission: is the screen on, and when is the next alarm clock. A night's sleep is the longest screen-off stretch of at least 4 h that starts after the screen was on; a lone screen-on sample between 01:00 and 05:00 is a glance and doesn't split it. It ends at the screen coming back on, or at that morning's alarm if that's later. With at least 3 weeknights (2 weekend nights) seen, the window is the median bedtime minus 30 min to the median waking plus 30 min, kept within 18:00–11:00 and 4–14 h long. During the first two weeks the learned window only ever *widens* the default one. A window set by hand is never overwritten. Part 2 can add the charger and stillness to this.
+**Sleep window.** One window for weeknights and one for weekends. It isn't asked (revised 2026-12-05): it starts from the defaults (23:30–07:30 on weeknights, 01:00–10:00 on weekends) and is learned from the phone's real nights. An inexact alarm samples the phone every half hour from 20:00 to 13:00, with no permission: is the screen on, and when is the next alarm clock. A night's sleep is the longest screen-off stretch of at least 4 h that starts after the screen was on; a lone screen-on sample between 01:00 and 05:00 is a glance and doesn't split it. It ends at the screen coming back on, or at that morning's alarm if that's later. With at least 3 weeknights (2 weekend nights) seen, the window is the median bedtime minus 30 min to the median waking plus 30 min, kept within 18:00–11:00 and 4–14 h long. During the first two weeks the learned window only ever *widens* the default one. A window set by hand is never overwritten. Part 2 can add the charger and stillness to this.
 
 ### 6.4 Held messages and pick up to listen
 
@@ -124,7 +124,7 @@ When Talkie plays out loud (message or sound ID), it never raises the system vol
 ### 6.6 Onboarding, questions in the moment, overrides
 
 **Onboarding** goes in the friends-and-field permissions step, in the same continuous space:
-Three steps (revised 2026-12-02: bedtime is learned, §6.3, and background location isn't asked for now).
+Three steps (revised 2026-12-05: bedtime is learned, §6.3, and background location isn't asked for now).
 1. "Are you home right now?", with one line on what this is for ("Talkie plays out loud at home and stays quieter when it isn't sure"). Either answer then asks for location while in use and nearby devices; calendar is asked in part 2. If the user denies a permission, continue without it. Yes → save the current BSSID(s) and a home geofence (about 100 m around the current location). No → in part 1, the first time the phone is on the same Wi-Fi inside the sleep window on two nights, ask "Is this home?". Part 2 replaces this with place clustering. The You state also gets a "set this as home" button at any time.
    Finding home finishes in the background (a pill says "home saved"), so the steps go on right away.
    Friends who already finished onboarding get these steps once, the first time they open the app after the update.
@@ -154,7 +154,7 @@ At wake, `beginRx` reads the `Situation`, then reads the instant signals: DND, c
 
 ## 7. Constraints and checks
 
-- **Background location:** SSID and BSSID access and geofencing need fine location plus background location ("Allow all the time", granted on a separate settings screen on Android 11+). Onboarding has to handle that two-step flow. *For now (2026-12-02) background location isn't asked: home is matched by Wi-Fi BSSID and the geofence only while Talkie can read location, so a cold wake may read home as unknown and play more quietly.*
+- **Background location:** SSID and BSSID access and geofencing need fine location plus background location ("Allow all the time", granted on a separate settings screen on Android 11+). Onboarding has to handle that two-step flow. *For now (2026-12-05) background location isn't asked: home is matched by Wi-Fi BSSID and the geofence only while Talkie can read location, so a cold wake may read home as unknown and play more quietly.*
 - **Sensors in a background wake:** the accelerometer, proximity and light sensors work in the mediaPlayback foreground service. Check this on the Pixel in part 1.
 - **The mic from a background wake (part 3):** Android 14+ restricts while-in-use permissions for foreground services started from the background. Background-noise sensing depends on checking this. If it isn't allowed, drop it.
 - **Bluetooth device class:** read via `BLUETOOTH_CONNECT` (Android 12+). The class is often wrong (many earbuds report as generic audio), which is why the user confirms it once.

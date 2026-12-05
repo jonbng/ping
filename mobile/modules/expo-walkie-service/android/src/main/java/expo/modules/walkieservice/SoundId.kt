@@ -9,7 +9,7 @@ import kotlin.math.pow
 import kotlin.math.roundToInt
 import kotlin.math.sin
 
-// Sound IDs (spec 2026-12-02-sound-ids-design.md §7.1): a person's short signature sound, synthesized on the
+// Sound IDs (spec 2026-12-05-sound-ids-design.md §7.1): a person's short signature sound, synthesized on the
 // phone from a tiny recipe. Pure and deterministic, so every phone renders the same sound.
 
 val SOUND_VOICES = listOf("marimba", "pluck", "bell", "whistle", "hum", "wood")

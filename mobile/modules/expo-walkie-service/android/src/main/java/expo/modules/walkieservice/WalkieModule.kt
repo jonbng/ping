@@ -317,7 +317,7 @@ class WalkieModule : Module() {
       OverrideTile.requestUpdate(ctx)
     }
 
-    // Sound IDs (spec 2026-12-02-sound-ids-design.md §7.3).
+    // Sound IDs (spec 2026-12-05-sound-ids-design.md §7.3).
     AsyncFunction("setFriendSounds") { map: Map<String, String> ->
       Prefs.of(ctx).setFriendSounds(map)
     }

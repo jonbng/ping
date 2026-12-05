@@ -1,6 +1,6 @@
 # Talkie: friends, blobs and history (design)
 
-Status: approved · 2026-11-30 · builds on [2026-11-30-talkie-v0-design.md](2026-11-30-talkie-v0-design.md) (the relay and the Android walkie service)
+Status: approved · 2026-12-05 · builds on [2026-12-05-talkie-v0-design.md](2026-12-05-talkie-v0-design.md) (the relay and the Android walkie service)
 
 Prototype the look was agreed on: `.superpowers/brainstorm/18627-1796039738/content/clean-proto.html` (open it in a browser; it's interactive). When this doc and the prototype disagree, this doc wins.
 
@@ -52,7 +52,7 @@ It must not feel like a walkie-talkie or a messaging app. There are no pages and
 | B | Supabase now (anonymous auth + Postgres + Storage) | Closer to the end state, with data off the VPS. But it's a second system, the relay would have to verify Supabase JWTs, and there are more moving parts before friends can use it. |
 | C | Phone-only (friends and history stored on each phone) | Dropped. Friend codes still need a server lookup, and history is lost on reinstall. |
 
-**Picked: A** (Jonathan, 2026-11-30). Supabase (v0 spec M3) is deferred until real sign-in is wanted.
+**Picked: A** (Jonathan, 2026-12-05). Supabase (v0 spec M3) is deferred until real sign-in is wanted.
 
 ## 5. The experience
 
@@ -82,13 +82,13 @@ Android back gesture: Focus / You / Add → Field. On the Field, back leaves the
 
 ### 5.3 Talking and listening
 - **Hold any friend** (in Field or Focus) to talk to them. Tap means open, hold means talk; the hold threshold is ~230 ms.
-- **Transmission starts only once the hold is confirmed** (Jonathan, 2026-11-30), so a tap never wakes a friend's phone. To hide the wait, native warms up the mic on touch-down and releases it if the touch turns out to be a tap. The extra ~0.2 s mouth-to-ear compared with the PoC is accepted.
+- **Transmission starts only once the hold is confirmed** (Jonathan, 2026-12-05), so a tap never wakes a friend's phone. To hide the wait, native warms up the mic on touch-down and releases it if the touch turns out to be a tap. The extra ~0.2 s mouth-to-ear compared with the PoC is accepted.
 - On press, the blob squeezes slightly ("getting ready"). At the talk cue (the existing `onTalkCue`, plus the haptic), it swells a little and starts wobbling with your voice, and a small pill reads "{name} hears you". On release it settles back.
   - In Field, a brief "sent to {name}" pill confirms the message, and that friend moves to the most-recent slot.
   - In Focus, your new bubble appears with "…" and fills in when the transcript arrives.
 - **Incoming** (app open): audio plays through the native service exactly as now. The sender's blob wobbles with their voice. If you're focused on them, a new bubble appears with "…" and fills in when the transcript arrives; otherwise a small pill shows "{name}" while they talk, and they move to the most-recent slot when done.
 - **Unheard marker:** a tiny droplet in the friend's color circles their blob when they have messages you haven't **heard** yet. A message counts as heard once it played out loud live (the existing `/played` ack) or you replayed it. Opening Focus alone doesn't clear it. *(Builder's call whether it orbits or just sits; it must stay calm.)*
-- **Missed messages** (Jonathan, 2026-11-30): if a message can't be played live, the friend gets an ordinary notification, "Missed message from {name}", instead of auto-play. Tapping it opens the app straight into that friend's Focus. Missing includes a failed wake, the receiver never connecting, or a connection that dropped before playback finished. With no push token at all there's no notification, only the droplet. The message is in history either way. See §7.4.
+- **Missed messages** (Jonathan, 2026-12-05): if a message can't be played live, the friend gets an ordinary notification, "Missed message from {name}", instead of auto-play. Tapping it opens the app straight into that friend's Focus. Missing includes a failed wake, the receiver never connecting, or a connection that dropped before playback finished. With no push token at all there's no notification, only the droplet. The message is in history either way. See §7.4.
 - When the app isn't open, behavior is unchanged from the PoC: FCM wake, the native service plays, and the notification says who's talking.
 
 ### 5.4 Hidden debug screen
@@ -171,7 +171,7 @@ messages(
 
 **Decided with Jonathan:** approach A; no sign-in (name + blob + friend code); the visual language and the single-space model in §5.1–5.2; flat, calm motion, with wobble only for real audio; users design their own blob (color, eyes, shape); every message transcribed and replayable; sound IDs come next.
 
-**Decided after the review (Jonathan, 2026-11-30):** missed messages get a normal notification, not auto-play (§5.3, §7.4); transmission starts at the hold threshold, not on touch (§5.3); distribution is a hand-shared signed APK, with OTA updates later (§2).
+**Decided after the review (Jonathan, 2026-12-05):** missed messages get a normal notification, not auto-play (§5.3, §7.4); transmission starts at the hold threshold, not on touch (§5.3); distribution is a hand-shared signed APK, with OTA updates later (§2).
 
 **Calls made in this doc (Jonathan can override):** the unheard droplet means not heard (played live or replayed), not "not opened"; relay changes stay off `main` until the new app is ready, so the deployed relay keeps serving the installed PoC until then; the debug screen and `server/scripts/inject.ts` run as real test users who are friends with the target (the script creates its bot user via `POST /users` and adds the target's code), with no bypass of the friend check; OpenAI `gpt-4o-mini-transcribe` behind an interface; instant two-way friendship by code; codes never change; keep all messages; transcripts appear after the message ends; Skia + Reanimated; the spike screen hidden behind a long-press on your blob; reinstall = new person; Android back gesture returns to the Field.
 

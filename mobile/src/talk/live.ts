@@ -1,4 +1,4 @@
-// Live talk (spec 2026-12-01-live-talk-design.md): pure helpers for the live stretch pill in a thread.
+// Live talk (spec 2026-12-05-live-talk-design.md): pure helpers for the live stretch pill in a thread.
 // The UI is in Thread / LiveBubble; the call itself is talk/call.ts.
 import type { MessageRow, Stretch, Utterance } from "../api/client";
 

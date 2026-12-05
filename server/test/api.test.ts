@@ -166,7 +166,7 @@ test("/register and /played need the token and the matching device id", async ()
   expect((await post("/played", a.token, { deviceId: a.id, msgId: "x" })).status).toBe(204);
 });
 
-// Sound IDs (spec 2026-12-02-sound-ids-design.md §6.3).
+// Sound IDs (spec 2026-12-05-sound-ids-design.md §6.3).
 const bell = { v: 1, voice: "bell", motif: "triple", pitch: "high" };
 
 test("a sound given at POST /users reaches friends through /friends and the friend event", async () => {

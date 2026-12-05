@@ -3,7 +3,7 @@ export const COLORS = ["#ff6b4a", "#ffb547", "#b9dd55", "#3ccf9e", "#4aa8ff", "#
 export const EYES = ["dots", "ovals", "tilted", "wide", "sleepy", "happy", "odd", "cyclops"] as const;
 export const SHAPES = ["round", "pebble", "bean", "cloud", "drop", "lump"] as const;
 
-// Sound IDs (spec 2026-12-02-sound-ids-design.md §6): a recipe the phone synthesizes.
+// Sound IDs (spec 2026-12-05-sound-ids-design.md §6): a recipe the phone synthesizes.
 export const VOICES = ["marimba", "pluck", "bell", "whistle", "hum", "wood"] as const;
 export const MOTIFS = ["up", "down", "updown", "downup", "knock", "triple", "climb", "fall"] as const;
 export const PITCHES = ["low", "mid", "high"] as const;

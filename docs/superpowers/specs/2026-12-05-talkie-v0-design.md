@@ -1,6 +1,6 @@
 # Talkie v0 — design (architecture + milestone 1 in detail)
 
-Status: approved · 2026-11-30
+Status: approved · 2026-12-05
 
 > **Current scope: Android proof of concept.** The first build is the relay plus the Android spike (M1a), tested on one Google Pixel 8 Pro. The iOS design (§6.2) is kept so the architecture stays cross-platform, but iOS work (M1b) is deferred until after the PoC review.
 
@@ -36,7 +36,7 @@ The full product concept (doors, sound IDs, orbs, frequencies, transcripts, TTS 
 - **Expo:** latest SDK at scaffold time, Expo Router, TypeScript, `expo-dev-client`. Local native modules go in `/modules` and use the Expo Modules API, each with its own config plugin.
 - **Test devices (PoC):** one Google Pixel 8 Pro (stock Android, so no OEM app-killer quirks, and API ≥ 29 so the Opus encoder is available). The second party is played by an **Android emulator** on this Linux machine running the same app (a Google Play system image, so FCM works and the host mic is available), and/or by the relay **inject script**. iOS needs 2 iPhones (iOS 16+) when M1b starts.
 - **Accounts:** you have Apple Developer and Google Play accounts. Neither is needed for the PoC, since it's sideloaded via adb.
-- **Android package name / iOS bundle ID:** `com.jonathanbangert.talkie` (decided 2026-11-30), also the future iOS bundle ID.
+- **Android package name / iOS bundle ID:** `com.jonathanbangert.talkie` (decided 2026-12-05), also the future iOS bundle ID.
 
 ## 4. Approaches considered (transport for live audio)
 
@@ -46,7 +46,7 @@ The full product concept (doors, sound IDs, orbs, frequencies, transcripts, TTS 
 | B | LiveKit (WebRTC SFU) as in the original brief | Lowest latency when both sides are already connected. But it doesn't buffer, so the first words are lost on cold wake. The RN SDK runs in JS and manages AVAudioSession itself, which conflicts with PushToTalk owning activation. Using the Swift SDK natively would ship two copies of WebRTC alongside `react-native-webrtc`. |
 | C | Relay now, LiveKit later for "both apps open" live chat | Deferred. Revisit only if relay latency feels bad when both people are in the foreground. |
 
-**Picked: A** (confirmed 2026-11-30). LiveKit is out of v0, and no LiveKit account is needed.
+**Picked: A** (confirmed 2026-12-05). LiveKit is out of v0, and no LiveKit account is needed.
 
 ## 5. Architecture overview
 
@@ -72,7 +72,7 @@ The full product concept (doors, sound IDs, orbs, frequencies, transcripts, TTS 
 - `POST /metrics` takes latency marks from devices (§7).
 - Buffers stay in memory for 10 minutes after "end" (persistence comes in milestone 4).
 - Auth in milestone 1: a shared dev secret plus hardcoded device identities (`A`, `B`, …). Each device registers its push token via `POST /register {deviceId, platform, token}`.
-- **Overlapping messages: queue (decided 2026-11-30).** The relay keeps a FIFO queue per receiver, ordered by when "start" arrived. It sends the wake push for the next message only after the current one is finished: the receiver POSTs `/played {msgId}` when its buffer drains, with a fallback of 5 s after "end" if no ack arrives. If the receiver is itself transmitting (it has an open `/tx`), incoming messages also wait until its "end". So nobody is cut off mid-sentence, and the iOS rule "stop transmitting before accepting a remote speaker" never fires in normal use. Audio for queued messages still streams into the relay buffer immediately, so nothing is lost while waiting. Two people pressing at once just means each message queues behind the other person's transmission. Both are delivered, and a queued message counts as delivered when it plays.
+- **Overlapping messages: queue (decided 2026-12-05).** The relay keeps a FIFO queue per receiver, ordered by when "start" arrived. It sends the wake push for the next message only after the current one is finished: the receiver POSTs `/played {msgId}` when its buffer drains, with a fallback of 5 s after "end" if no ack arrives. If the receiver is itself transmitting (it has an open `/tx`), incoming messages also wait until its "end". So nobody is cut off mid-sentence, and the iOS rule "stop transmitting before accepting a remote speaker" never fires in normal use. Audio for queued messages still streams into the relay buffer immediately, so nothing is lost while waiting. Two people pressing at once just means each message queues behind the other person's transmission. Both are delivered, and a queued message counts as delivered when it plays.
 - **Codec:** milestone 1 starts with raw PCM16 at 16 kHz mono (~32 KB/s), which removes the codec as a risk while we prove wake and playback. Once that works, switch to Opus within milestone 1, using built-in OS codecs (iOS `AVAudioConverter` with `kAudioFormatOpus`, Android `MediaCodec` Opus; the encoder needs API 29+, so below that keep PCM). If iOS's built-in Opus *encoder* turns out not to work, we bundle libopus. The `codec` field lets both coexist. Opus is a stretch step in M1, not a gate (§7).
 
 ## 6. Milestone 1 — cold-wake spike (iOS + Android)
@@ -96,7 +96,7 @@ One screen, throwaway UI:
 
 ### 6.2 iOS — `expo-push-to-talk`
 
-Verified against Apple's current PushToTalk docs (2026-11-30):
+Verified against Apple's current PushToTalk docs (2026-12-05):
 - **Channel manager at launch.** An `ExpoAppDelegateSubscriber` calls `PTChannelManager.channelManager(delegate:restorationDelegate:)` in `didFinishLaunching` and stores the shared instance. Apple says that if it isn't created at launch, the system tears down channels and push delivery. The restoration delegate's `channelDescriptor(restoredChannelUUID:)` returns a cached descriptor quickly, with no network.
 - **One channel per user** ("my inbox"). Only one PTT channel can be active system-wide, and joining requires the foreground plus a user action. The push says who is talking, so it's one channel per user, not one per friend.
 - **Ephemeral token.** It arrives via `channelManager(_:receivedEphemeralPushToken:)`, changes on every join, and is forwarded to JS and also POSTed natively to `/register`, so registration works even before JS is up.
@@ -155,7 +155,7 @@ Marks, each recorded as a wall-clock timestamp adjusted to relay time. Each devi
 
 The receiver POSTs its marks to `/metrics` after playback (iOS wraps this in `beginBackgroundTask`). The relay prints one line per message: total `T6−T0` plus each segment. Reported **per state**: receiver app foreground / backgrounded / killed+locked, and on Android cold vs. warm.
 
-**Talk cue (builder's call, 2026-11-30).** iOS forbids recording before `didActivate`, so users talk *after the cue*, not at the instant of the press. On iOS the cue is the system's own transmit chirp (we must not add our own sound). On Android it's a haptic tick plus a visual "live" state on the button, fired at `Tmic`. `Tmic − T0` is reported as the sender-side wait.
+**Talk cue (builder's call, 2026-12-05).** iOS forbids recording before `didActivate`, so users talk *after the cue*, not at the instant of the press. On iOS the cue is the system's own transmit chirp (we must not add our own sound). On Android it's a haptic tick plus a visual "live" state on the button, fired at `Tmic`. `Tmic − T0` is reported as the sender-side wait.
 
 **"No lost words" check:** the sender waits for the cue, then speaks a counted phrase ("one, two, three…"). The receiver logs whether frame `seq 0` was played, and the tester confirms by ear that "one" was heard. Pass = "one" heard in every trial.
 

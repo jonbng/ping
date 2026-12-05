@@ -259,7 +259,7 @@ object ControlLink {
 }
 
 /**
- * Leaving the app during a call (live talk spec §5.3, revised 2026-12-02): the call survives the screen
+ * Leaving the app during a call (live talk spec §5.3, revised 2026-12-05): the call survives the screen
  * turning off (phone in a pocket, headphones in). Going Home or to another app ends it, as before. So does
  * unlocking the phone into something other than Ping ([ScreenOffCall]).
  */

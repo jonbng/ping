@@ -47,15 +47,20 @@ export type TxControl =
   | StartControl
   | { type: "end" }
   | { type: "ping"; t: number }
-  /** /ctl only: the app is in the foreground (live talk spec §6.1). */
-  | { type: "here"; on: boolean }
+  /**
+   * /ctl only: the app is in the foreground (live talk spec §6.1). streams: this app can take live audio over
+   * this socket (binary frames prefixed with a stream number), so it doesn't open an /rx socket per utterance.
+   */
+  | { type: "here"; on: boolean; streams?: boolean }
   /** /ctl only: latch or unlatch to a friend (live talk spec §5.3). */
   | { type: "latch"; with: string; on: boolean };
 
 export type ServerControl =
   | { type: "end"; truncated?: boolean }
   | { type: "pong"; t: number; serverTime: number }
-  | { type: "incoming"; msgId: string; from: string; senderName: string; serverSentAt: number; live?: boolean }
+  | { type: "incoming"; msgId: string; from: string; senderName: string; serverSentAt: number; live?: boolean; stream?: number }
+  /** A live stream sent over /ctl is over (its frames all sent). */
+  | { type: "streamEnd"; stream: number; msgId: string; truncated?: boolean }
   | { type: "latch"; by: string; with: string; on: boolean; rejected?: string }
   | { type: "error"; code: "unknown_msg" | "bad_auth" | "bad_request" | "forbidden"; message?: string };
 
@@ -93,7 +98,7 @@ export function parseControl(text: string): TxControl {
       return { type: "ping", t: o.t };
     case "here":
       if (typeof o.on !== "boolean") throw new Error("here: missing on");
-      return { type: "here", on: o.on };
+      return o.streams === true ? { type: "here", on: o.on, streams: true } : { type: "here", on: o.on };
     case "latch":
       if (!isStr(o.with) || typeof o.on !== "boolean") throw new Error("latch: missing with/on");
       return { type: "latch", with: o.with, on: o.on };

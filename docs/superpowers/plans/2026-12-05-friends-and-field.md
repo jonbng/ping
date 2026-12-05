@@ -8,11 +8,11 @@
 
 **Tech Stack:** Bun + TypeScript + `bun:sqlite` (relay), Kotlin + Expo Modules API (native), Expo SDK 58 + Expo Router + `@shopify/react-native-skia` + `react-native-reanimated` + `expo-audio` + `expo-secure-store` + `zustand` (app).
 
-**Spec:** `docs/superpowers/specs/2026-11-30-friends-and-field-design.md` (read it first). Visual reference: `.superpowers/brainstorm/18627-1796039738/content/clean-proto.html` (interactive; its `SHAPES`, `shapePath`, `EYES` and layout numbers are the source for Tasks 14 and 17).
+**Spec:** `docs/superpowers/specs/2026-12-05-friends-and-field-design.md` (read it first). Visual reference: `.superpowers/brainstorm/18627-1796039738/content/clean-proto.html` (interactive; its `SHAPES`, `shapePath`, `EYES` and layout numbers are the source for Tasks 14 and 17).
 
 ## Global Constraints
 
-- **Start after the latency pass** (`docs/superpowers/plans/2026-11-30-latency.md`, branch `perf/latency`) has finished and been merged. It rewrites the same native files (`WalkieService.kt`, `Capture.kt`, `RelayClient.kt`, `Player.kt`, `WalkieFcmService.kt`, `Prefs.kt`, `WalkieModule.kt`) and parts of `server.ts` and `fcm.ts`. Build on its final code; don't redo what it did.
+- **Start after the latency pass** (`docs/superpowers/plans/2026-12-05-latency.md`, branch `perf/latency`) has finished and been merged. It rewrites the same native files (`WalkieService.kt`, `Capture.kt`, `RelayClient.kt`, `Player.kt`, `WalkieFcmService.kt`, `Prefs.kt`, `WalkieModule.kt`) and parts of `server.ts` and `fcm.ts`. Build on its final code; don't redo what it did.
 - Work on branch `friends-field`, created from wherever the latency pass was merged. Never push to `main` during this plan: pushing `main` deploys the relay, and the installed PoC must keep working until Task 21.
 - `cd server && bun test` and `cd mobile/android && ./gradlew :expo-walkie-service:testDebugUnitTest` must stay green after every task. Pure TS app logic is tested with `cd mobile && bun test src`.
 - The shared secret (`x-talkie-secret` header / `secret` query) stays required on every route except `/health`. The per-user token is in addition to it.

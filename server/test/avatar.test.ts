@@ -44,7 +44,7 @@ test("validateProfilePatch accepts any subset and rejects bad values", () => {
   expect(validateProfilePatch("x").ok).toBe(false);
 });
 
-// Sound IDs (spec 2026-12-02-sound-ids-design.md §6).
+// Sound IDs (spec 2026-12-05-sound-ids-design.md §6).
 
 test("sound catalog values", () => {
   expect(VOICES).toEqual(["marimba", "pluck", "bell", "whistle", "hum", "wood"]);

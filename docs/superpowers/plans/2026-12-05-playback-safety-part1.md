@@ -8,7 +8,7 @@
 
 **Tech Stack:** Kotlin (the expo-walkie-service module, JUnit 4 JVM tests), Google Play services location (geofencing, current location), Bun relay (`bun test`), Expo/React Native app (`friends-field` space UI).
 
-**Spec:** `docs/superpowers/specs/2026-12-01-playback-safety-design.md` (part 1 = §8 item 1).
+**Spec:** `docs/superpowers/specs/2026-12-05-playback-safety-design.md` (part 1 = §8 item 1).
 
 **Base branch:** `friends-field` **after its tasks 18–21 are done** (onboarding, replay, deep link). Branch `playback-safety-1` from there.
 

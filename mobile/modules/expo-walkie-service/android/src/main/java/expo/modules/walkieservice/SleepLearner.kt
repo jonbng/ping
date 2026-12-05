@@ -13,7 +13,7 @@ import java.time.LocalDateTime
 import java.time.ZoneId
 import java.time.temporal.ChronoUnit
 
-// The sleep window, learned instead of asked (playback safety spec §6.3, revised 2026-12-02).
+// The sleep window, learned instead of asked (playback safety spec §6.3, revised 2026-12-05).
 // No permission needed: an inexact alarm samples the phone every half hour between 20:00 and 13:00 —
 // is the screen on, and when is the next alarm clock set for. A night's sleep is the longest stretch with
 // the screen off (≥ 4 h); bedtime is where it starts, waking where it ends (or the alarm, if later).

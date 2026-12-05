@@ -95,7 +95,7 @@ test("friendsOf unheard ignores unfinished, heard and outgoing messages", () => 
   expect(users.friendsOf(b.id)[0].unheard).toBe(1); // only "outgoing" (a → b)
 });
 
-// Sound IDs (spec 2026-12-02-sound-ids-design.md §6).
+// Sound IDs (spec 2026-12-05-sound-ids-design.md §6).
 const bell = { v: 1 as const, voice: "bell", motif: "triple", pitch: "high" };
 
 test("createWithoutSoundGetsDefault", () => {

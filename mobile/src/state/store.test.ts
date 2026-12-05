@@ -96,7 +96,7 @@ test("heard before ended (played live): the placeholder keeps heard through ende
   expect(useStore.getState().threads[F][0].heard).toBe(true);
 });
 
-// ---- live talk (spec 2026-12-01 §5) ----
+// ---- live talk (spec 2026-12-05 §5) ----
 const fr = (id: string) => useStore.getState().friends.find((f) => f.id === id)!;
 
 test("presence and latches land on the friend; leaving clears their latches", () => {

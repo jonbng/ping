@@ -14,11 +14,15 @@ export interface PresenceOptions {
 
 export interface ControlSink {
   send(m: ServerControl | Record<string, unknown>): void;
+  /** Binary: live audio frames (live talk: streams over /ctl). */
+  sendBytes?(b: Uint8Array): void;
 }
 
 interface Entry {
   sink: ControlSink;
   on: boolean;
+  /** The app takes live audio over this socket. */
+  streams: boolean;
   timer?: Timer;
 }
 
@@ -38,7 +42,7 @@ export class Presence {
   attach(deviceId: string, sink: ControlSink): () => void {
     const old = this.entries.get(deviceId);
     if (old) this.clearTimer(old.timer);
-    const e: Entry = { sink, on: false };
+    const e: Entry = { sink, on: false, streams: false };
     this.entries.set(deviceId, e);
     if (old?.on) this.opts.onChange(deviceId, false);
     return () => {
@@ -50,9 +54,10 @@ export class Presence {
   }
 
   /** {type:"here"} from the device's current socket. */
-  set(deviceId: string, sink: ControlSink, on: boolean): void {
+  set(deviceId: string, sink: ControlSink, on: boolean, streams = false): void {
     const e = this.entries.get(deviceId);
     if (!e || e.sink !== sink) return;
+    e.streams = streams;
     if (on) this.arm(deviceId, e);
     else this.clearTimer(e.timer);
     if (e.on === on) return;
@@ -68,6 +73,24 @@ export class Presence {
 
   isHere(deviceId: string): boolean {
     return this.entries.get(deviceId)?.on === true;
+  }
+
+  /** Here, and takes live audio over its control socket. */
+  canStream(deviceId: string): boolean {
+    const e = this.entries.get(deviceId);
+    return e?.on === true && e.streams && !!e.sink.sendBytes;
+  }
+
+  /** Binary over the device's control socket. False if it has none (or it can't take bytes). */
+  sendBytes(deviceId: string, b: Uint8Array): boolean {
+    const e = this.entries.get(deviceId);
+    if (!e?.sink.sendBytes) return false;
+    try {
+      e.sink.sendBytes(b);
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   /** Sends over the device's control socket, if it has one (here or not). */

@@ -1,6 +1,6 @@
 # Talkie latency pass — design
 
-Status: approved · 2026-11-30 · builds on [v0 design](2026-11-30-talkie-v0-design.md)
+Status: approved · 2026-12-05 · builds on [v0 design](2026-12-05-talkie-v0-design.md)
 
 ## Intent
 
@@ -19,10 +19,10 @@ Where the cold-wake time goes today (3 trials, ms):
 ## Goals, non-goals, anti-goals
 
 - **Goals:** cold-wake press → first audio median **≤ 450 ms** on Wi-Fi (inject → Pixel killed+locked). Real-sender press → relay at about one network one-way trip. Talk-cue wait (`senderMicWait`) measured on the Pixel, then cut. Listeners hear the message closer to live during long messages.
-- **Non-goals:** warm mode as the default (approach B, rejected 2026-11-30), Opus, iOS, the delivery-queue semantics.
+- **Non-goals:** warm mode as the default (approach B, rejected 2026-12-05), Opus, iOS, the delivery-queue semantics.
 - **Anti-goals:** losing the first word (`seq0 played` must stay 20/20), holding the mic or a socket open while the app is in the background, any drop in delivery rate.
 
-## Approaches (picked 2026-11-30: A + C, not B)
+## Approaches (picked 2026-12-05: A + C, not B)
 
 - **A. Trim the cold-wake path** (picked): remove setup work and waiting from the existing path. Estimated 650–790 → 400–500 ms. No battery or policy cost.
 - **B. Warm mode by default** (rejected): ~200–300 ms, but an always-on service and persistent notification. That's an anti-goal in the v0 design.
@@ -43,7 +43,7 @@ Where the cold-wake time goes today (3 trials, ms):
 
 **A4. Catch up to live (my call, easy to drop).** A cold-wake listener starts ~0.5–0.8 s behind the speaker and stays that far behind for the whole message. While the backlog exceeds ~200 ms, play at up to 1.1× (`AudioTrack.setPlaybackParams`, pitch preserved) until caught up. It doesn't change time-to-first-audio, but long messages feel live.
 
-**C1. Pre-connected send socket.** While the app is in the foreground, keep one idle authed `/tx` socket open (OkHttp pings keep it alive). On press, send `start` on it immediately and open a fresh spare after. Close it when the app goes to the background. The relay protocol is unchanged: `start` is already the first text frame. `start` is sent straight from the button handler (`startTransmitting`), before the foreground service spins up, so the wake push leaves the relay one network hop after touch-down (added 2026-11-30).
+**C1. Pre-connected send socket.** While the app is in the foreground, keep one idle authed `/tx` socket open (OkHttp pings keep it alive). On press, send `start` on it immediately and open a fresh spare after. Close it when the app goes to the background. The relay protocol is unchanged: `start` is already the first text frame. `start` is sent straight from the button handler (`startTransmitting`), before the foreground service spins up, so the wake push leaves the relay one network hop after touch-down (added 2026-12-05).
 
 **Not doing: speculative pre-wake** (pushing to the friend when the sender opens the app or picks them, before any press). Android demotes apps whose high-priority FCM messages don't lead to anything user-visible, which would slow down real wakes. It's also warm mode's battery cost through the back door.
 

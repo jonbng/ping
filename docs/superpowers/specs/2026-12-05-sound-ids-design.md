@@ -1,6 +1,6 @@
 # Sound IDs — design
 
-Status: draft for review · 2026-12-02 · builds on [friends and field](2026-11-30-friends-and-field-design.md) (the `users.sound` column it reserved) and [playback safety](2026-12-01-playback-safety-design.md) (the **Sound ID** level, `Knock.kt`)
+Status: draft for review · 2026-12-05 · builds on [friends and field](2026-12-05-friends-and-field-design.md) (the `users.sound` column it reserved) and [playback safety](2026-12-05-playback-safety-design.md) (the **Sound ID** level, `Knock.kt`)
 
 ## 1. Intent
 
@@ -18,7 +18,7 @@ You make your sound the way you make your blob: pick from a few rows, hear it ri
 
 **Non-goals (this round)**
 - Recorded sounds, uploaded audio, or a free-form note editor.
-- Playing the sound before a loud message (decided 2026-12-02: no extra delay on messages).
+- Playing the sound before a loud message (decided 2026-12-05: no extra delay on messages).
 - Sounds for live talk events (latching, a call starting or ending).
 - Making sure two friends' sounds differ. With 144 combinations, a clash among a handful of friends is unlikely and harmless.
 - iOS.
@@ -181,7 +181,7 @@ This stays inside the FCM handler's time budget. The input read is already bound
 
 ## 10. Decided vs. left to the builder
 
-**Decided with Jonathan (2026-12-02):** composed sound IDs (not recorded, not a library). They play for held messages, at in-app moments and for notifications, but not before loud messages. The maker uses three pickers. It's its own onboarding step after the blob, also reachable from the You state.
+**Decided with Jonathan (2026-12-05):** composed sound IDs (not recorded, not a library). They play for held messages, at in-app moments and for notifications, but not before loud messages. The maker uses three pickers. It's its own onboarding step after the blob, also reachable from the You state.
 
 **Calls made in this doc (Jonathan can override):**
 - recipe on the wire, synthesized on the phone (§4)

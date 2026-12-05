@@ -1,6 +1,6 @@
 # Live talk (calls without a call button) — design
 
-Status: approved · 2026-12-02 · §5.1, §5.3, §5.5 and §8 revised 2026-12-02 (the call UI) · builds on [the v0 design](2026-11-30-talkie-v0-design.md), [friends and field](2026-11-30-friends-and-field-design.md) and [playback safety](2026-12-01-playback-safety-design.md)
+Status: approved · 2026-12-05 · §5.1, §5.3, §5.5 and §8 revised 2026-12-05 (the call UI) · builds on [the v0 design](2026-12-05-talkie-v0-design.md), [friends and field](2026-12-05-friends-and-field-design.md) and [playback safety](2026-12-05-playback-safety-design.md)
 
 ## 1. Intent
 
@@ -58,13 +58,13 @@ All three keep the buffered relay for cold wakes. They differ in how audio trave
 | B | WebRTC for the live path (e.g. LiveKit on the VPS, native Android SDK) | Call-grade delay and loss handling on UDP. Cost: a second transport with a mid-sentence handoff (the hardest part of this feature), a TURN server, and getting audio back to the relay for transcripts. |
 | C | Peer-to-peer WebRTC | Dropped. Phones on cellular often can't connect directly, and transcripts would still need an upload. |
 
-**Picked: A** (Jonathan, 2026-12-01). B is the planned upgrade if A misses the bar in §9. The experience in §5 is the same either way.
+**Picked: A** (Jonathan, 2026-12-05). B is the planned upgrade if A misses the bar in §9. The experience in §5 is the same either way.
 
 ## 5. The experience
 
 ### 5.1 Presence ("here")
-- A person is **here** while Talkie is in the foreground on their phone, on any state of the field (not only in your Focus). Locking the screen or going Home means not here, with one exception: **during a call, the screen turning off keeps you here** (Jonathan, 2026-12-02), so a call goes on with the phone in a pocket. During a call, going Home, switching apps, or unlocking into another app ends it.
-- **Away vs. here is in the eyes** (decided with Jonathan, 2026-12-02, from the call prototype): a friend who is away looks drowsy, lids half down (eyes at ~42% height, a little lower). A friend who is here has their eyes fully open, and about once every 6 s glances up toward your blob in the corner for a second. No green dot, no badge. Richer states (sleeping, in school…) are a later idea.
+- A person is **here** while Talkie is in the foreground on their phone, on any state of the field (not only in your Focus). Locking the screen or going Home means not here, with one exception: **during a call, the screen turning off keeps you here** (Jonathan, 2026-12-05), so a call goes on with the phone in a pocket. During a call, going Home, switching apps, or unlocking into another app ends it.
+- **Away vs. here is in the eyes** (decided with Jonathan, 2026-12-05, from the call prototype): a friend who is away looks drowsy, lids half down (eyes at ~42% height, a little lower). A friend who is here has their eyes fully open, and about once every 6 s glances up toward your blob in the corner for a second. No green dot, no badge. Richer states (sleeping, in school…) are a later idea.
 - Presence changes are pushed over `/events` (§6.1) and settle within about a second.
 
 ### 5.2 Talking while both are here
@@ -74,7 +74,7 @@ All three keep the buffered relay for cold wakes. They differ in how audio trave
 - Held talk is still a **message**: stored with its audio and transcript, and shown as a bubble, as in the friends spec. Only latched talk is transcript-only (§5.4).
 
 ### 5.3 The call (locking in)
-Revised 2026-12-02 with Jonathan, from two prototypes (`.superpowers/brainstorm/latch/`). The first one, a lock that buds out of the friend and is dragged onto your blob, was rejected. The second, "sit next to them", was chosen. The latch underneath (relay, native, utterances) is unchanged; only how it looks and how you get there changed. A call is a **state of the space**, like Focus.
+Revised 2026-12-05 with Jonathan, from two prototypes (`.superpowers/brainstorm/latch/`). The first one, a lock that buds out of the friend and is dragged onto your blob, was rejected. The second, "sit next to them", was chosen. The latch underneath (relay, native, utterances) is unchanged; only how it looks and how you get there changed. A call is a **state of the space**, like Focus.
 
 - **Holding a friend who is here:** at the talk cue, your own blob drops down from the corner and waits beside them, under "slide onto yourself to stay on". Everyone else fades back. Letting go anywhere else floats you back up: it was just a message. A friend who isn't here gets the plain hold.
 - **Sliding onto yourself locks you in** (a short buzz). That's the latch. Everyone else leaves, and you two sit side by side near the top. The live transcript runs underneath (§8): their lines on the left, yours on the right in a softer grey, word by word as they stream in.
@@ -92,7 +92,7 @@ Revised 2026-12-02 with Jonathan, from two prototypes (`.superpowers/brainstorm/
 - The latch is offered only when the friend is here, engages at once on the phone, and is confirmed by the relay. If the relay rejects it (they just left), the call ends with "{name} isn't here", and what you said so far is kept as a held message.
 - **One latch at a time:** holding someone else ends the current one.
 - **The friend leaves** (screen off, app backgrounded) while you're locked in: the call ends ("{name} left"). The last thing you said before they left reaches them as a normal message through the cold path, cut from the last pause of 1 s or more within the final ~10 s, or the whole current utterance if there's no such pause. Words they already heard live may arrive again; that's accepted.
-- **The screen turns off** during a call (locked, or it times out): the call goes on. Your mic keeps running under the microphone foreground service, and you stay "here". If you unlock into something other than Talkie (not back in front within ~1.5 s), that's leaving. *(Decided by Jonathan, 2026-12-02.)*
+- **The screen turns off** during a call (locked, or it times out): the call goes on. Your mic keeps running under the microphone foreground service, and you stay "here". If you unlock into something other than Talkie (not back in front within ~1.5 s), that's leaving. *(Decided by Jonathan, 2026-12-05.)*
 - **You leave** the app (Home, another app): the call ends and capture stops. Talkie never keeps a latched mic running once you've gone elsewhere.
 
 ### 5.4 History
@@ -148,7 +148,7 @@ Revised 2026-12-02 with Jonathan, from two prototypes (`.superpowers/brainstorm/
 - **Tables** (added to the friends spec's SQLite): `live_stretches(id, a, b, started_at, ended_at, summary, status)` and `live_utterances(stretch_id, speaker, start_ms, end_ms, text)`. `status` is `pending | done | failed`.
 - **Audio is deleted** once all utterances are transcribed (or failed after one retry). On relay restart, `pending` stretches are re-queued while their temp audio still exists; if it's gone, they're marked `failed`.
 - **Telling friends:** onboarding (friends spec §5.2, the permissions step) gains one line saying that what you say is transcribed by OpenAI and long live talks are summarized by DeepInfra. *(Builder's-check call.)*
-- **Summary:** for stretches of 2 minutes or more, once the transcript is done, the relay calls a `Summarizer { summarize(transcript): Promise<string> }`. It uses DeepInfra's OpenAI-compatible chat API (`deepseek-ai/DeepSeek-V4.1-Flash-1017` by default, `DEEPINFRA_SUMMARY_MODEL` to override) with a `DEEPINFRA_API_KEY` from the VPS environment. *(Switched from the Claude API on 2026-12-02.)* Without a key, there's no summary and the pill shows the transcript instead. The prompt asks for two to four plain sentences, in the language of the conversation, about what was decided or discussed.
+- **Summary:** for stretches of 2 minutes or more, once the transcript is done, the relay calls a `Summarizer { summarize(transcript): Promise<string> }`. It uses DeepInfra's OpenAI-compatible chat API (`deepseek-ai/DeepSeek-V4.1-Flash-1017` by default, `DEEPINFRA_SUMMARY_MODEL` to override) with a `DEEPINFRA_API_KEY` from the VPS environment. *(Switched from the Claude API on 2026-12-05.)* Without a key, there's no summary and the pill shows the transcript instead. The prompt asks for two to four plain sentences, in the language of the conversation, about what was decided or discussed.
 - `/events` emits `{type:"live", stretch}` when a stretch starts, ends, and when its transcript and summary are ready. `GET /messages` returns live stretches interleaved with messages by time.
 
 ## 7. Phone (native `expo-walkie-service`)

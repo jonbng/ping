@@ -3,7 +3,7 @@ import type { Friend, Me, MessageRow, ServerEvent, Stretch } from "../api/client
 import { mergeStretches, upsertStretch, upsertUtterance } from "../talk/live";
 
 /** sound / editSound: make your sound (sound IDs spec §5.1), in onboarding and from You. */
-export type Mode = "name" | "make" | "sound" | "safety" | "field" | "focus" | "me" | "edit" | "editSound" | "add" | "lens";
+export type Mode = "name" | "make" | "sound" | "safety" | "field" | "focus" | "me" | "edit" | "editSound" | "add" | "scan" | "lens";
 
 export type StoreState = {
   me: Me | null;

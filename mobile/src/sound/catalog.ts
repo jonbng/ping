@@ -1,4 +1,4 @@
-// Sound IDs (spec 2026-12-02-sound-ids-design.md §6): a recipe the walkie service synthesizes. The lists match the
+// Sound IDs (spec 2026-12-05-sound-ids-design.md §6): a recipe the walkie service synthesizes. The lists match the
 // relay (server/src/avatar.ts) and the Kotlin synth (checked against its sound-catalog.json fixture).
 
 export const VOICES = ["marimba", "pluck", "bell", "whistle", "hum", "wood"] as const;
