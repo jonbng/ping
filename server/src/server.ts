@@ -167,12 +167,20 @@ export function startRelay(opts: RelayOptions): Relay {
         if (!me) return unauthorized();
         const deviceId = url.searchParams.get("deviceId") ?? me.id;
         if (deviceId !== me.id) return unauthorized();
+        let rxId = "";
+        if (url.pathname.startsWith("/rx/")) {
+          try {
+            rxId = decodeURIComponent(url.pathname.slice(4));
+          } catch {
+            return jerr(404, "not_found");
+          }
+        }
         const data: WsData =
           url.pathname === "/tx"
             ? { kind: "tx", deviceId }
             : url.pathname === "/ctl"
               ? { kind: "ctl", deviceId }
-              : { kind: "rx", deviceId, msgId: decodeURIComponent(url.pathname.slice(4)) };
+              : { kind: "rx", deviceId, msgId: rxId };
         return srv.upgrade(req, { data }) ? undefined : jerr(400, "upgrade_failed");
       }
 

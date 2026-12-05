@@ -49,6 +49,9 @@ export type ServerControl =
   | { type: "incoming"; msgId: string; from: string; senderName: string; serverSentAt: number }
   | { type: "error"; code: "unknown_msg" | "bad_auth" | "bad_request" | "forbidden"; message?: string };
 
+/** Message ids become file names, so keep them to a safe alphabet. */
+export const MSG_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
+
 const isStr = (v: unknown): v is string => typeof v === "string" && v.length > 0;
 const isNum = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v);
 
@@ -59,6 +62,7 @@ export function parseControl(text: string): TxControl {
     case "start": {
       if (!isStr(o.msgId) || !isStr(o.from) || !isStr(o.to) || !isNum(o.clientPressAt))
         throw new Error("start: missing msgId/from/to/clientPressAt");
+      if (!MSG_ID_RE.test(o.msgId)) throw new Error("start: invalid msgId");
       if (!CODECS.includes(o.codec as Codec)) throw new Error(`start: unsupported codec ${String(o.codec)}`);
       const s: StartControl = {
         type: "start",
