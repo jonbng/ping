@@ -20,6 +20,15 @@ export type StoreState = {
   setThread: (friendId: string, rows: MessageRow[]) => void;
 };
 
+// msgIds already counted (not persisted); reset whenever the server gives a fresh count.
+const countedUnheard = new Set<string>();
+const countedHeard = new Set<string>();
+const CAP = 2000;
+function resetCounted() {
+  countedUnheard.clear();
+  countedHeard.clear();
+}
+
 function orderFrom(list: Friend[]): string[] {
   return [...list]
     .sort((a, b) => (b.lastMessageAt ?? 0) - (a.lastMessageAt ?? 0))
@@ -38,7 +47,10 @@ export const useStore = create<StoreState>((set, get) => ({
   focus: (id) => set({ focusedId: id, mode: "focus" }),
   unfocus: () => set({ focusedId: null, mode: "field" }),
   bump: (id) => set((s) => ({ order: [id, ...s.order.filter((x) => x !== id)] })),
-  setFriends: (list) => set({ friends: list, order: orderFrom(list) }),
+  setFriends: (list) => {
+    resetCounted();
+    set({ friends: list, order: orderFrom(list) });
+  },
   setThread: (friendId, rows) => set((s) => ({ threads: { ...s.threads, [friendId]: rows } })),
   applyEvent: (e) => {
     const s = get();
@@ -87,9 +99,14 @@ export const useStore = create<StoreState>((set, get) => ({
                 : [row, ...thread];
             threads = { ...s.threads, [other]: next };
           }
+          const count = e.to === meId && !countedUnheard.has(e.msgId);
+          if (count) {
+            if (countedUnheard.size >= CAP) countedUnheard.clear();
+            countedUnheard.add(e.msgId);
+          }
           const friends = s.friends.map((f) =>
             f.id === other
-              ? { ...f, lastMessageAt: e.at, unheard: e.to === meId ? f.unheard + 1 : f.unheard }
+              ? { ...f, lastMessageAt: e.at, unheard: count ? f.unheard + 1 : f.unheard }
               : f,
           );
           set({
@@ -124,6 +141,14 @@ export const useStore = create<StoreState>((set, get) => ({
         return;
       }
       case "heard": {
+        const row = Object.values(s.threads)
+          .flat()
+          .find((r) => r.id === e.msgId);
+        const already = countedHeard.has(e.msgId) || row?.heard === true;
+        if (!already) {
+          if (countedHeard.size >= CAP) countedHeard.clear();
+          countedHeard.add(e.msgId);
+        }
         const threads: Record<string, MessageRow[]> = {};
         for (const [fid, rows] of Object.entries(s.threads)) {
           threads[fid] = rows.some((r) => r.id === e.msgId)
@@ -132,9 +157,11 @@ export const useStore = create<StoreState>((set, get) => ({
         }
         set({
           threads,
-          friends: s.friends.map((f) =>
-            f.id === e.from ? { ...f, unheard: Math.max(0, f.unheard - 1) } : f,
-          ),
+          friends: already
+            ? s.friends
+            : s.friends.map((f) =>
+                f.id === e.from ? { ...f, unheard: Math.max(0, f.unheard - 1) } : f,
+              ),
         });
         return;
       }
