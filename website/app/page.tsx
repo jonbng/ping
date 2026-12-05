@@ -1,3 +1,5 @@
+import Link from "next/link";
+
 export default function Home() {
   return (
     <main>
@@ -24,6 +26,9 @@ export default function Home() {
         Hold to talk, and your friend hears you instantly — even on a locked
         phone with the app closed.
       </p>
+      <footer>
+        <Link href="/privacy">Privacy</Link>
+      </footer>
     </main>
   );
 }
