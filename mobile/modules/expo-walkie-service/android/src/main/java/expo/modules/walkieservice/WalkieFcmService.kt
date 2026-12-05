@@ -15,6 +15,11 @@ class WalkieFcmService : FirebaseMessagingService() {
     val at = SystemClock.elapsedRealtime()
     WalkieLog.init(this)
     val d = message.data
+    if (d["type"] == "missed") {
+      val senderId = d["senderId"] ?: return WalkieLog.i("fcm", "missed message without senderId ignored")
+      MissedNotifier.post(this, senderId, d["senderName"] ?: "Someone", d["count"]?.toIntOrNull() ?: 1)
+      return
+    }
     val msgId = d["msgId"] ?: return WalkieLog.i("fcm", "message without msgId ignored")
     WalkieLog.i("fcm", "wake $msgId priority=${message.priority} original=${message.originalPriority}")
     if (message.priority != RemoteMessage.PRIORITY_HIGH) {

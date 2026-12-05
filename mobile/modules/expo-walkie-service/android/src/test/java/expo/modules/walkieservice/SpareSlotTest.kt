@@ -71,6 +71,31 @@ class SpareSlotTest {
     assertNotNull(s.take())
   }
 
+  @Test fun ensureKeepsUsableSpare() {
+    val s = slot()
+    s.setForeground(true)
+    s.ensure()
+    assertEquals(1, made)
+  }
+
+  @Test fun ensureRebuildsMissingOrDeadSpare() {
+    val s = SpareSlot(factory = { Sock(++made).also { all += it } }, usable = { it.usable && !it.closed }, close = { it.closed = true }, refillOnTake = false)
+    s.setForeground(true)
+    s.take()
+    s.ensure() // missing after take
+    assertEquals(2, made)
+    all.last().usable = false
+    s.ensure() // dead
+    assertEquals(3, made)
+    assertTrue(all[1].closed)
+  }
+
+  @Test fun ensureDoesNothingInBackground() {
+    val s = slot()
+    s.ensure()
+    assertEquals(0, made)
+  }
+
   @Test fun noRefillOnTakeWhenDisabled() {
     val s = SpareSlot(factory = { Sock(++made) }, usable = { true }, close = { it.closed = true }, refillOnTake = false)
     s.setForeground(true)

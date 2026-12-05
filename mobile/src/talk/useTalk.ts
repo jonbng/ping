@@ -1,0 +1,295 @@
+// Hold to talk, and the live voice wobble (spec §5.3, Rulings R19, R20).
+//
+// - useTalk(friendId): tap/hold handlers for one friend's blob. Touch-down warms the mic
+//   (prepareTransmitting); a release before 230 ms is a tap (cancelPrepare + openFriend, nothing reaches
+//   the relay); at 230 ms the mic permission is checked and startTransmitting(friend) sends `start`.
+// - useTalkEvents(): the native listeners, mounted once (in Space). Routes onLevel to the right
+//   blob's level, shows the pills, and settles the squeeze.
+//
+// Per-frame values live in ./values (SharedValues), never in zustand.
+import { useEffect, useState } from "react";
+import { AppState, PermissionsAndroid, Platform } from "react-native";
+import { Easing, withTiming } from "react-native-reanimated";
+import * as Walkie from "../../modules/expo-walkie-service/src";
+import type { MessageRow } from "../api/client";
+import { hideStatusIf, showStatus } from "../space/StatusPill";
+import { useStore } from "../state/store";
+import { createTalkGate, type TalkTicket } from "./gate";
+import { createHold, type Hold } from "./hold";
+import { createLevelWatch, LEVEL_STALE_MS } from "./levels";
+import { stopReplay } from "./replay";
+import { levelFor, squeezeFor } from "./values";
+
+export const HOLD_MS = 230;
+const SENT_MS = 1200;
+const MIC_COPY = "Talkie needs the microphone";
+const FAIL_COPY = "couldn't send";
+const EASE = Easing.bezier(0.22, 1, 0.36, 1);
+const SQUEEZE_IN = { duration: 140, easing: EASE };
+const SQUEEZE_OUT = { duration: 220, easing: EASE };
+/** ~20 levels/s arrive; ease between them so the wobble doesn't step. */
+const LEVEL_EASE = { duration: 60 };
+/** Incoming msgIds remembered at once (each is dropped on onTransmissionEnded). */
+const INCOMING_CAP = 32;
+/** onError codes about receiving / the service, not the hold in progress. */
+const NOT_SENDING = new Set(["E_PLAYBACK", "E_RX_SOCKET", "E_WARM_STOPPED", "E_NO_FIREBASE"]);
+
+type Outgoing = {
+  friendId: string;
+  ticket: TalkTicket;
+  /** The threshold time: the bubble's start. */
+  startedAt: number;
+  msgId: string | null;
+  /** startTransmitting resolved/rejected (or was never called). */
+  startSettled: boolean;
+  released: boolean;
+  finished: boolean;
+  cued: boolean;
+  failed: boolean;
+  /** The sticky "{name} hears you" pill. */
+  pill: number | null;
+};
+
+/** Closed from a hold's threshold until its start settled, the finger is up and its stop was sent. */
+const gate = createTalkGate();
+/** The talk being held (from the threshold until release). */
+let current: Outgoing | null = null;
+/** The latest outgoing message: sender levels keep routing to that friend after release. */
+let lastOut: { msgId: string; friendId: string } | null = null;
+/** Incoming msgId → sender, and the "{name}" pill shown for it. */
+const incoming = new Map<string, { from: string; pill: number | null }>();
+
+const watch = createLevelWatch({
+  staleMs: LEVEL_STALE_MS,
+  setTimer: (fn, ms) => setTimeout(fn, ms),
+  clearTimer: (h) => clearTimeout(h as ReturnType<typeof setTimeout>),
+  show: (id, v) => {
+    levelFor(id).value = withTiming(v, LEVEL_EASE);
+  },
+});
+
+/** A raw voice level for this blob through the live path (mapping + stale decay); replay uses it too. */
+export function showVoiceLevel(userId: string, raw: number): void {
+  watch.level(userId, raw);
+}
+
+const warn = (what: string) => (e: unknown) => console.warn(what, e);
+
+function nameOf(id: string): string {
+  return useStore.getState().friends.find((f) => f.id === id)?.name ?? "";
+}
+
+function focusedOn(id: string): boolean {
+  const s = useStore.getState();
+  return s.mode === "focus" && s.focusedId === id;
+}
+
+function settle(s: Outgoing) {
+  squeezeFor(s.friendId).value = withTiming(0, SQUEEZE_OUT);
+  hideStatusIf(s.pill);
+  s.pill = null;
+}
+
+function fail(s: Outgoing, copy: string) {
+  if (s.failed) return;
+  s.failed = true;
+  settle(s);
+  watch.reset(s.friendId);
+  showStatus(copy);
+}
+
+/** RECORD_AUDIO: check, request if needed. */
+async function micGranted(): Promise<boolean> {
+  if (Platform.OS !== "android") return true;
+  const p = PermissionsAndroid.PERMISSIONS.RECORD_AUDIO;
+  try {
+    if (await PermissionsAndroid.check(p)) return true;
+    return (await PermissionsAndroid.request(p)) === PermissionsAndroid.RESULTS.GRANTED;
+  } catch (e) {
+    console.warn("mic permission check failed", e);
+    return false;
+  }
+}
+
+const talkable = () => {
+  const { mode } = useStore.getState();
+  return (mode === "field" || mode === "focus") && AppState.currentState === "active";
+};
+
+/** At the hold threshold. Returns null (nothing happens) if talking isn't possible right now. */
+function startTalk(friendId: string): Outgoing | null {
+  if (!talkable()) return null;
+  const ticket = gate.enter();
+  if (!ticket) return null; // an earlier talk is still settling
+  const s: Outgoing = {
+    friendId,
+    ticket,
+    startedAt: Date.now(),
+    msgId: null,
+    startSettled: false,
+    released: false,
+    finished: false,
+    cued: false,
+    failed: false,
+    pill: null,
+  };
+  current = s;
+  // A replay from the speaker would bleed into the mic.
+  stopReplay();
+  squeezeFor(friendId).value = withTiming(1, SQUEEZE_IN);
+  void begin(s);
+  return s;
+}
+
+async function begin(s: Outgoing) {
+  if (!(await micGranted())) {
+    fail(s, MIC_COPY);
+    return startSettled(s);
+  }
+  // The permission dialog takes the touch, so a first-time hold usually ends here: nothing sent.
+  if (s.released || s.failed) return startSettled(s);
+  try {
+    const { msgId } = await Walkie.startTransmitting(s.friendId);
+    s.msgId = msgId;
+    lastOut = { msgId, friendId: s.friendId };
+  } catch (e) {
+    const code = (e as { code?: string } | null)?.code;
+    fail(s, code === "E_NO_MIC_PERMISSION" ? MIC_COPY : FAIL_COPY);
+  }
+  startSettled(s);
+}
+
+function startSettled(s: Outgoing) {
+  s.startSettled = true;
+  s.ticket.settled({ needsStop: s.msgId !== null });
+  finish(s);
+}
+
+/** Finger up / left, blob unmounted, or the app left the foreground. Idempotent. */
+function stopTalk(s: Outgoing) {
+  if (s.released) return;
+  s.released = true;
+  if (current === s) current = null;
+  settle(s);
+  s.ticket.released();
+  finish(s);
+}
+
+/** Once released and the start has settled: send the stop, then the "sent" feedback. */
+function finish(s: Outgoing) {
+  if (!s.released || !s.startSettled || s.finished) return;
+  s.finished = true;
+  if (!s.msgId) return;
+  Walkie.stopTransmitting()
+    .catch(warn("stopTransmitting failed"))
+    .finally(() => s.ticket.stopSent());
+  // Released before the talk cue: nothing was recorded, the relay discards it.
+  if (s.failed || !s.cued) return;
+  const { friendId, msgId } = s;
+  const store = useStore.getState();
+  store.bump(friendId);
+  if (focusedOn(friendId)) {
+    const meId = store.me?.id;
+    const thread = store.threads[friendId] ?? [];
+    if (meId && !thread.some((r) => r.id === msgId)) {
+      const row: MessageRow = {
+        id: msgId,
+        from: meId,
+        to: friendId,
+        startedAt: s.startedAt,
+        endedAt: null,
+        durationMs: null,
+        truncated: false,
+        transcript: null,
+        transcriptStatus: "pending",
+        heard: true,
+        levels: "",
+      };
+      store.setThread(friendId, [row, ...thread]);
+    }
+  } else {
+    showStatus(`sent to ${nameOf(friendId)}`, SENT_MS);
+  }
+}
+
+/** A tap on a friend: open their focus (from the field, focus, you, or add-a-friend). */
+export function openFriend(id: string) {
+  const { mode, focus } = useStore.getState();
+  if (mode === "field" || mode === "focus" || mode === "me" || mode === "add") focus(id);
+}
+
+/**
+ * Tap/hold handlers for one friend's blob. While an earlier talk is settling the press is ignored;
+ * outside field/focus it can only be a tap.
+ */
+export function useTalk(friendId: string): Hold {
+  const [hold] = useState(() => {
+    let session: Outgoing | null = null;
+    return createHold({
+      thresholdMs: HOLD_MS,
+      setTimer: (fn, ms) => setTimeout(fn, ms),
+      clearTimer: (h) => clearTimeout(h as ReturnType<typeof setTimeout>),
+      kind: () => (!gate.isOpen() ? "ignore" : talkable() ? "hold" : "tap"),
+      onPrepare: () => void Walkie.prepareTransmitting().catch(warn("prepareTransmitting failed")),
+      onCancel: () => void Walkie.cancelPrepare().catch(warn("cancelPrepare failed")),
+      onStart: () => {
+        session = startTalk(friendId);
+      },
+      onStop: () => {
+        if (session) stopTalk(session);
+        session = null;
+      },
+      onTap: () => openFriend(friendId),
+    });
+  });
+  // A blob that goes away mid-hold (friend list refetch) stops the transmission.
+  useEffect(() => () => hold.leave(), [hold]);
+  return hold;
+}
+
+/** The native talk events. Mount once. */
+export function useTalkEvents(): void {
+  useEffect(() => {
+    const subs = [
+      Walkie.addListener("onTalkCue", (e) => {
+        const s = current;
+        if (!s || s.failed || (s.msgId && s.msgId !== e.msgId)) return;
+        s.cued = true;
+        squeezeFor(s.friendId).value = withTiming(0, SQUEEZE_OUT);
+        s.pill = showStatus(`${nameOf(s.friendId)} hears you`, 0);
+      }),
+      Walkie.addListener("onLevel", (e) => {
+        if (e.role === "sender") {
+          const friendId =
+            lastOut?.msgId === e.msgId ? lastOut.friendId : current && !current.msgId ? current.friendId : null;
+          if (friendId) watch.level(friendId, e.level);
+        } else {
+          const from = incoming.get(e.msgId)?.from;
+          if (from) watch.level(from, e.level);
+        }
+      }),
+      Walkie.addListener("onIncomingTransmission", (e) => {
+        if (incoming.size >= INCOMING_CAP) incoming.clear();
+        const pill = focusedOn(e.from) ? null : showStatus(nameOf(e.from) || e.senderName, 0);
+        incoming.set(e.msgId, { from: e.from, pill });
+      }),
+      Walkie.addListener("onTransmissionEnded", (e) => {
+        const inc = incoming.get(e.msgId);
+        if (!inc) return;
+        incoming.delete(e.msgId);
+        watch.reset(inc.from);
+        hideStatusIf(inc.pill);
+      }),
+      // Leaving the foreground mid-hold (call, home gesture) must still send the stop.
+      AppState.addEventListener("change", (state) => {
+        if (state !== "active" && current) stopTalk(current);
+      }),
+      Walkie.addListener("onError", (e) => {
+        const s = current;
+        if (!s || NOT_SENDING.has(e.code)) return;
+        fail(s, e.code === "E_NO_MIC_PERMISSION" ? MIC_COPY : FAIL_COPY);
+      }),
+    ];
+    return () => subs.forEach((s) => s.remove());
+  }, []);
+}

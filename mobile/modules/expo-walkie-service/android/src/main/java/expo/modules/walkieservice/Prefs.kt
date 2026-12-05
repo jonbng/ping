@@ -8,6 +8,8 @@ data class WalkieConfig(
   val deviceId: String,
   val secret: String,
   val displayName: String,
+  /** Per-user auth token (Bearer on HTTP, `token=` on WebSockets). Not the FCM push token. */
+  val token: String = "",
 )
 
 interface KeyValueStore {
@@ -41,6 +43,7 @@ class Prefs(private val store: KeyValueStore) {
         deviceId = store.getString("deviceId") ?: return null,
         secret = store.getString("secret") ?: return null,
         displayName = store.getString("displayName") ?: "",
+        token = store.getString("token") ?: "",
       )
     }
     set(v) {
@@ -48,6 +51,7 @@ class Prefs(private val store: KeyValueStore) {
       store.putString("deviceId", v?.deviceId)
       store.putString("secret", v?.secret)
       store.putString("displayName", v?.displayName)
+      store.putString("token", v?.token)
     }
 
   var warmMode: Boolean

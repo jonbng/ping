@@ -31,6 +31,7 @@ class WalkieModule : Module() {
       "onIncomingTransmission",
       "onTransmissionEnded",
       "onLatencyMarks",
+      "onLevel",
       "onError",
     )
 
@@ -79,6 +80,7 @@ class WalkieModule : Module() {
         deviceId = cfg["deviceId"] as? String ?: throw CodedException("E_BAD_CONFIG", "deviceId required", null),
         secret = cfg["secret"] as? String ?: throw CodedException("E_BAD_CONFIG", "secret required", null),
         displayName = cfg["displayName"] as? String ?: "",
+        token = (cfg["token"] as? String)?.takeIf { it.isNotEmpty() } ?: throw CodedException("E_BAD_CONFIG", "token required", null),
       )
       val prefs = Prefs.of(ctx)
       prefs.config = c
@@ -117,6 +119,7 @@ class WalkieModule : Module() {
         "deviceId" to c.deviceId,
         "secret" to c.secret,
         "displayName" to c.displayName,
+        "token" to c.token,
         "warmMode" to p.warmMode,
         "micSource" to p.micSource,
       )
@@ -152,6 +155,17 @@ class WalkieModule : Module() {
       }
       mapOf("msgId" to msgId)
     }
+
+    // Touch-down: make sure the press path is warm. Records nothing, sends nothing. Runs off the main thread.
+    AsyncFunction("prepareTransmitting") {
+      if (Prefs.of(ctx).config == null) return@AsyncFunction null
+      if (ContextCompat.checkSelfPermission(ctx, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) return@AsyncFunction null
+      MicPrewarm.ensure()
+      null
+      SpareTx.ensure()
+    }
+
+    AsyncFunction("cancelPrepare") { }
 
     AsyncFunction("stopTransmitting") {
       WalkieService.start(ctx, Intent(WalkieService.ACTION_TX_STOP), foreground = false)

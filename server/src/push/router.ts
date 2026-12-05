@@ -42,4 +42,17 @@ export class PushRouter {
     if (r.status === 404 || r.error?.includes("UNREGISTERED")) this.opts.registry.remove(receiverId);
     return { via: "fcm", sentAt: Date.now(), status: r.status, error: r.error };
   }
+
+  /** "You missed a message" push: FCM only (never the warm socket), normal priority, kept for a day. */
+  async notifyMissed(receiverId: string, n: { from: string; senderName: string; count: number }): Promise<void> {
+    const reg = this.opts.registry.get(receiverId);
+    if (!reg || reg.platform !== "android" || !this.opts.fcm) return;
+    const r = await this.opts.fcm.sendData(
+      reg.token,
+      { type: "missed", senderId: n.from, senderName: n.senderName, count: String(n.count) },
+      { priority: "NORMAL", ttl: "86400s" },
+    );
+    if (r.status === 404 || r.error?.includes("UNREGISTERED")) this.opts.registry.remove(receiverId);
+    else if (!r.ok) throw new Error(`FCM ${r.status} ${(r.error ?? "").slice(0, 200)}`);
+  }
 }

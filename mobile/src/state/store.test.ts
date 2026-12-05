@@ -1,0 +1,97 @@
+import { beforeEach, expect, test } from "bun:test";
+import type { Friend, MessageRow } from "../api/client";
+import { useStore } from "./store";
+
+const ME = "me";
+const F = "f";
+const G = "g";
+
+function friend(id: string): Friend {
+  return { id, name: id, color: "#ff6b4a", eyes: "dots", shape: "round", lastMessageAt: null, unheard: 0 } as Friend;
+}
+
+function row(id: string, startedAt: number): MessageRow {
+  return {
+    id,
+    from: F,
+    to: ME,
+    startedAt,
+    endedAt: startedAt + 1000,
+    durationMs: 1000,
+    truncated: false,
+    transcript: "x",
+    transcriptStatus: "done",
+    heard: true,
+    levels: "",
+  };
+}
+
+beforeEach(() => {
+  useStore.getState().setFriends([friend(F), friend(G)]);
+  useStore.setState({
+    me: { id: ME, name: "me", color: "#000000", eyes: "dots", shape: "round", code: "x" } as never,
+    threads: {},
+    mode: "focus",
+    focusedId: F,
+  });
+});
+
+const started = (msgId: string, from: string, to: string, at = 5000) =>
+  useStore.getState().applyEvent({ type: "message", phase: "started", msgId, from, to, at });
+
+test("started to me from the focused friend: a live '…' row, created even if the thread wasn't loaded", () => {
+  started("m1", F, ME);
+  const t = useStore.getState().threads[F];
+  expect(t.length).toBe(1);
+  expect(t[0]).toMatchObject({
+    id: "m1",
+    from: F,
+    to: ME,
+    startedAt: 5000,
+    endedAt: null,
+    durationMs: null,
+    transcriptStatus: "pending",
+    heard: false,
+  });
+});
+
+test("started: prepended to a loaded thread, once per msgId", () => {
+  useStore.getState().setThread(F, [row("old", 1000)]);
+  started("m1", F, ME);
+  started("m1", F, ME);
+  expect(useStore.getState().threads[F].map((r) => r.id)).toEqual(["m1", "old"]);
+});
+
+test("started from someone not focused: only into a thread that's already loaded", () => {
+  started("m1", G, ME);
+  expect(useStore.getState().threads[G]).toBeUndefined();
+  useStore.getState().setThread(G, [row("old", 1000)]);
+  started("m2", G, ME);
+  expect(useStore.getState().threads[G].map((r) => r.id)).toEqual(["m2", "old"]);
+});
+
+test("started from me (the relay's echo): no row (useTalk adds mine after the cue)", () => {
+  started("m1", ME, F);
+  expect(useStore.getState().threads[F]).toBeUndefined();
+});
+
+test("started doesn't count unheard; ended reconciles the placeholder; discarded removes it", () => {
+  started("m1", F, ME, 5000);
+  expect(useStore.getState().friends.find((f) => f.id === F)!.unheard).toBe(0);
+  useStore.getState().applyEvent({ type: "message", phase: "ended", msgId: "m1", from: F, to: ME, at: 7000, durationMs: 2000 });
+  const t = useStore.getState().threads[F];
+  expect(t.length).toBe(1);
+  expect(t[0]).toMatchObject({ id: "m1", startedAt: 5000, endedAt: 7000, durationMs: 2000 });
+  expect(useStore.getState().friends.find((f) => f.id === F)!.unheard).toBe(1);
+
+  started("m2", F, ME, 8000);
+  useStore.getState().applyEvent({ type: "message", phase: "discarded", msgId: "m2", from: F, to: ME, at: 8100 });
+  expect(useStore.getState().threads[F].map((r) => r.id)).toEqual(["m1"]);
+});
+
+test("heard before ended (played live): the placeholder keeps heard through ended", () => {
+  started("m1", F, ME, 5000);
+  useStore.getState().applyEvent({ type: "heard", msgId: "m1", from: F });
+  useStore.getState().applyEvent({ type: "message", phase: "ended", msgId: "m1", from: F, to: ME, at: 7000, durationMs: 2000 });
+  expect(useStore.getState().threads[F][0].heard).toBe(true);
+});

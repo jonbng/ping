@@ -120,7 +120,7 @@ internal class RttProbe {
 class RelayClient(private val cfg: WalkieConfig, private val http: OkHttpClient = shared) {
 
   private fun wsUrl(path: String): String {
-    val q = "deviceId=${enc(cfg.deviceId)}&secret=${enc(cfg.secret)}"
+    val q = "deviceId=${enc(cfg.deviceId)}&secret=${enc(cfg.secret)}&token=${enc(cfg.token)}"
     return "${cfg.relayUrl.trimEnd('/')}$path?$q"
   }
 
@@ -264,6 +264,7 @@ class RelayClient(private val cfg: WalkieConfig, private val http: OkHttpClient 
     val req = Request.Builder()
       .url(httpBase() + path)
       .header("x-talkie-secret", cfg.secret)
+      .header("Authorization", "Bearer ${cfg.token}")
       .post(body.toString().toRequestBody("application/json".toMediaType()))
       .build()
     http.newCall(req).enqueue(object : Callback {

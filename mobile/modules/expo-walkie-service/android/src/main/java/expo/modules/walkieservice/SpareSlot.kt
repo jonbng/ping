@@ -33,6 +33,15 @@ class SpareSlot<T>(
     return result
   }
 
+  /** In the foreground, makes sure a usable spare is held: keeps a usable one, otherwise (re)builds. No-op in the background. */
+  @Synchronized fun ensure() {
+    if (!foreground) return
+    val s = spare
+    if (s != null && usable(s)) return
+    s?.let(close)
+    spare = factory()
+  }
+
   /** Drops the current spare (e.g. the network changed under it) and makes a fresh one if in the foreground. */
   @Synchronized fun replace() {
     spare?.let(close)
